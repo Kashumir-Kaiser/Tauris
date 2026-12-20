@@ -23,13 +23,13 @@
   dialog {
     margin: auto;
     border: 1px solid var(--line);
-    border-radius: 18px;
+    border-radius: 11px;
     background: var(--surface);
     color: var(--ink);
     width: min(calc(100% - 24px), 475px);
-    padding: 22px 24px 26px;
-    max-height: 80dvh;
-    box-shadow: 0 15px 80px #142d242e;
+    padding: 16px 20px 20px;
+    max-height: min(90dvh, calc(100dvh - 24px));
+    box-shadow: 0 8px 36px #12201933;
   }
   dialog::backdrop {
     background: var(--backdrop);
@@ -38,10 +38,10 @@
     display: flex;
     align-items: center;
     justify-content: space-between;
-    margin-bottom: 16px;
+    margin-bottom: 12px;
   }
   h2 {
-    font-size: 19px;
+    font-size: 17px;
     font-weight: 610;
     letter-spacing: -0.04em;
   }

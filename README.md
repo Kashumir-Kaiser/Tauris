@@ -2,7 +2,19 @@
 
 Tauris is a local workspace for deadlines, documents, spreadsheets and research. Writing, search and English OCR work offline.
 
-## Quick start
+## Install on Windows 11 or 10 (x64)
+
+If you already have **Tauris-Setup-x64.exe**, double-click it and complete the installer. For everyday use, open **Tauris** from Start or the desktop. Closing the window keeps reminders running in the system tray. Choose **Quit Tauris** in the tray to stop it.
+
+To build from this project, install [Node.js](https://nodejs.org/) 24 or newer with npm, [stable x64 MSVC Rust](https://rustup.rs/) and [Visual Studio Build Tools](https://visualstudio.microsoft.com/visual-cpp-build-tools/) with **Desktop development with C++** and a Windows SDK. Node 26 works too.
+
+1. Extract the entire ZIP to a writable folder. If the browser server is running, press **Ctrl+C** in its terminal.
+2. Double-click **Build Tauris.cmd**. The first build downloads dependencies and can take several minutes.
+3. Follow the installer that opens automatically. A reusable copy stays in `release\Tauris-Setup-x64.exe`.
+
+The installed app includes the MCP adapter and uses your existing local workspace. See [Windows setup, troubleshooting and launch checks](docs/windows.md).
+
+## Run in a browser from source
 
 Install [Node.js 24 LTS](https://nodejs.org/) with npm, [stable Rust](https://rustup.rs/) and a C/C++ compiler. On Debian or Ubuntu, also install `pkg-config` and `libssl-dev`. From the project folder, run this in Bash.
 

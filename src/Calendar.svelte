@@ -79,12 +79,26 @@
     view === 'Week' ? weekLabel.formatRange(day(from), day(to)) : monthLabel.format(day(selected))
   )
   let rows = $derived(days.length / 7)
-  let capacity = $derived(Math.max(2, Math.floor((height / rows - 38) / 27)))
+  let capacity = $derived(Math.max(2, Math.floor((height / rows - 31) / 24)))
 
   onMount(() => {
-    if (calendar.clientWidth < 650) view = 'Agenda'
-    const timer = setInterval(() => (now = new Date()), 60000)
-    return () => clearInterval(timer)
+    if (calendar.clientWidth < 650) {
+      view = 'Agenda'
+      jumpTo = selected
+    }
+    let timer: number | undefined
+    function updateClock() {
+      window.clearTimeout(timer)
+      if (document.hidden) return
+      now = new Date()
+      timer = window.setTimeout(updateClock, 60_000 - (now.getTime() % 60_000))
+    }
+    updateClock()
+    document.addEventListener('visibilitychange', updateClock)
+    return () => {
+      document.removeEventListener('visibilitychange', updateClock)
+      window.clearTimeout(timer)
+    }
   })
 
   $effect(() => {
@@ -356,6 +370,12 @@
       </button>
     </div>
     <div class="calendar-actions">
+      <div class="view-switch" role="group" aria-label="Calendar view">
+        {#each views as mode}
+          <button aria-pressed={mode === view} onclick={() => (view = mode)}>{mode}</button>
+        {/each}
+      </div>
+
       <button class="secondary" onclick={() => (work = { date: selected })}>
         <Clock3 size={15} />Work session
       </button>
@@ -392,11 +412,9 @@
         </span>Sessions
       </button>
     </div>
-    <div class="view-switch" role="group" aria-label="Calendar view">
-      {#each views as mode}
-        <button aria-pressed={mode === view} onclick={() => (view = mode)}>{mode}</button>
-      {/each}
-    </div>
+    <span class="totals" aria-live="polite">
+      {loading ? 'Updating…' : count + (count === 1 ? ' deadline' : ' deadlines')}
+    </span>
   </div>
 
   <div class="calendar-body" aria-busy={loading}>
@@ -427,6 +445,19 @@
               ]}
             >
               {@render dateButton(key)}
+              {#if entries.length}
+                <button
+                  class="day-count"
+                  aria-label={'View ' + entries.length + ' scheduled on ' + key}
+                  onclick={() => {
+                    selected = key
+                    view = 'Agenda'
+                    jumpTo = key
+                  }}
+                >
+                  {entries.length}
+                </button>
+              {/if}
               {#each entries.slice(0, visible) as item (item.id)}{@render entry(item)}{/each}
               {#if entries.length > visible}
                 <button
@@ -525,7 +556,22 @@
             {:else}
               <CalendarDays size={28} strokeWidth={1.4} />
               <strong>Nothing scheduled here</strong>
-              <span>Try a different month or change the filters.</span>
+              {#if project || status !== 'open' || !showSessions}
+                <button
+                  class="secondary"
+                  onclick={() => {
+                    project = ''
+                    status = 'open'
+                    showSessions = true
+                  }}
+                >
+                  Reset filters
+                </button>
+              {:else}
+                <button class="secondary" onclick={() => onnew(selected)}>
+                  <Plus size={14} />Add deadline
+                </button>
+              {/if}
             {/if}
           </div>
         {/each}
@@ -534,8 +580,7 @@
   </div>
 
   <footer class="planner-footer">
-    <span>{loading ? 'Updating…' : count + (count === 1 ? ' deadline' : ' deadlines')}</span>
-    <span id="calendar-shortcuts">Drag a deadline to move it, or use Shift + arrow keys.</span>
+    <span id="calendar-shortcuts">Move a deadline by dragging or pressing Shift + an arrow key.</span>
   </footer>
 </section>
 

@@ -28,7 +28,7 @@
     deleting = $state<SheetMeta>(),
     file: HTMLInputElement
   let visible = $derived(sheets.filter((s) => s.title.toLowerCase().includes(query.trim().toLowerCase())))
-  const colors = ['--accent', '--violet', '--warning', '--success', '--danger']
+  const colors = ['--accent', '--violet', '--accent', '--warning', '--accent']
   const dates = new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric', year: 'numeric' })
   $effect(() => {
     void version
@@ -160,7 +160,7 @@
       </button>
     </div>
   {/if}
-  <h2 class="eyebrow">Finance templates</h2>
+  <h2 class="templates-heading">Finance templates</h2>
   <div class="templates">
     {#each templates as template, i}
       <button
@@ -214,13 +214,16 @@
             />
           {/if}
         </svg>
-        <strong>{template.title}</strong>
-        <small>{template.description}</small>
+        <span>
+          <strong>{template.title}</strong>
+          <small>{template.description}</small>
+        </span>
       </button>
     {/each}
   </div>
   <div class="heading recent">
     <h2>{linked ? 'Linked sheets' : 'My sheets'}</h2>
+    {#if !loading && sheets.length}<small class="count" aria-live="polite">{visible.length}</small>{/if}
     <div class="spacer"></div>
     <label class="search">
       <Search size={15} /><input
@@ -294,7 +297,23 @@
   section {
     max-width: 1290px;
     margin: auto;
-    padding: clamp(22px, 3.5vw, 50px) clamp(18px, 4vw, 62px) 70px;
+    padding: var(--page-gutter) var(--page-gutter) 48px;
+    container-type: inline-size;
+  }
+  h1 {
+    margin: 0;
+    font-size: var(--page-title);
+  }
+  h2 {
+    margin: 0;
+    font-size: 15px;
+    letter-spacing: -0.02em;
+  }
+  .count {
+    font-variant-numeric: tabular-nums;
+  }
+  .templates-heading {
+    margin: 22px 0 10px;
   }
   .heading,
   .item,
@@ -309,12 +328,12 @@
     flex-wrap: wrap;
   }
   .linked {
-    padding: 10px 14px;
-    border-radius: 10px;
+    padding: 5px 10px;
+    border-radius: var(--radius);
     background: var(--tint);
     font-size: 13px;
     color: var(--accent);
-    margin-top: 20px;
+    margin-top: 12px;
   }
   .linked button:first-child {
     min-width: 0;
@@ -324,24 +343,22 @@
   .linked .icon {
     margin-left: auto;
   }
-  .eyebrow {
-    margin: 32px 0 14px;
-  }
+
   .templates {
     display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(min(156px, 100%), 1fr));
-    gap: 14px;
+    grid-template-columns: repeat(5, minmax(0, 1fr));
+    gap: 10px;
   }
   .template {
     border: 1px solid var(--line);
-    border-radius: 13px;
+    border-radius: var(--radius);
     flex-flow: column;
     justify-content: flex-start;
     align-items: stretch;
     background: var(--surface);
-    padding: 7px;
+    padding: 5px;
     text-align: left;
-    gap: 5px;
+    gap: 8px;
     min-width: 0;
   }
   .template:hover {
@@ -350,21 +367,25 @@
   }
   .preview {
     width: 100%;
-    height: 82px;
+    height: 54px;
     color: var(--tone);
     background: color-mix(in srgb, var(--tone) 8%, var(--surface));
-    padding: 9px;
-    border-radius: 8px;
+    padding: 3px;
+    border-radius: 4px;
   }
   .template strong {
     font-weight: 610;
-    font-size: 14px;
-    margin: 6px 7px 0;
+    font-size: 13px;
     line-height: 1.25;
     letter-spacing: -0.02em;
   }
+  .template span {
+    display: grid;
+    gap: 3px;
+    padding: 0 6px 6px;
+  }
   .template small {
-    margin: 0 7px 8px;
+    line-height: 1.35;
   }
   small,
   time {
@@ -374,13 +395,14 @@
     font-weight: 430;
   }
   .recent {
-    margin: 32px 0 12px;
+    margin: 24px 0 9px;
   }
   .search {
     gap: 8px;
-    border-radius: 9px;
+    border-radius: var(--radius);
     border: 1px solid var(--control-border);
-    padding: 7px 10px;
+    padding: 0 9px;
+    height: var(--control-height);
     color: var(--muted);
     background: var(--surface);
     max-width: 50%;
@@ -410,37 +432,38 @@
     min-width: 0;
     text-align: left;
     font-weight: 550;
-    padding: 13px 0;
+    padding: 7px 0;
+    font-size: 13px;
     justify-content: start;
   }
   time {
-    margin: 0 26px 0 auto;
+    margin: 0 18px 0 auto;
     white-space: nowrap;
   }
   .symbol {
     display: grid;
     place-items: center;
-    width: 36px;
-    height: 36px;
+    width: 30px;
+    height: 30px;
     background: var(--tint);
     color: var(--accent);
-    border-radius: 9px;
+    border-radius: var(--radius);
     flex: none;
   }
   .pending {
     background: var(--tint);
     color: var(--accent);
-    border-radius: 8px;
+    border-radius: var(--radius);
     padding: 4px 9px;
     white-space: nowrap;
   }
   .empty {
     text-align: center;
-    padding: 40px 18px;
+    padding: 24px 16px;
     color: var(--accent);
     background: var(--surface);
     border: 1px dashed var(--control-border);
-    border-radius: 14px;
+    border-radius: var(--radius);
   }
   .empty h3 {
     margin: 12px 0 6px;
@@ -450,16 +473,41 @@
     max-width: 400px;
     margin: auto;
   }
-  @media (max-width: 580px) {
+  @container (max-width:840px) {
     .templates {
-      display: flex;
-      overflow: auto;
-      padding-bottom: 8px;
-      scroll-snap-type: x proximity;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 7px;
     }
     .template {
-      flex: 0 0 160px;
-      scroll-snap-align: start;
+      flex-flow: row;
+      align-items: center;
+    }
+    .preview {
+      flex: none;
+      width: 70px;
+      height: 44px;
+    }
+    .template span {
+      padding: 3px;
+    }
+  }
+  @container (max-width:570px) {
+    .templates {
+      grid-template-columns: minmax(0, 1fr);
+      gap: 5px;
+    }
+    .template {
+      padding: 4px;
+      gap: 8px;
+    }
+    .template span {
+      padding: 2px;
+    }
+    .preview {
+      height: 34px;
+    }
+    .template small {
+      display: none;
     }
     .linked span:not(.clip),
     time,
@@ -469,9 +517,6 @@
     .linked button:first-child {
       max-width: 85%;
     }
-    h1 {
-      font-size: 23px;
-    }
     .heading {
       gap: 6px;
     }
@@ -480,6 +525,25 @@
     }
     .recent {
       margin-top: 18px;
+    }
+    .pending {
+      padding: 3px 5px;
+    }
+  }
+  @container (max-width:320px) {
+    .heading button {
+      padding: 6px;
+      gap: 4px;
+      font-size: 12px;
+    }
+    .item {
+      padding: 0;
+    }
+    .open {
+      gap: 5px;
+    }
+    .count {
+      display: none;
     }
   }
 </style>

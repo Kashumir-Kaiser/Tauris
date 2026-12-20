@@ -387,21 +387,30 @@
     color: var(--accent);
   }
   .top {
-    margin: 23px 0 16px;
+    margin: 12px 0;
+    display: flex;
+    gap: 9px;
+    align-items: baseline;
+    flex-wrap: wrap-reverse;
   }
   h2 {
-    font: 560 26px/1.2 var(--serif);
+    font-size: var(--page-title);
+    font-weight: 610;
     color: var(--heading);
     overflow-wrap: anywhere;
-    margin-top: 5px;
+    margin-top: 0;
+    order: -1;
+  }
+  .top .eyebrow {
+    margin: 0;
   }
   h3 {
     font-size: 15px;
   }
   .link {
-    padding: 10px 14px;
+    padding: 8px 10px;
     background: var(--paper);
-    border-radius: 10px;
+    border-radius: var(--radius);
     overflow-wrap: anywhere;
     margin: 10px 0;
   }
@@ -413,8 +422,8 @@
     margin-top: 12px;
   }
   .notice {
-    padding: 12px;
-    border-radius: 9px;
+    padding: 9px;
+    border-radius: var(--radius);
     background: var(--paper);
     color: var(--muted);
     font-size: 13px;
@@ -423,7 +432,7 @@
   }
   .navigate {
     justify-content: space-between;
-    margin: 18px 0 10px;
+    margin: 10px 0;
     font-size: 13px;
     color: var(--muted);
   }
@@ -432,7 +441,7 @@
     border: 1px solid var(--line);
     background: var(--surface);
     color: var(--ink);
-    border-radius: 8px;
+    border-radius: var(--radius);
     padding: 6px 9px;
   }
   input[type='number'] {
@@ -455,11 +464,11 @@
     overflow: auto;
     background: var(--surface);
     border: 1px solid var(--line);
-    border-radius: 9px;
+    border-radius: var(--radius);
   }
   .results button,
   .results p {
-    padding: 9px 14px;
+    padding: 6px 9px;
     justify-content: flex-start;
     text-align: left;
     font-size: 13px;
@@ -479,8 +488,8 @@
   }
   .view {
     display: grid;
-    gap: 22px;
-    margin-top: 18px;
+    gap: var(--page-gutter);
+    margin-top: 12px;
     align-items: start;
     grid-template-columns: minmax(0, 1fr);
   }
@@ -505,7 +514,8 @@
   .words {
     color: var(--ink);
     white-space: pre-wrap;
-    font: 17px/1.65 var(--serif);
+    font-size: 14px;
+    line-height: 1.62;
     margin-top: 12px;
     overflow-wrap: anywhere;
     user-select: text;
@@ -517,8 +527,8 @@
   }
   .related {
     border-top: 1px solid var(--line);
-    margin-top: 24px;
-    padding-top: 18px;
+    margin-top: 16px;
+    padding-top: 12px;
   }
   .related h3 {
     margin-bottom: 8px;
@@ -526,12 +536,27 @@
   .related button {
     font-size: 13px;
     justify-content: flex-start;
-    padding: 7px 10px;
+    padding: 5px 7px;
     max-width: 100%;
     border-radius: 7px;
   }
   .related small {
     color: var(--muted);
+  }
+  @container (max-width:390px) {
+    .toolbar {
+      gap: 4px;
+    }
+    .toolbar .secondary {
+      font-size: 12px;
+      padding: 5px 7px;
+    }
+    .top {
+      gap: 4px;
+    }
+    .top h2 {
+      font-size: 19px;
+    }
   }
   @container (max-width:700px) {
     .view.visual {

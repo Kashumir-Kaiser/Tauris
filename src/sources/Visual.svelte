@@ -184,7 +184,7 @@
   .visual {
     background: var(--paper);
     border: 1px solid var(--line);
-    border-radius: 12px;
+    border-radius: var(--radius);
     overflow: auto;
     max-height: 63dvh;
   }
@@ -198,7 +198,7 @@
     display: block;
     max-height: 60dvh;
     max-width: 100%;
-    margin: 10px auto;
+    margin: 6px auto;
     box-shadow: 0 1px 10px #0d312818;
   }
   .large .frame :global(canvas) {
@@ -214,11 +214,11 @@
     flex-wrap: wrap;
     font-size: 12px;
     color: var(--muted);
-    margin-top: 9px;
+    margin-top: 5px;
   }
   .tools .secondary {
     font-size: 12px;
-    padding: 6px 9px;
+    padding: 5px 8px;
     min-height: 30px;
   }
   .error {

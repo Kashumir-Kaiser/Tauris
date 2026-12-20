@@ -9,6 +9,25 @@ const uid = () => crypto.randomUUID().slice(0, 8)
 const read = (page: Page, project_id: string): Promise<ProjectData> =>
   call(page, 'read_project', { project_id })
 
+test('project pins persist in the sidebar independently of map pins', async ({ page }) => {
+  await page.goto('/')
+  const project = 'Reading ' + uid()
+  const { id: project_id } = await call(page, 'save_project', { name: project, color: '#17694b' })
+  const doc = await call(page, 'create_document', { project_id, title: 'Summary ' + uid() })
+  await call(page, 'save_position', { project_id, kind: 'document', id: doc.id, pinned: true })
+  await button(page, 'Projects').click()
+  await page.getByLabel('Find a project').fill(project)
+  await button(page, 'Pin project ' + project).click()
+  await expect(button(page, 'Unpin project ' + project)).toHaveAttribute('aria-pressed', 'true')
+  await page.reload()
+  await expect(page.locator('.project-nav .row').first()).toHaveAccessibleName(project)
+  await button(page, project).click()
+  await button(page, 'Unpin project ' + project).click()
+  await expect(button(page, 'Pin project ' + project)).toHaveAttribute('aria-pressed', 'false')
+  await expect(button(page, 'Unpin ' + doc.title)).toBeVisible()
+  await expect(page.locator('.project-nav .pin')).toHaveCount(0)
+})
+
 test('create a project, write a document and reuse its live copy in a second project', async ({ page }) => {
   const project = 'Fieldwork ' + uid(),
     sheet = 'Costs ' + uid(),

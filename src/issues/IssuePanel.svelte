@@ -327,7 +327,9 @@
             <Link2 size={16} />
           </button>
         {/if}
-        <button class="icon" aria-label="Close issues" onclick={onclose}><X size={16} /></button>
+        <button class="icon" title="Close issues" aria-label="Close issues" onclick={onclose}>
+          <X size={16} />
+        </button>
       </header>
       {#if error}<p class="error" role="alert">{error}</p>{/if}
       {#if initial}
@@ -438,7 +440,7 @@
           <button class="primary" onclick={create} disabled={busy}><Plus size={15} />New issue</button>
         </div>
         {#each shown as item (item.id)}
-          <button class="issue" onclick={() => thread(item.id)}>
+          <button class="issue" data-status={item.status} onclick={() => thread(item.id)}>
             <small>
               {statuses[item.status]}{item.stale ? ' · Changed' : ''} · {item.reply_count}
               {item.reply_count === 1 ? 'reply' : 'replies'}
@@ -524,12 +526,13 @@
       sans-serif;
     overflow-wrap: anywhere;
     background: var(--bg);
-    padding: 16px;
+    padding: 12px 14px;
     z-index: 5;
   }
   .issues {
     border-left: 1px solid var(--line);
-    width: clamp(310px, 29cqw, 370px);
+    width: clamp(302px, 28cqw, 346px);
+    scroll-padding-block: 52px 10px;
     flex: none;
     overflow: auto;
     scrollbar-width: thin;
@@ -542,7 +545,7 @@
     transform: translateX(-50%);
     max-width: calc(100% - 28px);
     width: max-content;
-    border-radius: 12px;
+    border-radius: var(--radius);
     border: 1px solid var(--control-border);
     box-shadow: 0 6px 28px #0002;
     display: flex;
@@ -562,10 +565,16 @@
     gap: 6px;
   }
   header {
-    margin-bottom: 12px;
+    position: sticky;
+    top: -12px;
+    z-index: 1;
+    margin: -12px -14px 10px;
+    padding: 6px 10px 6px 14px;
+    background: var(--bg);
+    border-bottom: 1px solid var(--line);
   }
   h2 {
-    font-size: 16px;
+    font-size: 15px;
     flex: 1;
     line-height: 1.35;
     margin: 0;
@@ -573,11 +582,11 @@
   .row {
     justify-content: space-between;
     flex-wrap: wrap;
-    margin: 8px 0 12px;
+    margin: 6px 0 9px;
   }
   .row button.primary {
-    padding: 7px 11px;
-    min-height: 33px;
+    padding: 5px 10px;
+    min-height: var(--control-height);
   }
   .action,
   summary {
@@ -598,8 +607,9 @@
   select,
   textarea {
     border: 1px solid var(--control-border);
-    border-radius: 8px;
-    padding: 7px 9px;
+    border-radius: var(--radius);
+    padding: 6px 8px;
+    min-height: var(--control-height);
     color: var(--ink);
     background: var(--surface);
     min-width: 0;
@@ -628,10 +638,10 @@
     text-align: left;
     width: 100%;
     background: var(--surface);
-    border-radius: 10px;
-    padding: 11px 12px;
+    border-radius: var(--radius);
+    padding: 9px 10px;
     border: 1px solid var(--line);
-    margin-top: 10px;
+    margin-top: 8px;
     overflow-wrap: anywhere;
   }
   .anchor,
@@ -667,6 +677,22 @@
     line-clamp: 3;
     margin-top: 5px;
   }
+  .issue small::before {
+    content: '';
+    display: inline-block;
+    width: 7px;
+    height: 7px;
+    margin-right: 6px;
+    vertical-align: 1px;
+    border-radius: 50%;
+    background: var(--accent);
+  }
+  .issue[data-status='in_review'] small::before {
+    background: var(--warning);
+  }
+  .issue[data-status='resolved'] small::before {
+    background: var(--muted);
+  }
   .issue strong {
     font-weight: 550;
   }
@@ -677,7 +703,7 @@
     line-clamp: 1;
   }
   .links {
-    margin: 12px 0;
+    margin: 9px 0;
     font-size: 12px;
   }
   .links button {
@@ -702,8 +728,8 @@
   form,
   .focus {
     border-top: 1px solid var(--line);
-    padding-top: 14px;
-    margin-top: 14px;
+    padding-top: 10px;
+    margin-top: 10px;
   }
   .focus {
     width: 100%;
@@ -713,8 +739,11 @@
     display: grid;
     gap: 7px;
     justify-items: center;
-    padding: 30px 8px;
+    padding: 24px 8px;
     color: var(--muted);
+  }
+  .empty p {
+    margin: 0;
   }
   .empty strong {
     color: var(--ink);
@@ -730,7 +759,7 @@
     .issues {
       position: absolute;
       inset: 0 0 0 auto;
-      width: min(345px, 100%);
+      width: min(345px, 96%);
       box-shadow: 0 8px 24px #0002;
     }
   }

@@ -4,7 +4,7 @@ The local app owns scheduling, writing and storage. A separate `tauris-mcp` exec
 
 ## Prepare the local bridge
 
-1. The Debian package includes `/usr/bin/tauris-mcp`. The standalone browser archive includes `tauris-mcp` beside `tauris-web`. If you are working from source, build the adapter from the project root using the Rust and compiler prerequisites in the [README](../README.md).
+1. The [Windows installer](windows.md) includes `%LOCALAPPDATA%\Tauris\tauris-mcp.exe` by default. Paste `%LOCALAPPDATA%\Tauris` in the Explorer address bar and copy the full path to the adapter for your client. The Debian package includes `/usr/bin/tauris-mcp`. The standalone browser archive includes `tauris-mcp` beside `tauris-web`. If you are working from source, build the adapter from the project root using the Rust and compiler prerequisites in the [README](../README.md).
 
    ```bash
    ./tauris.sh build mcp

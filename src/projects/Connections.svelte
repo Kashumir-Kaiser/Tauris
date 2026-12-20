@@ -346,7 +346,7 @@
     border: 0;
     border-left: 1px solid var(--line);
     padding: 0;
-    width: min(460px, 100vw);
+    width: min(420px, 100vw);
     max-width: 100vw;
     height: 100dvh;
     max-height: 100dvh;
@@ -375,7 +375,8 @@
     top: 0;
     z-index: 2;
     background: var(--surface);
-    padding: 17px 19px;
+    min-height: var(--toolbar-height);
+    padding: 8px 15px;
     border-bottom: 1px solid var(--line);
   }
   h2,
@@ -386,16 +387,16 @@
     overflow-wrap: anywhere;
   }
   .body {
-    padding: 22px;
+    padding: 15px;
     overflow-wrap: anywhere;
   }
   .identity {
-    margin-bottom: 16px;
-    gap: 12px;
+    margin-bottom: 12px;
+    gap: 9px;
   }
   .identity strong {
     display: block;
-    font-size: 18px;
+    font-size: 16px;
     font-weight: 590;
     line-height: 1.3;
     letter-spacing: -0.035em;
@@ -403,8 +404,8 @@
   }
   .identity.target {
     background: var(--paper);
-    border-radius: 10px;
-    padding: 12px;
+    border-radius: var(--radius);
+    padding: 9px;
     margin: 10px 0;
   }
   .target strong {
@@ -415,7 +416,7 @@
   .actions,
   footer {
     flex-wrap: wrap;
-    margin-bottom: 18px;
+    margin-bottom: 12px;
   }
   .membership span,
   .membership button,
@@ -444,10 +445,10 @@
     margin-right: 7px;
   }
   .add-project {
-    padding: 12px 9px;
+    padding: 7px 9px;
     width: 100%;
     justify-content: flex-start;
-    border-radius: 8px;
+    border-radius: var(--radius);
     gap: 4px;
     text-align: left;
   }
@@ -458,13 +459,13 @@
     gap: 8px;
   }
   .actions button {
-    padding: 8px 12px;
+    padding: 5px 10px;
     font-size: 12.5px;
   }
   h3 {
     font-size: 14px;
     letter-spacing: -0.015em;
-    margin: 23px 0 7px;
+    margin: 15px 0 5px;
   }
   h3 span {
     margin-left: 7px;
@@ -487,10 +488,10 @@
     flex: 1;
     min-width: 0;
     justify-content: start;
-    padding: 9px 7px;
+    padding: 5px 7px;
     text-align: left;
-    border-radius: 8px;
-    gap: 10px;
+    border-radius: var(--radius);
+    gap: 8px;
   }
   .jump b,
   .jump small {
@@ -506,8 +507,8 @@
   .confirm {
     font-size: 12px;
     background: var(--paper);
-    padding: 8px 10px;
-    border-radius: 8px;
+    padding: 5px 9px;
+    border-radius: var(--radius);
     justify-content: flex-end;
   }
   .confirm button:first-child {
@@ -522,21 +523,21 @@
     background: var(--surface);
     color: var(--ink);
     width: 100%;
-    padding: 8px 10px;
+    padding: 5px 9px;
     border: 1px solid var(--control-border);
-    border-radius: 8px;
+    border-radius: var(--radius);
     font-size: 13px;
     margin-top: 6px;
   }
   label {
     display: block;
-    margin: 16px 0;
+    margin: 12px 0;
     color: var(--muted);
     font-size: 12px;
     font-weight: 550;
   }
   footer {
     justify-content: flex-end;
-    margin-top: 20px;
+    margin-top: 14px;
   }
 </style>

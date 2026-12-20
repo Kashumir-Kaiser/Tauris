@@ -83,6 +83,8 @@ async fn main() -> Result<()> {
     let store = Arc::new(Store::open(&tauris::data_dir())?);
     std::env::set_var("TAURIS_WEB_ORIGIN", format!("http://{host}"));
     tauris::start_bridge(store.clone())?;
+    // Daily backups also run when no browser is connected.
+    store.start_maintenance()?;
     let attached = Arc::new(tokio::sync::Notify::new());
     let state = Web {
         attached: attached.clone(),

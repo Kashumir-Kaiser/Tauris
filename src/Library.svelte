@@ -1,7 +1,10 @@
 <script lang="ts">
   import { untrack } from 'svelte'
+  import Dialog from './Dialog.svelte'
   import {
     CheckCircle2,
+    Search,
+    Link2,
     Circle,
     Archive,
     ArchiveRestore,
@@ -13,11 +16,12 @@
     ChevronRight,
     ChevronLeft
   } from './icons'
-  import { call, fail, when, type Deadline } from './api'
+  import { call, fail, when, type Deadline, type Project } from './api'
   import { connections, type Item } from './project'
   let {
     title,
     project,
+    projects = [],
     archive,
     version,
     today,
@@ -28,6 +32,7 @@
   }: {
     title: string
     project: string
+    projects?: Project[]
     archive: boolean
     version: number
     today: string
@@ -36,6 +41,33 @@
     setStatus: (d: Deadline, status: Deadline['status']) => void
     create: () => void
   } = $props()
+  let creating = $state(false),
+    saving = $state(false),
+    problem = $state('')
+  let documentTitle = $state(''),
+    projectId = $state('')
+  function newDocument() {
+    documentTitle = ''
+    projectId = ''
+    problem = ''
+    creating = true
+  }
+  async function saveDocument() {
+    if (!documentTitle.trim() || saving) return
+    saving = true
+    try {
+      const { id } = await call<{ id: string }>('create_document', {
+        title: documentTitle.trim(),
+        project_id: projectId || undefined
+      })
+      creating = false
+      open(id)
+    } catch (e) {
+      problem = e instanceof Error ? e.message : String(e)
+    } finally {
+      saving = false
+    }
+  }
   let standalone = $state.raw<Item[]>([])
   let rows = $state.raw<Deadline[]>([]),
     status = $state(untrack(() => (archive ? 'archived' : 'open')))
@@ -47,6 +79,7 @@
     const args = { project, query, status, offset, sort, limit: 31 }
     void version
     let stale = false
+    loading = true
     const timer = setTimeout(
       async () => {
         try {
@@ -61,6 +94,7 @@
             if (!stale) {
               standalone = results
               rows = []
+              if (!results.length && offset) offset = Math.max(0, offset - 30)
             }
             return
           }
@@ -85,36 +119,42 @@
 </script>
 
 <section>
-  <h1>{title}</h1>
+  <header>
+    <h1>{title}</h1>
+    {#if !archive}<button class="secondary" onclick={newDocument}><Plus size={14} />New document</button>{/if}
+  </header>
   <div class="filters">
-    {#each archive ? ['archived', 'trashed'] : ['open', 'completed', 'standalone'] as type}
-      <button
-        class={{ active: status === type }}
-        onclick={() => {
-          status = type
-          offset = 0
-        }}
-      >
-        {(
-          {
-            archived: 'Archived',
-            trashed: 'Trash',
-            open: 'Active',
-            completed: 'Completed',
-            standalone: 'Without a deadline'
-          } as Record<string, string>
-        )[type]}
-      </button>
-    {/each}
-    <div class="spacer"></div>
+    <div class="tabs" role="group" aria-label="Document status">
+      {#each archive ? ['archived', 'trashed'] : ['open', 'completed', 'standalone'] as type}
+        <button
+          aria-pressed={status === type}
+          onclick={() => {
+            status = type
+            offset = 0
+          }}
+        >
+          {(
+            {
+              archived: 'Archived',
+              trashed: 'Trash',
+              open: 'Active',
+              completed: 'Completed',
+              standalone: 'Without a deadline'
+            } as Record<string, string>
+          )[type]}
+        </button>
+      {/each}
+    </div>
     <div class="list-tools">
-      <input
-        type="search"
-        aria-label="Filter titles"
-        bind:value={query}
-        oninput={() => (offset = 0)}
-        placeholder="Find a document"
-      />
+      <label class="search">
+        <Search size={14} /><input
+          type="search"
+          aria-label="Filter titles"
+          bind:value={query}
+          oninput={() => (offset = 0)}
+          placeholder="Find a document"
+        />
+      </label>
       {#if status !== 'standalone'}<select
           aria-label="Sort documents"
           bind:value={sort}
@@ -130,19 +170,23 @@
   {#if status === 'standalone'}
     {#each standalone.slice(0, 30) as d (d.id)}
       <div class="doc-item">
-        <FileText size={17} />
+        <div class="glyph"><FileText size={15} /></div>
         <button class="text" onclick={() => open(d.id)}>
-          <strong class="clip">{d.title}</strong><small>
-            Updated {new Date(d.updated_at).toLocaleDateString()}
-          </small>
+          <strong class="clip" title={d.title}>{d.title}</strong>
+          <small>Updated {new Date(d.updated_at).toLocaleDateString()}</small>
         </button>
-        <button class="secondary" onclick={() => connections('document', d.id, d.project_id || undefined)}>
-          Connections
+        <button
+          class="link"
+          title="Connections and backlinks"
+          aria-label={'Connections for ' + d.title}
+          onclick={() => connections('document', d.id, d.project_id || undefined)}
+        >
+          <Link2 size={15} />Connections
         </button>
       </div>
     {:else}
       {#if !loading}<p class="muted">
-          {query ? 'No matching documents' : 'Create a document without a deadline in Projects.'}
+          {query ? 'No matching documents' : 'Documents you create without a deadline will appear here.'}
         </p>{/if}
     {/each}
   {:else}
@@ -158,11 +202,12 @@
           </button>
         {/if}
         <button class="text" disabled={status === 'trashed'} onclick={() => open(d.id)}>
-          <strong class="clip">{d.title}</strong>
-          <small>
-            <span class="project-tone" style:--project={d.color}></span>{d.project} · {d.word_count.toLocaleString()}
-            words · {when(d, today)}
+          <strong class="clip" title={d.title}>{d.title}</strong>
+          <small class="project">
+            <i class="project-tone" style:--project={d.color}></i><span class="clip">{d.project}</span>
           </small>
+          <small class="words">{d.word_count.toLocaleString()} words</small>
+          <small class="due">{when(d, today)}</small>
         </button>
         {#if !archive}
           <button title="Edit deadline" class="icon" onclick={() => edit(d)}><Pencil size={16} /></button>
@@ -175,7 +220,7 @@
           </button>
         {/if}
         {#if status !== 'trashed'}<button
-            class="icon"
+            class="icon remove"
             title="Move to trash"
             onclick={() => setStatus(d, 'trashed')}
           >
@@ -218,71 +263,166 @@
   {/if}
 </section>
 
+{#if creating}
+  <Dialog
+    title="New document"
+    close={() => {
+      if (!saving) creating = false
+    }}
+  >
+    <form
+      onsubmit={(e) => {
+        e.preventDefault()
+        void saveDocument()
+      }}
+    >
+      <label>
+        Document title<input
+          required
+          bind:value={documentTitle}
+          maxlength="500"
+          placeholder="Enter a title"
+        />
+      </label>
+      <label>
+        Project<select bind:value={projectId}>
+          <option value="">No project</option>
+          {#each projects as p (p.id)}<option value={p.id}>{p.name}</option>{/each}
+        </select>
+      </label>
+      <p class="muted">You can add a deadline from the document later.</p>
+      {#if problem}<p role="alert" class="error">{problem}</p>{/if}
+      <footer>
+        <button type="button" class="secondary" disabled={saving} onclick={() => (creating = false)}>
+          Cancel
+        </button>
+        <button class="primary" disabled={saving || !documentTitle.trim()}>
+          {saving ? 'Creating…' : 'Create document'}
+        </button>
+      </footer>
+    </form>
+  </Dialog>
+{/if}
+
 <style>
   section {
-    max-width: 1200px;
-    margin: auto;
-    padding: 34px clamp(20px, 4vw, 64px);
+    padding: var(--page-gutter);
+    container-type: inline-size;
+    max-width: 1440px;
+    margin-inline: auto;
   }
+  header,
   .filters,
+  .tabs,
   .list-tools,
   .doc-item,
-  footer {
+  .search,
+  .project,
+  footer,
+  .glyph {
     display: flex;
     align-items: center;
     gap: 8px;
   }
+  header,
   .filters {
-    margin: 26px 0 13px;
+    justify-content: space-between;
+  }
+  h1 {
+    font-size: var(--page-title);
+  }
+  .filters {
+    margin: 14px 0 3px;
     flex-wrap: wrap;
     border-bottom: 1px solid var(--line);
-    padding-bottom: 15px;
+    padding-bottom: 10px;
   }
-  .filters button {
+  .tabs {
+    gap: 2px;
+    flex-wrap: wrap;
+  }
+  .tabs button {
     color: var(--muted);
+    font-weight: 520;
     font-size: 13px;
-    padding: 7px 12px;
-    border-radius: 8px;
-    font-weight: 540;
+    padding: 5px 9px;
+    border-radius: var(--radius);
+    min-height: var(--control-height);
   }
-  .filters button:hover {
+  .tabs button:hover,
+  .link:hover,
+  .doc-item:hover {
     background: var(--hover);
-    color: var(--ink);
   }
-  .filters button.active {
+  .tabs button[aria-pressed='true'] {
     background: var(--tint);
     color: var(--accent);
   }
   .list-tools {
-    flex-wrap: wrap;
+    min-width: 0;
   }
-  .list-tools :is(input, select) {
-    font-size: 13px;
-    padding: 7px 10px;
+  .search,
+  .list-tools select,
+  form input,
+  form select {
     background: var(--surface);
-    width: auto;
+    border: 1px solid var(--control-border);
+    color: var(--ink);
+    font-size: 13px;
+    border-radius: var(--radius);
+    min-height: var(--control-height);
+    padding: 5px 9px;
+    min-width: 0;
+  }
+  .search {
     flex: 1;
-    min-width: 128px;
+    color: var(--muted);
+  }
+  .search input {
+    font-size: 13px;
+    padding: 0;
+    width: 100%;
+    min-width: 0;
+    background: none;
+    border: none;
+    outline: none;
+    color: var(--ink);
+  }
+  .search:focus-within {
+    outline: 2px solid var(--accent);
+    outline-offset: -1px;
+  }
+  .list-tools select {
+    width: auto;
   }
   .doc-item {
     border-bottom: 1px solid var(--line);
-    padding: 14px 0;
-    gap: 5px;
+    padding: 5px 0;
+    min-height: 44px;
+    gap: 4px;
+  }
+  .glyph {
+    color: var(--muted);
+    width: 29px;
+    justify-content: center;
+    flex: none;
   }
   .text {
-    flex-direction: column;
-    align-items: stretch;
-    gap: 4px;
-    flex: 1;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(90px, 21%) minmax(90px, 13%) minmax(140px, 20%);
+    gap: 8px;
+    align-items: center;
     min-width: 0;
     text-align: left;
-    padding-left: 6px;
+    flex: 1;
+    padding: 4px;
   }
   .text:disabled {
     opacity: 1;
   }
-  small span {
-    background: var(--project-color);
+  .glyph + .text {
+    grid-template-columns: minmax(0, 1fr) fit-content(160px);
+    padding-right: 10px;
   }
   .text:enabled:hover strong {
     color: var(--accent);
@@ -290,30 +430,127 @@
     text-underline-offset: 3px;
   }
   strong {
-    font-size: 15px;
-    font-weight: 570;
+    font-size: 13px;
+    font-weight: 550;
+    letter-spacing: -0.01em;
   }
   small {
     font-size: 12px;
+    font-variant-numeric: tabular-nums;
     color: var(--muted);
+    min-width: 0;
   }
-  small span {
+  .project {
+    gap: 6px;
+  }
+  .project i {
     display: inline-block;
     width: 7px;
     height: 7px;
     border-radius: 50%;
-    margin-right: 6px;
+    background: var(--project-color);
+    flex: none;
+  }
+  .link {
+    color: var(--accent);
+    font-size: 12px;
+    font-weight: 520;
+    min-height: var(--control-height);
+    padding-inline: 7px;
+    border-radius: var(--radius);
+  }
+  .remove:hover {
+    color: var(--danger);
   }
   .nothing {
     display: flex;
-    flex-flow: column;
+    flex-direction: column;
     align-items: center;
-    gap: 18px;
-    padding: 90px 0;
+    gap: 12px;
+    padding: 46px 0;
     color: var(--muted);
+  }
+  .nothing h2 {
+    font-size: 15px;
+    color: var(--ink);
   }
   footer {
     justify-content: flex-end;
-    margin-top: 15px;
+    margin-top: 14px;
+  }
+  p {
+    margin: 12px 0;
+  }
+  form label {
+    display: block;
+    margin-top: 12px;
+    font-size: 12px;
+    font-weight: 550;
+    color: var(--muted);
+  }
+  form input,
+  form select {
+    width: 100%;
+    display: block;
+    margin-top: 4px;
+    font-weight: 430;
+  }
+  @container (max-width:790px) {
+    .filters {
+      align-items: stretch;
+      flex-direction: column;
+    }
+    .text {
+      grid-template-columns: minmax(0, 1fr) auto;
+      gap: 1px 9px;
+    }
+    .project {
+      grid-row: 2;
+    }
+    .due {
+      grid-column: 2;
+      grid-row: 1;
+      max-width: 150px;
+      text-align: right;
+    }
+    .words {
+      text-align: right;
+    }
+  }
+  @container (max-width:540px) {
+    .tabs button {
+      font-size: 12px;
+      padding-inline: 7px;
+    }
+    .doc-item {
+      gap: 2px;
+    }
+    .doc-item .icon {
+      width: 26px;
+    }
+    .text,
+    .glyph + .text {
+      grid-template-columns: minmax(0, 1fr);
+      gap: 1px;
+    }
+    .words {
+      display: none;
+    }
+    .due {
+      grid-column: 1;
+      grid-row: 3;
+      max-width: none;
+      text-align: left;
+    }
+    .link {
+      gap: 4px;
+      padding-inline: 3px;
+    }
+    .list-tools {
+      flex-wrap: wrap;
+    }
+    .search {
+      min-width: min(135px, 100%);
+    }
   }
 </style>

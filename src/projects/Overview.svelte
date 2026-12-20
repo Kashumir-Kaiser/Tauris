@@ -112,13 +112,14 @@
   }
   .shortcuts {
     flex-wrap: wrap;
-    gap: 8px;
-    margin-bottom: 26px;
+    gap: 7px;
+    margin-bottom: 16px;
   }
   .shortcuts button {
-    padding: 10px 14px;
-    border-radius: 9px;
-    gap: 8px;
+    padding: 5px 11px;
+    min-height: var(--control-height);
+    border-radius: var(--radius);
+    gap: 7px;
     background: var(--surface);
     border: 1px solid var(--line);
     font-size: 13px;
@@ -132,18 +133,20 @@
   .columns {
     display: grid;
     grid-template-columns: minmax(0, 1.12fr) minmax(0, 1fr);
-    gap: clamp(24px, 4vw, 72px);
+    gap: clamp(18px, 2.8cqw, 36px);
   }
   .title {
     gap: 10px;
     justify-content: space-between;
-    padding-bottom: 10px;
+    padding-bottom: 5px;
+    min-height: 32px;
     border-bottom: 1px solid var(--line);
   }
   h2 {
     letter-spacing: -0.03em;
-    font-size: 17px;
-    gap: 8px;
+    font-size: 15px;
+    color: var(--heading);
+    gap: 7px;
     font-weight: 600;
   }
   .title button {
@@ -157,14 +160,14 @@
     background: var(--hover);
   }
   section + section {
-    margin-top: 28px;
+    margin-top: 17px;
   }
   p {
     color: var(--muted);
-    padding: 17px 0;
+    padding: 12px 0;
     font-size: 13px;
   }
-  @container (max-width:780px) {
+  @container (max-width:675px) {
     .columns {
       grid-template-columns: minmax(0, 1fr);
     }
@@ -179,7 +182,8 @@
     }
     .shortcuts button {
       font-size: 12px;
-      padding: 9px;
+      padding: 5px 7px;
+      gap: 5px;
     }
   }
 </style>

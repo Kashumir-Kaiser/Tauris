@@ -166,8 +166,8 @@
     <section>
       <div class="row">
         <div class="description">
-          <h2><Palette size={18} /> Appearance</h2>
-          <p>Choose a theme or follow your system.</p>
+          <h2><Palette size={16} /> Appearance</h2>
+          <p>System follows your device theme.</p>
         </div>
         <div class="themes" role="group" aria-label="Theme">
           {#each themes as theme}
@@ -186,10 +186,10 @@
     <section>
       <div class="row">
         <div class="description">
-          <h2><Bell size={18} /> Reminders</h2>
+          <h2><Bell size={16} /> Reminders</h2>
           {#if native}
             <p>
-              Close the window to keep reminders running in the system tray. Your computer must be awake for
+              Reminders run in the system tray when you close this window. Keep your computer awake for
               on-time alerts.
             </p>
           {:else if permission === 'unsupported'}
@@ -197,9 +197,7 @@
           {:else if permission === 'denied'}
             <p>Allow notifications in your browser’s site settings, then return here.</p>
           {:else}
-            <p>
-              Keep Tauris open in the browser to receive reminders. The desktop app also works from the tray.
-            </p>
+            <p>Keep this tab open for reminders. The desktop app also runs in the system tray.</p>
           {/if}
         </div>
         {#if native || (permission !== 'denied' && permission !== 'unsupported')}
@@ -231,11 +229,11 @@
     <section>
       <div class="row">
         <div class="description">
-          <h2><Cable size={18} /> <label for="assistant">MCP access</label></h2>
+          <h2><Cable size={16} /> <label for="assistant">MCP access</label></h2>
           <p>
-            Connected assistants can search all projects, read saved pages and pictures, import ChatGPT files,
-            update deadlines, add research and discuss issues. Requested content can enter chat. Only you
-            approve changes to existing documents and sheets or resolve issues.
+            Connected assistants can search all projects, read pages and images, import files, update
+            deadlines, add research and discuss issues. Requested content can enter chat. Only you can approve
+            edits to existing documents and sheets or resolve issues.
           </p>
         </div>
         <button
@@ -285,10 +283,10 @@
     <section>
       <div class="row">
         <div class="description">
-          <h2><HardDrive size={18} /> Local data</h2>
+          <h2><HardDrive size={16} /> Local data</h2>
           <p>
-            Backups include the database and attachments. Copy a backup folder to another drive for protection
-            against disk failure.
+            Backups include your database and attachments. Keep a copy on another drive to protect against
+            disk failure.
           </p>
         </div>
         <button class="secondary" disabled={!!busy} onclick={backup}>
@@ -357,18 +355,17 @@
 
 <style>
   .preferences {
-    max-width: 920px;
-    margin: 0 auto;
-    padding: clamp(22px, 4vw, 48px) clamp(20px, 4vw, 48px) 72px;
+    container-type: inline-size;
+    max-width: 1040px;
+    margin-inline: auto;
+    padding: var(--page-gutter) var(--page-gutter) 40px;
   }
   h1 {
     margin: 0 0 6px;
-    font-size: 32px;
-    font-weight: 620;
-    letter-spacing: -0.045em;
+    font-size: var(--page-title);
   }
   section {
-    padding: 25px 0;
+    padding: 16px 0;
     border-bottom: 1px solid var(--line);
   }
   section:last-of-type {
@@ -376,12 +373,12 @@
   }
   h2 {
     display: flex;
-    gap: 10px;
+    gap: 8px;
     align-items: center;
     margin: 0;
-    font-size: 16px;
-    font-weight: 620;
-    letter-spacing: -0.025em;
+    font-size: 14px;
+    font-weight: 600;
+    letter-spacing: -0.015em;
   }
   h2 :global(svg) {
     color: var(--accent);
@@ -389,15 +386,15 @@
   p,
   li {
     font-size: 13px;
-    line-height: 1.58;
+    line-height: 1.5;
     color: var(--muted);
     overflow-wrap: anywhere;
   }
   p {
-    margin: 6px 0 0;
+    margin: 5px 0 0;
   }
   .description p {
-    max-width: 58ch;
+    max-width: 76ch;
   }
   .row,
   .activity,
@@ -425,9 +422,10 @@
   }
   .themes {
     display: flex;
-    background: var(--tint);
-    padding: 3px;
-    border-radius: 10px;
+    background: var(--paper);
+    padding: 2px;
+    border: 1px solid var(--line);
+    border-radius: var(--radius);
   }
   .themes button {
     display: flex;
@@ -435,10 +433,11 @@
     gap: 6px;
     background: transparent;
     color: var(--muted);
-    padding: 8px 11px;
-    font-size: 13px;
+    padding: 3px 10px;
+    min-height: calc(var(--control-height) - 6px);
+    font-size: 12px;
     font-weight: 520;
-    border-radius: 7px;
+    border-radius: calc(var(--radius) - 2px);
   }
   .themes button:enabled:hover {
     color: var(--ink);
@@ -448,7 +447,6 @@
   .themes button[aria-pressed='true']:enabled:hover {
     color: var(--on-accent);
     background: var(--accent);
-    box-shadow: 0 1px 4px #20332a21;
   }
   .login {
     font-size: 13px;
@@ -481,7 +479,7 @@
     font-size: 12px;
     color: var(--muted);
     gap: 9px;
-    margin-top: 12px;
+    margin-top: 8px;
     flex-wrap: wrap;
     justify-content: flex-start;
   }
@@ -493,10 +491,11 @@
   }
   .path {
     color: var(--muted);
-    padding: 5px 8px 5px 12px;
-    margin-top: 15px;
+    padding: 2px 5px 2px 10px;
+    margin-top: 10px;
     border: 1px solid var(--line);
-    border-radius: 8px;
+    border-radius: var(--radius);
+    background: var(--surface);
   }
   code {
     font-family: ui-monospace, monospace;
@@ -505,7 +504,7 @@
     user-select: text;
   }
   details {
-    margin-top: 12px;
+    margin-top: 8px;
   }
   summary {
     display: flex;
@@ -517,6 +516,7 @@
     font-weight: 540;
     cursor: pointer;
     list-style: none;
+    min-height: 26px;
   }
   summary::-webkit-details-marker {
     display: none;
@@ -531,7 +531,7 @@
     margin: 6px 0;
   }
   .backup {
-    padding: 14px 0;
+    padding: 10px 0;
     border-bottom: 1px solid var(--line);
     font-size: 13px;
   }
@@ -547,13 +547,13 @@
     color: var(--danger);
   }
   dialog {
-    padding: 24px;
+    padding: 18px;
     margin: auto;
     color: var(--ink);
     background: var(--surface);
     border: 1px solid var(--line);
     width: min(420px, calc(100vw - 32px));
-    border-radius: 16px;
+    border-radius: calc(var(--radius) + 3px);
   }
   dialog::backdrop {
     background: var(--backdrop);
@@ -563,14 +563,25 @@
   }
   footer {
     justify-content: flex-end;
-    margin-top: 22px;
-    gap: 10px;
+    margin-top: 16px;
+    gap: 8px;
   }
-  @media (max-width: 760px) {
+  @container (max-width: 585px) {
     .row:has(.secondary),
     .row:has(.themes) {
       align-items: flex-start;
       flex-direction: column;
+      gap: 9px;
+    }
+    .row:has(.toggle) {
+      align-items: flex-start;
+    }
+    .backup > div,
+    .path code {
+      min-width: 0;
+    }
+    .themes button {
+      padding-inline: 8px;
     }
   }
 </style>

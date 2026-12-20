@@ -318,6 +318,7 @@ fn expiry_keeps_the_whole_shared_notebook_and_detaches_independently_shared_note
         "UPDATE deadlines SET trashed_at=1; DELETE FROM settings WHERE key='last_maintenance';",
     )?;
     let db = Store::open(dir.path())?;
+    db.run_maintenance()?;
     for d in [&shared, &expired] {
         assert!(db
             .call("get_deadline", json!({"id":d["id"]}), "user")

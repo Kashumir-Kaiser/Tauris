@@ -1,7 +1,8 @@
 //! Calendar, projects and reminder queue. All writes share the caller's transaction.
 use anyhow::{anyhow, bail, ensure, Context, Result};
 use chrono::{
-    DateTime, Duration, LocalResult, NaiveDate, NaiveDateTime, SecondsFormat, TimeZone, Utc,
+    DateTime, Datelike, Duration, LocalResult, NaiveDate, NaiveDateTime, SecondsFormat, TimeZone,
+    Utc,
 };
 use chrono_tz::Tz;
 use rusqlite::{params, params_from_iter, types::Value as Sql, Connection, OptionalExtension, Row};
@@ -92,6 +93,39 @@ pub fn projects(db: &Connection) -> Result<Value> {
         .query_map([], project)?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     Ok(Value::Array(rows))
+}
+
+pub fn project_list(db: &Connection, counts: bool) -> Result<Value> {
+    if !counts {
+        return projects(db);
+    }
+    // Count memberships in one index scan. Subtract only the items hidden
+    // by trash instead of opening every research note and source in the
+    // catalog. Sheets remain visible even when their deadline is in trash.
+    let mut stmt = db.prepare_cached(
+        "WITH trash(id) AS (SELECT id FROM deadlines WHERE status='trashed'),
+         hidden(kind,id) AS (
+           SELECT 'deadline',id FROM trash
+           UNION ALL SELECT 'document',d.id FROM trash t CROSS JOIN documents d ON d.deadline_id=t.id
+           UNION ALL SELECT 'note',n.id FROM trash t CROSS JOIN research_notes n ON n.deadline_id=t.id
+           UNION ALL SELECT 'issue',i.id FROM trash t CROSS JOIN documents d ON d.deadline_id=t.id
+             CROSS JOIN issues i ON i.kind='document' AND i.file_id=d.id
+         ),
+         removed AS (
+           SELECT m.project_id,count(*) n FROM hidden h CROSS JOIN project_items m
+             ON m.kind=h.kind AND m.item_id=h.id GROUP BY m.project_id
+         ),
+         totals AS (SELECT project_id,count(*) n FROM project_items GROUP BY project_id)
+         SELECT p.id,p.name,p.color,coalesce(t.n,0)-coalesce(r.n,0)
+         FROM projects p LEFT JOIN totals t ON t.project_id=p.id
+         LEFT JOIN removed r ON r.project_id=p.id ORDER BY p.name"
+    )?;
+    let rows = stmt.query_map([], |row| {
+        let mut item = project(row)?;
+        item["item_count"] = json!(row.get::<_, i64>(3)?);
+        Ok(item)
+    })?;
+    Ok(Value::Array(rows.collect::<rusqlite::Result<_>>()?))
 }
 
 fn save_project(db: &Connection, args: &Value) -> Result<Value> {
@@ -638,6 +672,72 @@ fn reminders(db: &Connection, args: &Value) -> Result<Value> {
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     Ok(Value::Array(rows))
+}
+
+// Match the dashboard's Monday-first grid, including the leading and trailing
+// days in adjacent months. Seek the last open deadline per day directly in
+// deadlines_by_due, without transferring hundreds of unused draft records.
+fn month_dots(db: &Connection, month: &str) -> Result<Value> {
+    let mut stmt = db.prepare_cached(
+        "WITH RECURSIVE grid(day) AS (
+          SELECT date(?1,'-6 days','weekday 1')
+          UNION ALL SELECT date(day,'+1 day') FROM grid
+          WHERE day < date(?1,'+1 month','-1 day','weekday 0')
+        )
+        SELECT day,(
+          SELECT p.color FROM deadlines d JOIN projects p ON p.id=d.project_id
+          WHERE d.status='open' AND d.due_local BETWEEN day AND day||'T23:59'
+          ORDER BY d.due_local DESC,d.id DESC LIMIT 1
+        ) FROM grid",
+    )?;
+    let mut rows = stmt.query([month])?;
+    let mut dots = serde_json::Map::new();
+    while let Some(row) = rows.next()? {
+        if let Some(color) = row.get::<_, Option<String>>(1)? {
+            dots.insert(row.get(0)?, Value::String(color));
+        }
+    }
+    Ok(Value::Object(dots))
+}
+
+pub fn today(db: &Connection, args: &Value, dots_only: bool) -> Result<Value> {
+    let day = required(args, "today")?;
+    let current = date(day)?;
+    let selected = args["month"]
+        .as_str()
+        .map(date)
+        .transpose()?
+        .unwrap_or(current);
+    let month = selected.with_day(1).context("Invalid month")?.to_string();
+    let mut result = json!({"day":day,"month":month});
+    result["dots"] = month_dots(db, &month)?;
+    if dots_only {
+        return Ok(result);
+    }
+    let items = list(db, &json!({"limit":8}))?;
+    let open = items[0].is_object();
+    result["initialized"] = json!(
+        open || db
+            .prepare_cached("SELECT 1 FROM deadlines WHERE status IN ('completed','archived')")?
+            .exists([])?
+    );
+    result["items"] = items;
+    result["alarms"] = reminders(db, &json!({"limit":4}))?;
+    result["sessions"] = sessions(db, &json!({"from":day,"to":day}))?;
+    result["recent"] = Value::Null;
+    if open {
+        if let Some(id) = args["resume"].as_str() {
+            result["recent"] = db
+                .prepare_cached(&format!("{SELECT} WHERE d.id=? AND d.status='open'"))?
+                .query_row([id], deadline)
+                .optional()?
+                .unwrap_or(Value::Null);
+        }
+        if result["recent"].is_null() {
+            result["recent"] = list(db, &json!({"sort":"recent","limit":1}))?[0].take();
+        }
+    }
+    Ok(result)
 }
 
 pub fn dispatch(db: &Connection, notify: &dyn Fn(&str, &str) -> bool) -> Result<i64> {

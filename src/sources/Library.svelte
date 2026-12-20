@@ -263,8 +263,8 @@
                       : FileText
             )}
             <div class="row">
-              <button class="item" onclick={() => open(source.id)}>
-                <span class="glyph" data-format={source.format}><Icon size={18} /></span>
+              <button class="item" title={source.title} onclick={() => open(source.id)}>
+                <span class="glyph" data-format={source.format}><Icon size={16} /></span>
                 <span class="info">
                   <strong class="clip">{source.title}</strong>
                   <span class={['clip', 'meta', { error: source.status === 'failed' }]}>
@@ -332,7 +332,7 @@
       {:else if term.trim() || offset}<p class="muted">No matching items.</p>
       {:else}
         <section class="empty">
-          <span class="glyph"><BookOpen size={24} /></span>
+          <span class="glyph"><BookOpen size={19} /></span>
           <h2>Build your research library</h2>
           <p>
             Keep books, slides, pictures and links with this project. Search a passage and save it as a quote
@@ -404,9 +404,9 @@
 
 <style>
   .library {
-    padding: 22px clamp(18px, 3vw, 44px) 52px;
+    padding: 12px var(--page-gutter) 28px;
     container-type: inline-size;
-    max-width: 1440px;
+    font-size: 13px;
     margin: auto;
   }
   .toolbar,
@@ -422,14 +422,15 @@
   .toolbar {
     justify-content: space-between;
     flex-wrap: wrap;
-    margin-bottom: 20px;
-    gap: 12px;
+    margin-bottom: 13px;
+    gap: 8px;
   }
   .search {
-    border: 1px solid var(--line);
+    border: 1px solid var(--control-border);
     background: var(--surface);
-    border-radius: 10px;
-    padding: 9px 12px;
+    border-radius: var(--radius);
+    padding: 5px 9px;
+    min-height: var(--control-height);
     color: var(--muted);
     flex: 1 1 235px;
     max-width: 420px;
@@ -453,22 +454,22 @@
     flex-wrap: wrap;
   }
   h2 {
-    font-size: 16px;
-    margin-bottom: 12px;
+    font-size: 15px;
+    margin-bottom: 8px;
     color: var(--heading);
   }
   section + section {
-    margin-top: 26px;
+    margin-top: 18px;
   }
   .list,
   .card,
   .empty {
     background: var(--surface);
     border: 1px solid var(--line);
-    border-radius: 14px;
+    border-radius: var(--radius);
   }
   .row {
-    padding: 6px 10px 6px 16px;
+    padding: 3px 7px 3px 10px;
     gap: 2px;
   }
   .row + .row,
@@ -482,28 +483,28 @@
   }
   .row:first-child,
   .hit:first-child {
-    border-radius: 14px 14px 0 0;
+    border-radius: var(--radius) var(--radius) 0 0;
   }
   .row:last-child,
   .hit:last-child {
-    border-radius: 0 0 14px 14px;
+    border-radius: 0 0 var(--radius) var(--radius);
   }
   .item {
     justify-content: flex-start;
-    gap: 13px;
+    gap: 9px;
     text-align: left;
     min-width: 0;
     flex: 1;
-    padding: 8px 6px 8px 0;
+    padding: 3px 5px 3px 0;
   }
   .info {
     display: grid;
-    gap: 2px;
+    gap: 0;
     min-width: 0;
     flex: 1;
   }
   strong {
-    font-size: 14px;
+    font-size: 13px;
     font-weight: 560;
   }
   .meta,
@@ -523,9 +524,9 @@
   .glyph {
     display: grid;
     place-items: center;
-    width: 36px;
-    height: 38px;
-    border-radius: 9px;
+    width: 28px;
+    height: 28px;
+    border-radius: var(--radius);
     color: var(--accent);
     background: var(--tint);
     flex: none;
@@ -548,20 +549,21 @@
     display: grid;
     grid-template-columns: minmax(0, 1fr);
     text-align: left;
-    padding: 14px 17px;
+    padding: 8px 11px;
     gap: 5px;
   }
   .hit span {
-    font: 16px/1.45 var(--serif);
+    font-size: 13px;
+    line-height: 1.5;
     overflow-wrap: anywhere;
   }
   .notes {
     display: grid;
     grid-template-columns: repeat(auto-fill, minmax(min(265px, 100%), 1fr));
-    gap: 13px;
+    gap: 9px;
   }
   .card {
-    padding: 13px 16px;
+    padding: 7px 11px 9px;
     min-width: 0;
     display: flex;
     flex-direction: column;
@@ -577,10 +579,15 @@
   .body {
     display: block;
     text-align: left;
-    margin-top: 9px;
+    margin-top: 3px;
     flex: 1;
     width: 100%;
     overflow-wrap: anywhere;
+  }
+  .body :global(svg) {
+    float: left;
+    color: var(--muted);
+    margin: 3px 6px 0 0;
   }
   .body span {
     display: -webkit-box;
@@ -588,26 +595,28 @@
     line-clamp: 3;
     -webkit-box-orient: vertical;
     overflow: hidden;
-    font: 16px/1.45 var(--serif);
+    font-size: 13px;
+    line-height: 1.5;
   }
   .body small {
     display: block;
-    margin-top: 12px;
+    margin-top: 7px;
   }
   .empty {
     text-align: center;
-    padding: clamp(28px, 7vw, 75px) 18px;
+    padding: clamp(20px, 4cqw, 42px) 15px;
     border-style: dashed;
     background: color-mix(in srgb, var(--surface) 45%, var(--bg));
   }
   .empty .glyph {
-    margin: 0 auto 20px;
-    width: 48px;
-    height: 48px;
-    border-radius: 15px;
+    margin: 0 auto 11px;
+    width: 36px;
+    height: 36px;
+    border-radius: var(--radius);
   }
   .empty h2 {
-    font: 540 24px/1.15 var(--serif);
+    font-size: 17px;
+    font-weight: 600;
   }
   .empty p {
     max-width: 435px;
@@ -615,7 +624,7 @@
     color: var(--muted);
   }
   .empty button {
-    margin: 20px auto;
+    margin: 13px auto;
   }
   .pagination {
     margin: 18px auto;
@@ -626,7 +635,7 @@
   form,
   form label {
     display: grid;
-    gap: 14px;
+    gap: 11px;
   }
   form label {
     font-size: 13px;
@@ -635,13 +644,25 @@
   }
   form input {
     border: 1px solid var(--line);
-    border-radius: 9px;
+    border-radius: var(--radius);
     background: var(--bg);
-    padding: 9px 11px;
+    padding: 6px 9px;
     min-width: 0;
   }
   form button {
     justify-self: end;
+  }
+  @container (min-width:621px) {
+    .info {
+      grid-template-columns: minmax(0, 1fr) minmax(145px, 33%);
+      gap: 12px;
+      align-items: center;
+    }
+    time {
+      font-variant-numeric: tabular-nums;
+      width: 100px;
+      text-align: right;
+    }
   }
   @container (max-width:620px) {
     time {
@@ -656,18 +677,14 @@
     }
     .actions button {
       font-size: 12px;
-      padding: 8px;
-      gap: 5px;
+      padding: 5px 7px;
+      gap: 4px;
     }
     .row {
       padding-left: 10px;
     }
     .item {
       gap: 8px;
-    }
-    .glyph {
-      width: 30px;
-      height: 34px;
     }
   }
 </style>

@@ -1,27 +1,7 @@
 <script lang="ts">
-  import { onMount } from 'svelte'
+  import { onMount, tick } from 'svelte'
   import { listen } from '@tauri-apps/api/event'
-  import {
-    Sun,
-    Moon,
-    CalendarDays,
-    Files,
-    BookOpen,
-    Archive,
-    Settings2,
-    Search,
-    Plus,
-    ChevronRight,
-    PanelLeft,
-    Bell,
-    X,
-    Check,
-    HardDrive,
-    CircleAlert,
-    Undo2,
-    PencilLine,
-    Menu
-  } from './icons'
+  import { Sun, Moon, Plus, ChevronRight, Bell, X, Check, CircleAlert, Undo2, Menu } from './icons'
   import {
     call,
     dateKey,
@@ -29,7 +9,6 @@
     native,
     notify,
     watch,
-    when,
     type Change,
     type Deadline,
     type Project,
@@ -38,23 +17,16 @@
     type Toast
   } from './api'
   import type { Figure } from './sheets/figure'
-  import SheetIcon from '@lucide/svelte/icons/sheet'
+  import Sidebar from './Sidebar.svelte'
+  import { readSidebar, saveSidebar } from './sidebar'
+  import { lastOpen, type Bootstrap, type TodayData } from './startup'
+  import WorkspaceSearch, { type Hit } from './WorkspaceSearch.svelte'
   import { type Kind, type Target, type Item, navigate } from './project'
   import { startSources, triggerSources, renderSourceImage } from './sources/tasks'
-  import { Folder, Sparkles } from './icons'
-  import mark from './mark.svg'
   import Dashboard from './Dashboard.svelte'
   import Library from './Library.svelte'
   import Dialog from './Dialog.svelte'
 
-  const navigation = [
-    { label: 'Today', icon: Sun },
-    { label: 'Calendar', icon: CalendarDays },
-    { label: 'Projects', icon: Folder },
-    { label: 'Documents', icon: Files },
-    { label: 'Sheets', icon: SheetIcon },
-    { label: 'Research', icon: BookOpen }
-  ]
   type Page =
     | 'Today'
     | 'Calendar'
@@ -67,19 +39,6 @@
     | 'Editor'
     | 'Sheets'
     | 'Sheet'
-  type Hit = {
-    id?: string
-    project_id?: string
-    document_id?: string
-    locator?: string
-    block_id?: string
-    sheet_id?: string
-    note_id?: string
-    deadline_id: string
-    title: string
-    snippet: string
-    kind: string
-  }
   type Alarm = { id: string; title: string; deadline_id: string; at: string; status: string }
   type Activity = { action: string; actor: string; created_at: string; deadline_id?: string }
   let page = $state<Page>('Today'),
@@ -103,14 +62,12 @@
   let version = $state(0),
     error = $state(''),
     loaded = $state(false)
-  let collapsed = $state(false),
-    focus = $state(false),
+  const sidebar = $state(readSidebar())
+  let initialToday = $state.raw<TodayData | null>(null)
+  let focus = $state(false),
     mobile = $state(false)
   let toast = $state<Toast>(),
     toastTimeout: number
-  let query = $state(''),
-    hits = $state<Hit[]>([]),
-    finding = $state(false)
   let activity = $state<Activity[]>([]),
     reminders = $state<Alarm[]>([])
   const colors = ['#167768', '#6b8f36', '#d08a36', '#c95e4c', '#be6392', '#9070ba', '#537ac4', '#4796a0']
@@ -172,21 +129,50 @@
   let returnToProject = $state(false)
   const visibleTitle = $derived(page === 'Project' ? activeProject?.name || 'Projects' : page)
 
-  async function loadProjects() {
-    const data = await call<{ projects: Project[]; focus: typeof attention }>('get_context')
+  function toggleSidebar() {
+    sidebar.collapsed = !sidebar.collapsed
+    saveSidebar(sidebar)
+  }
+  function togglePin(id: string) {
+    sidebar.pinned = sidebar.pinned.includes(id)
+      ? sidebar.pinned.filter((p) => p !== id)
+      : [...sidebar.pinned, id]
+    saveSidebar(sidebar)
+  }
+  function remember(id: string) {
+    if (!id || sidebar.recent[0] === id) return
+    sidebar.recent = [id, ...sidebar.recent.filter((p) => p !== id)].slice(0, 100)
+    saveSidebar(sidebar)
+  }
+  function showFocus() {
+    if (!attention) return
+    if (attention.kind === 'project') void go('Project', attention.id)
+    else navigate(attention.kind, attention.id)
+  }
+  function updateShell(data: Bootstrap) {
     projects = data.projects
-    attention = data.focus
+    attention = data.focus ?? undefined
+  }
+  let projectRequest = 0
+  async function loadProjects(counts = page === 'Projects') {
+    const request = ++projectRequest
+    const data = await call<Bootstrap>('get_bootstrap', { counts })
+    if (request === projectRequest) updateShell(data)
   }
   async function init() {
     try {
-      await Promise.all([loadProjects(), loadTheme()])
-      loaded = true
-      const path = native
-        ? (await call('native_status').catch(() => null))?.initial_target
-        : location.hash.slice(1)
+      const path = native ? await call<string | null>('initial_target') : location.hash.slice(1)
+      const data = await call<Bootstrap>('get_bootstrap', path ? {} : { today, resume: lastOpen() })
+      updateShell(data)
+      theme = data.theme ?? 'system'
+      initialToday = data.today
       if (path) await followPath(path)
+      loaded = true
     } catch (e) {
       error = String(e)
+    } finally {
+      await tick()
+      if (native) void call('show_when_ready').catch(fail)
     }
   }
   async function flush() {
@@ -207,7 +193,8 @@
           previousTab = undefined
         }
         targetTab = previousTab
-        void loadProjects().catch(fail)
+        if (next === 'Project') remember(selectedProject)
+        if (next === 'Projects') void loadProjects(true).catch(fail)
       }
       if (next === 'Sheets') {
         sheetDeadline = link
@@ -224,6 +211,7 @@
       mobile = false
       popup = null
       connect = undefined
+      if (next !== 'Today') initialToday = null
       page = next
       route(next === 'Project' ? 'project/' + selectedProject : next === 'Sheet' ? 'sheet/' + sheetId : '')
       if (panel) panel.scrollTop = 0
@@ -289,7 +277,10 @@
     if (hit.note_id) return visit({ kind: 'note', id: hit.note_id, projectId: hit.project_id })
     if (hit.id && ['source', 'issue'].includes(hit.kind))
       return visit({ kind: hit.kind as Kind, id: hit.id, locator: hit.locator })
-    return open(hit.document_id || hit.deadline_id, undefined, undefined, hit.block_id)
+    if (hit.id && (hit.kind === 'sheet' || hit.kind === 'note'))
+      return visit({ kind: hit.kind, id: hit.id, projectId: hit.project_id })
+    const draft = hit.document_id || hit.deadline_id || hit.id
+    if (draft) return open(draft, undefined, undefined, hit.block_id)
   }
   async function open(
     id: string,
@@ -335,7 +326,13 @@
       issueId = issue
       locator = where
       await go('Editor')
-      if (d.status === 'open' && d.due_local) localStorage.setItem('last-open', d.id)
+      if (d.status === 'open' && d.due_local) {
+        try {
+          localStorage.setItem('last-open', d.id)
+        } catch {
+          /* Optional resume shortcut. */
+        }
+      }
       route(issue ? 'issue/' + issue : (info.deadline_id ? 'deadline/' : 'document/') + id)
     } catch (e) {
       fail(e)
@@ -440,8 +437,13 @@
     e.preventDefault()
     try {
       const project = await call<Project>('save_project', { id: edited?.id, name: projectName.trim(), color })
+      if (!edited) remember(project.id)
       if (!edited && (page === 'Projects' || page === 'Project')) await go('Project', project.id)
-      await loadProjects()
+      // Use the committed reply immediately, including when the event stream
+      // is reconnecting. A concurrent refresh can still supply updated counts.
+      const row = projects.find((p) => p.id === project.id)
+      if (row) Object.assign(row, project)
+      else projects.push(project)
       version++
       popup = null
       mobile = false
@@ -463,41 +465,15 @@
   }
   function search() {
     mobile = false
-    query = ''
     popup = 'search'
   }
-  $effect(() => {
-    if (popup !== 'search') return
-    const q = query.trim()
-    let active = true
-    finding = true
-    const timer = setTimeout(
-      async () => {
-        try {
-          const results = q
-            ? await call<Hit[]>('search_workspace', { query: q })
-            : (await call<Deadline[]>('list_deadlines', { sort: 'recent', limit: 6 })).map((d) => ({
-                deadline_id: d.id,
-                title: d.title,
-                kind: 'Deadline',
-                snippet: when(d, today)
-              }))
-          if (active) hits = results
-        } catch (e) {
-          fail(e)
-        } finally {
-          if (active) finding = false
-        }
-      },
-      q ? 110 : 0
-    )
-    return () => {
-      active = false
-      clearTimeout(timer)
-    }
-  })
   function shortcut(e: KeyboardEvent) {
     if (e.defaultPrevented || document.querySelector('dialog[open]')) return
+    if ((e.metaKey || e.ctrlKey) && e.key === '\\' && !focus && matchMedia('(min-width:851px)').matches) {
+      e.preventDefault()
+      toggleSidebar()
+      return
+    }
     if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
       e.preventDefault()
       search()
@@ -525,6 +501,9 @@
     toastTimeout = window.setTimeout(() => (toast = undefined), toast.undo || toast.error ? 6500 : 3500)
   }
   async function onChange(event: Change) {
+    // The initial stream connection overlaps the bootstrap request. Reconnects
+    // after mounting still refresh the active workspace.
+    if (event.action === 'refresh' && !loaded) return
     if (
       !native &&
       (event.action === 'set_preferences' ||
@@ -532,6 +511,10 @@
         (event.action === 'refresh' && loaded))
     ) {
       await loadTheme()
+    }
+    if (event.action === 'backup_changed') {
+      if (page === 'Settings') version++
+      return
     }
     if (event.action === 'reminders_changed') {
       if (page === 'Today') version++
@@ -547,8 +530,9 @@
       await renderSourceImage({ id: event.id, page: event.page || 1, image: event.image })
       return
     }
-    if (['import_source', 'finish_source_upload', 'refresh'].includes(event.action)) triggerSources()
-    if (event.action === 'set_focus') {
+    if (['import_source', 'finish_source_upload', 'refresh'].includes(event.action))
+      triggerSources(event.action === 'refresh')
+    if (event.action === 'set_focus' || event.action === 'save_project') {
       await loadProjects()
       return
     }
@@ -629,9 +613,21 @@
     window.addEventListener('tauris-toast', showToast)
     const changedTheme = () => (systemDark = preference.matches)
     preference.addEventListener('change', changedTheme)
-    const timer = setInterval(() => {
-      today = dateKey(new Date())
-    }, 30000)
+    // Wake once at local midnight, and resync after sleep or a tray restore.
+    let midnight: number
+    function updateDate() {
+      clearTimeout(midnight)
+      if (document.hidden) return
+      const now = new Date()
+      today = dateKey(now)
+      midnight = window.setTimeout(
+        updateDate,
+        new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1).getTime() - now.getTime()
+      )
+    }
+    document.addEventListener('visibilitychange', updateDate)
+    window.addEventListener('focus', updateDate)
+    updateDate()
     const close = async (action: string) => {
       try {
         await flush()
@@ -651,7 +647,9 @@
     window.addEventListener('hashchange', hash)
     void init()
     return () => {
-      clearInterval(timer)
+      clearTimeout(midnight)
+      document.removeEventListener('visibilitychange', updateDate)
+      window.removeEventListener('focus', updateDate)
       stop()
       stopSources()
       window.removeEventListener('tauris-navigate', onNavigate)
@@ -667,105 +665,37 @@
 <svelte:window onkeydown={shortcut} />
 <svelte:head><title>{deadline?.title || visibleTitle} · Tauris</title></svelte:head>
 
-<div class={['shell', { collapsed: collapsed || focus, mobile }]}>
-  {#if mobile}<button class="veil" aria-label="Close menu" onclick={() => (mobile = false)}></button>{/if}
-  <aside class="sidebar">
-    <div class="brand">
-      <img src={mark} width="30" height="30" alt="" />Tauris
-      <button class="icon mobile-x" aria-label="Close navigation" onclick={() => (mobile = false)}>
-        <X size={17} />
-      </button>
-    </div>
-    <button class="search-btn" onclick={search}>
-      <Search size={16} />Search <kbd>{navigator.platform.includes('Mac') ? '⌘ K' : 'Ctrl K'}</kbd>
-    </button>
-    <nav>
-      {#each navigation as item}
-        <button
-          class={{ active: page === item.label || (page === 'Sheet' && item.label === 'Sheets') }}
-          onclick={() => go(item.label as Page)}
-        >
-          <item.icon size={18} />{item.label}
-        </button>
-      {/each}
-    </nav>
-    <div class="project-label">
-      Quick access<button
-        class="icon"
-        title="New project"
-        aria-label="New project"
-        onclick={() => showProject()}
-      >
-        <Plus size={16} />
-      </button>
-    </div>
-    <div class="projects">
-      {#each projects as project}
-        <div class={['project-nav', { active: page === 'Project' && selectedProject === project.id }]}>
-          <button onclick={() => go('Project', project.id)}>
-            <span class="project-dot project-tone" style:--project={project.color}></span><span class="clip">
-              {project.name}
-            </span>
-          </button>
-          <button
-            class="icon project-edit"
-            aria-label={'Edit ' + project.name}
-            onclick={() => showProject(project)}
-          >
-            <PencilLine size={14} />
-          </button>
-        </div>
-      {/each}
-    </div>
-    {#if attention}
-      <div class="chat-focus">
-        <button
-          class="clip"
-          title={attention.title}
-          onclick={() =>
-            attention?.kind === 'project'
-              ? go('Project', attention.id)
-              : attention && navigate(attention.kind, attention.id)}
-        >
-          <Sparkles size={15} /><span class="clip"><small>ChatGPT focus</small>{attention.title}</span>
-        </button>
-        <button
-          class="icon"
-          aria-label="Clear ChatGPT focus"
-          onclick={() => call('set_focus').then(loadProjects).catch(fail)}
-        >
-          <X size={14} />
-        </button>
-      </div>
-    {/if}
-    <nav class="bottom-nav">
-      <button class={{ active: page === 'Archive' }} onclick={() => go('Archive')}>
-        <Archive size={17} />Archive
-      </button>
-      <button class={{ active: page === 'Settings' }} onclick={() => go('Settings')}>
-        <Settings2 size={18} />Settings
-      </button>
-    </nav>
-    <div class="local"><HardDrive size={15} /> Stored locally <span class="led"></span></div>
-  </aside>
-  <main>
+<div class={['shell', { collapsed: sidebar.collapsed, focused: focus, mobile }]}>
+  <Sidebar
+    {page}
+    {projects}
+    {selectedProject}
+    {attention}
+    {go}
+    {search}
+    {showProject}
+    preferences={sidebar}
+    bind:mobile
+    toggle={toggleSidebar}
+    openFocus={showFocus}
+    clearFocus={() =>
+      call('set_focus')
+        .then(() => loadProjects())
+        .catch(fail)}
+  />
+  <main inert={mobile}>
     {#if page !== 'Editor' && page !== 'Sheet'}
       <header class="topbar">
-        <button
-          class="icon desktop-toggle"
-          title="Toggle navigation"
-          aria-label="Toggle navigation"
-          onclick={() => (collapsed = !collapsed)}
-        >
-          <PanelLeft size={18} />
-        </button>
         <button class="icon mobile-toggle" aria-label="Open navigation" onclick={() => (mobile = true)}>
           <Menu size={20} />
         </button>
-        <span class="divider"></span><span class="crumb">Workspace</span><ChevronRight
-          class="crumb"
-          size={14}
-        /><span class="clip current">{visibleTitle}</span>
+        {#if page === 'Project'}
+          <button class="crumb" onclick={() => go('Projects')}>Projects</button>
+          <ChevronRight class="crumb" size={14} />
+        {:else}
+          <span class="crumb">Workspace</span><ChevronRight class="crumb" size={14} />
+        {/if}
+        <span class="clip current">{visibleTitle}</span>
         <div class="spacer"></div>
         <button
           class="icon theme-switch"
@@ -798,6 +728,7 @@
         <div class="loader">Opening Tauris…</div>
       {:else if page === 'Today'}
         <Dashboard
+          initial={initialToday}
           {today}
           {dark}
           {version}
@@ -816,6 +747,8 @@
       {:else if page === 'Project' || page === 'Projects'}
         {#await import('./projects/Projects.svelte') then { default: Projects }}
           <Projects
+            pinned={sidebar.pinned}
+            onpin={togglePin}
             {projects}
             {version}
             projectId={page === 'Project' ? selectedProject : ''}
@@ -846,6 +779,7 @@
           {#key deadline.id}
             <Editor
               bind:this={editor}
+              onmenu={() => (mobile = true)}
               onopen={open}
               {deadline}
               {version}
@@ -891,10 +825,7 @@
               onopen={openSheet}
               onsend={(doc, fig) => open(doc, undefined, fig)}
               {version}
-              onmenu={() => {
-                if (window.matchMedia('(max-width:850px)').matches) mobile = true
-                else collapsed = !collapsed
-              }}
+              onmenu={() => (mobile = true)}
               {dark}
               ontheme={() => setTheme(dark ? 'light' : 'dark')}
             />
@@ -911,6 +842,7 @@
       {:else}
         {#key visibleTitle}
           <Library
+            {projects}
             title={visibleTitle}
             project={''}
             archive={page === 'Archive'}
@@ -991,34 +923,7 @@
     </form>
   </Dialog>
 {:else if popup === 'search'}
-  <Dialog title="Search workspace" close={() => (popup = null)}>
-    <form
-      onsubmit={(e) => {
-        e.preventDefault()
-        if (hits[0] && !finding) void openHit(hits[0])
-      }}
-    >
-      <input
-        class="palette-query"
-        type="search"
-        placeholder="Search projects, documents, sheets and sources…"
-        bind:value={query}
-      />
-    </form>
-    <h3 class="eyebrow">{query ? 'Results' : 'Recent documents'}</h3>
-    {#if !finding && hits.length === 0}<p class="muted">
-        {query ? 'No matches found.' : 'Your latest drafts will appear here.'}
-      </p>{/if}
-    {#each hits as hit}
-      <button class="result" onclick={() => openHit(hit)}>
-        {#if hit.sheet_id}<SheetIcon size={17} />{:else}<Files size={17} />{/if}<span>
-          <strong>{hit.title}</strong><small>{hit.snippet}</small>
-        </span><small>
-          {hit.kind}
-        </small>
-      </button>
-    {/each}
-  </Dialog>
+  <WorkspaceSearch close={() => (popup = null)} {openHit} />
 {:else if popup === 'activity'}
   <Dialog title="Reminders & activity" close={() => (popup = null)}>
     <h3 class="eyebrow">Scheduled reminders</h3>

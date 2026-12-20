@@ -1,4 +1,6 @@
 <script lang="ts">
+  import ToolStrip from './ToolStrip.svelte'
+  import type { Tool } from './actions'
   import MessageSquarePlus from '@lucide/svelte/icons/message-square-plus'
   import Brackets from '@lucide/svelte/icons/brackets'
   import Network from '@lucide/svelte/icons/network'
@@ -7,7 +9,6 @@
     Plus,
     Undo2,
     Redo2,
-    ChevronDown,
     Bold,
     Italic,
     Underline,
@@ -41,57 +42,6 @@
     onmenu: (menu: 'link' | 'cite') => void
   } = $props()
 
-  const tools = [
-    { name: 'bold', icon: Bold, label: 'Bold', run: () => editor.chain().focus().toggleBold().run() },
-    { name: 'italic', icon: Italic, label: 'Italic', run: () => editor.chain().focus().toggleItalic().run() },
-    {
-      name: 'underline',
-      icon: Underline,
-      label: 'Underline',
-      run: () => editor.chain().focus().toggleUnderline().run()
-    },
-    {
-      name: 'strike',
-      icon: Strikethrough,
-      label: 'Strikethrough',
-      run: () => editor.chain().focus().toggleStrike().run()
-    },
-    { name: 'link', icon: Link2, label: 'Add or edit link', run: () => onmenu('link') },
-    {
-      name: 'bulletList',
-      icon: List,
-      label: 'Bullet list',
-      run: () => editor.chain().focus().toggleBulletList().run()
-    },
-    {
-      name: 'orderedList',
-      icon: ListOrdered,
-      label: 'Numbered list',
-      run: () => editor.chain().focus().toggleOrderedList().run()
-    },
-    {
-      name: 'taskList',
-      icon: ListChecks,
-      label: 'Checklist',
-      run: () => editor.chain().focus().toggleTaskList().run()
-    },
-    {
-      name: 'blockquote',
-      icon: Quote,
-      label: 'Block quote',
-      run: () => editor.chain().focus().toggleBlockquote().run()
-    },
-    {
-      name: 'table',
-      icon: Table2,
-      label: 'Insert table',
-      run: () => editor.chain().focus().insertTable({ rows: 3, cols: 3, withHeaderRow: true }).run()
-    }
-  ]
-  let active = $derived.by(() => {
-    void stateVersion
-    return new Set(tools.filter((t) => editor.isActive(t.name)).map((t) => t.name))
-  })
   let level = $derived.by(() => {
     void stateVersion
     return editor.getAttributes('heading').level ?? 0
@@ -105,137 +55,207 @@
         .setHeading({ level: Number(value) as 1 | 2 | 3 })
         .run()
   }
+
+  const formats = { 0: 'Normal text', 1: 'Heading 1', 2: 'Heading 2', 3: 'Heading 3' }
+  const toggles = [
+    'bold',
+    'italic',
+    'underline',
+    'strike',
+    'bulletList',
+    'orderedList',
+    'taskList',
+    'blockquote',
+    'link',
+    'table'
+  ]
+  // Transactions fire on every keystroke. Only reallocate commands and
+  // calculate their layout if the active formatting actually changes.
+  let activeStyles = $derived.by(() => {
+    void stateVersion
+    return toggles.filter((name) => editor.isActive(name)).join(' ')
+  })
+  let tools = $derived.by(() => {
+    const active = new Set(activeStyles.split(' '))
+    const tools: Tool[] = [
+      {
+        name: 'Undo',
+        group: 'history',
+        icon: Undo2,
+        shortcut: 'Ctrl+Z',
+        priority: 1,
+        run: () => editor.chain().focus().undo().run()
+      },
+      {
+        name: 'Redo',
+        group: 'history',
+        icon: Redo2,
+        shortcut: 'Ctrl+Y',
+        priority: 6,
+        run: () => editor.chain().focus().redo().run()
+      },
+      {
+        name: 'Bold',
+        group: 'marks',
+        icon: Bold,
+        priority: 2,
+        pressed: active.has('bold'),
+        shortcut: 'Ctrl+B',
+        run: () => editor.chain().focus().toggleBold().run()
+      },
+      {
+        name: 'Italic',
+        group: 'marks',
+        icon: Italic,
+        priority: 4,
+        pressed: active.has('italic'),
+        shortcut: 'Ctrl+I',
+        run: () => editor.chain().focus().toggleItalic().run()
+      },
+      {
+        name: 'Underline',
+        group: 'marks',
+        icon: Underline,
+        priority: 8,
+        pressed: active.has('underline'),
+        shortcut: 'Ctrl+U',
+        run: () => editor.chain().focus().toggleUnderline().run()
+      },
+      {
+        name: 'Strikethrough',
+        group: 'marks',
+        icon: Strikethrough,
+        priority: 17,
+        pressed: active.has('strike'),
+        run: () => editor.chain().focus().toggleStrike().run()
+      },
+      {
+        name: 'Bullet list',
+        group: 'lists',
+        icon: List,
+        priority: 7,
+        pressed: active.has('bulletList'),
+        run: () => editor.chain().focus().toggleBulletList().run()
+      },
+      {
+        name: 'Numbered list',
+        group: 'lists',
+        icon: ListOrdered,
+        priority: 10,
+        pressed: active.has('orderedList'),
+        run: () => editor.chain().focus().toggleOrderedList().run()
+      },
+      {
+        name: 'Checklist',
+        group: 'lists',
+        icon: ListChecks,
+        priority: 12,
+        pressed: active.has('taskList'),
+        run: () => editor.chain().focus().toggleTaskList().run()
+      },
+      {
+        name: 'Block quote',
+        group: 'lists',
+        icon: Quote,
+        priority: 16,
+        pressed: active.has('blockquote'),
+        run: () => editor.chain().focus().toggleBlockquote().run()
+      },
+      {
+        name: 'Add or edit link',
+        group: 'insert',
+        icon: Link2,
+        priority: 11,
+        pressed: active.has('link'),
+        run: () => onmenu('link')
+      },
+      {
+        name: 'Insert table',
+        group: 'insert',
+        icon: Table2,
+        priority: 14,
+        run: () => editor.chain().focus().insertTable({ rows: 3, cols: 3, withHeaderRow: true }).run()
+      }
+    ]
+    if (active.has('table'))
+      tools.push(
+        {
+          name: 'Add row',
+          group: 'insert',
+          icon: Rows3,
+          priority: 6,
+          run: () => editor.chain().focus().addRowAfter().run()
+        },
+        {
+          name: 'Add column',
+          group: 'insert',
+          icon: Columns3,
+          priority: 6,
+          run: () => editor.chain().focus().addColumnAfter().run()
+        },
+        {
+          name: 'Delete table',
+          group: 'insert',
+          icon: Trash2,
+          priority: 15,
+          run: () => editor.chain().focus().deleteTable().run()
+        }
+      )
+    tools.push(
+      {
+        name: 'Insert',
+        title: 'Insert from Sheets or upload an image',
+        group: 'insert',
+        icon: Plus,
+        priority: 3,
+        captionWidth: 73,
+        run: onfigure
+      },
+      {
+        name: 'Insert citation',
+        group: 'insert',
+        icon: BookOpen,
+        priority: 9,
+        caption: 'Cite',
+        captionWidth: 62,
+        run: () => onmenu('cite')
+      },
+      {
+        name: 'Add issue',
+        group: 'workspace',
+        icon: MessageSquarePlus,
+        shortcut: 'Ctrl+Alt+M',
+        priority: 5,
+        caption: 'Issue',
+        captionWidth: 69,
+        run: onissue
+      },
+      {
+        name: 'Insert workspace link',
+        group: 'workspace',
+        icon: Brackets,
+        priority: 13,
+        shortcut: '[[',
+        run: onlink
+      },
+      {
+        name: 'Connections',
+        title: 'Connections and backlinks',
+        group: 'workspace',
+        icon: Network,
+        priority: 15,
+        run: onconnections
+      }
+    )
+    return tools
+  })
 </script>
 
-<div class="toolbar">
-  <button aria-haspopup="dialog" title="Insert from Sheets or upload an image" onclick={onfigure}>
-    <Plus size={16} />Insert
-  </button>
-  <button title="Add issue (Ctrl + Alt + M)" aria-label="Add issue" onclick={onissue}>
-    <MessageSquarePlus size={16} />
-  </button>
-  <button title="Insert workspace link (&#91;&#91;)" aria-label="Insert workspace link" onclick={onlink}>
-    <Brackets size={16} />
-  </button>
-  <button title="Connections and backlinks" aria-label="Connections" onclick={onconnections}>
-    <Network size={16} />
-  </button>
-  <span></span>
-  <button title="Undo" aria-label="Undo" onclick={() => editor.chain().focus().undo().run()}>
-    <Undo2 size={16} />
-  </button>
-  <button title="Redo" aria-label="Redo" onclick={() => editor.chain().focus().redo().run()}>
-    <Redo2 size={16} />
-  </button>
-  <span></span>
-  <label>
-    <select
-      aria-label="Paragraph style"
-      value={String(level)}
-      onchange={(e) => heading(e.currentTarget.value)}
-    >
-      <option value="0">Normal text</option>
-      <option value="1">Heading 1</option>
-      <option value="2">Heading 2</option>
-      <option value="3">Heading 3</option>
-    </select>
-    <ChevronDown size={13} />
-  </label>
-  {#each tools as t}
-    {#if t.name === 'bold' || t.name === 'bulletList'}<span></span>{/if}
-    <button title={t.label} aria-label={t.label} aria-pressed={active.has(t.name)} onclick={t.run}>
-      <t.icon size={16} />
-    </button>
-  {/each}
-  {#if active.has('table')}
-    <button aria-label="Add row" title="Add row" onclick={() => editor.chain().focus().addRowAfter().run()}>
-      <Rows3 size={16} />
-    </button>
-    <button
-      aria-label="Add column"
-      title="Add column"
-      onclick={() => editor.chain().focus().addColumnAfter().run()}
-    >
-      <Columns3 size={16} />
-    </button>
-    <button
-      aria-label="Delete table"
-      title="Delete table"
-      onclick={() => editor.chain().focus().deleteTable().run()}
-    >
-      <Trash2 size={16} />
-    </button>
-  {/if}
-  <span></span>
-  <button title="Insert citation" aria-label="Insert citation" onclick={() => onmenu('cite')}>
-    <BookOpen size={16} /> Cite
-  </button>
-</div>
-
-<style>
-  .toolbar {
-    display: flex;
-    align-items: center;
-    justify-content: safe center;
-    gap: 2px;
-    padding: 7px 10px;
-    overflow: auto;
-    scrollbar-width: thin;
-    font-size: 13px;
-    background: var(--surface);
-    border-bottom: 1px solid var(--line);
-    flex: none;
-  }
-  button,
-  label {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    gap: 6px;
-    border: 0;
-    border-radius: 6px;
-    height: 32px;
-    padding: 0 8px;
-    color: var(--ink);
-    flex: none;
-  }
-  label {
-    position: relative;
-    padding: 0;
-  }
-  select {
-    appearance: none;
-    border: 0;
-    padding: 0 24px 0 9px;
-    color: inherit;
-    font: inherit;
-    height: 100%;
-    background: transparent;
-    cursor: pointer;
-  }
-  option {
-    color: var(--ink);
-    background: var(--surface);
-  }
-  label :global(svg) {
-    position: absolute;
-    right: 7px;
-    pointer-events: none;
-  }
-  button:hover,
-  label:hover {
-    background: var(--hover);
-  }
-  button[aria-pressed='true'] {
-    box-shadow: inset 0 -2px var(--accent);
-    background: var(--tint);
-    color: var(--accent);
-  }
-  span {
-    height: 16px;
-    width: 1px;
-    flex: none;
-    margin: 0 5px;
-    background: var(--line);
-  }
-</style>
+<ToolStrip
+  label="Document tools"
+  {tools}
+  formatLabel="Paragraph style"
+  {formats}
+  value={String(level)}
+  onformat={heading}
+/>

@@ -364,10 +364,10 @@
 
 <style>
   .calendar-dialog input.title {
-    padding: 8px 0 11px;
-    font-size: 23px;
+    padding: 2px 0 8px;
+    font-size: 17px;
     font-weight: 550;
-    letter-spacing: -0.035em;
+    letter-spacing: -0.02em;
     border: 0;
     border-radius: 0;
     border-bottom: 1px solid var(--control-border);
@@ -378,7 +378,7 @@
     box-shadow: inset 0 -1px 0 var(--accent);
   }
   .time {
-    margin-top: 6px;
+    margin-top: 4px;
   }
   fieldset {
     min-width: 0;
@@ -388,7 +388,7 @@
   }
   legend {
     padding: 0;
-    margin-bottom: 8px;
+    margin-bottom: 5px;
   }
   .rules {
     display: flex;
@@ -401,11 +401,11 @@
     display: flex;
     align-items: center;
     gap: 5px;
-    padding: 5px 8px;
+    padding: 4px 8px;
     font-size: 12px;
     font-weight: 520;
     color: var(--accent);
-    border-radius: 6px;
+    border-radius: var(--radius);
   }
   .chip {
     background: var(--tint);
@@ -435,9 +435,32 @@
   .add-rule {
     margin-top: 10px;
     white-space: nowrap;
+    flex-wrap: wrap;
   }
   .calendar-dialog fieldset > small {
     display: block;
-    margin-top: 6px;
+    margin-top: 4px;
+  }
+  .add-rule input {
+    flex: 1 1 72px;
+  }
+  .add-rule input[type='datetime-local'] {
+    flex-basis: 200px;
+  }
+  .time input {
+    min-width: 0;
+  }
+  .time {
+    gap: 2px;
+  }
+  .time .icon {
+    width: 24px;
+  }
+  .chip {
+    max-width: 100%;
+    overflow-wrap: anywhere;
+  }
+  .fields .pair > div {
+    min-width: 0;
   }
 </style>

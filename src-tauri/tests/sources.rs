@@ -77,7 +77,7 @@ fn staged_upload_deduplicates_across_projects_and_round_trips_a_byte_range() -> 
         .write(true)
         .open(&attachment)?
         .set_modified(SystemTime::now() - Duration::from_secs(32 * 86400))?;
-    store.dispatch(&|_, _| true)?;
+    store.run_maintenance()?;
     assert_eq!(fs::read(&attachment)?, bytes);
     Ok(())
 }

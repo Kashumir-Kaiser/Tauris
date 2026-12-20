@@ -168,15 +168,15 @@
   small,
   p {
     color: var(--muted);
-    font-size: 11.5px;
+    font-size: 12px;
   }
   .actions {
-    margin: 16px 0;
+    margin: 10px 0;
   }
   .actions .primary {
     flex: 1;
     font-size: 12px;
-    min-height: 32px;
+    min-height: var(--control-height);
     padding: 6px 10px;
   }
   .active {
@@ -186,7 +186,7 @@
   form,
   .reach {
     border-top: 1px solid var(--line);
-    padding: 13px 0;
+    padding: 9px 0;
   }
   label {
     display: block;
@@ -201,15 +201,16 @@
     background: var(--surface);
     color: var(--ink);
     border: 1px solid var(--control-border);
-    border-radius: 7px;
-    padding: 7px 9px;
+    border-radius: var(--radius);
+    padding: 5px 8px;
+    min-height: var(--control-height);
     font-size: 12px;
     font-weight: 440;
     min-width: 0;
   }
   label + label,
   .secondary {
-    margin-top: 9px;
+    margin-top: 6px;
   }
   .secondary {
     font-size: 12px;
@@ -221,14 +222,14 @@
     padding: 3px;
     border-radius: 8px;
     gap: 3px;
-    margin-top: 7px;
+    margin-top: 5px;
   }
   .switch button {
     flex: 1;
     color: var(--muted);
     font-weight: 500;
     font-size: 12px;
-    padding: 6px;
+    padding: 5px;
     border-radius: 6px;
   }
   .switch button[aria-pressed='true'] {
@@ -251,9 +252,9 @@
   .neighbor {
     min-width: 0;
     flex: 1;
-    padding: 6px;
+    padding: 5px;
     text-align: left;
-    border-radius: 7px;
+    border-radius: var(--radius);
   }
   .neighbor:hover,
   .link-title button:hover {

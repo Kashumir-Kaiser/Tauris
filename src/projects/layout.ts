@@ -1,7 +1,7 @@
-export const cardWidth = 184
-export const cardHeight = 64
-const dx = 236,
-  dy = 116
+export const cardWidth = 178
+export const cardHeight = 56
+const dx = 222,
+  dy = 104
 export type Point = { x: number; y: number }
 export type Frame = Point & { w: number; h: number; label: string }
 export type PositionData = { key: string; group: string; x?: number | null; y?: number | null }

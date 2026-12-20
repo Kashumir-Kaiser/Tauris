@@ -168,27 +168,27 @@ function breakEven() {
 export const templates: Template[] = [
   {
     title: 'Loan calculator',
-    description: 'Estimate monthly payments and interest. Try Find X to fit a payment to your budget.',
+    description: 'Estimate payments and total interest.',
     create: loan
   },
   {
     title: 'Cash flow',
-    description: 'Project operating cash flow and closing balances from two months of actuals.',
+    description: 'Forecast balances from past cash flow.',
     create: cashFlow
   },
   {
     title: 'Investment analysis',
-    description: 'Compare NPV, IRR and total ROI across four years of cash flows.',
+    description: 'Compare NPV, IRR and ROI over four years.',
     create: investment
   },
   {
     title: 'Budget vs actual',
-    description: 'Track monthly expenses, spot overspending and compare savings rates.',
+    description: 'Compare expenses and savings rates.',
     create: budget
   },
   {
     title: 'Break-even analysis',
-    description: 'Find the sales volume needed to cover costs or reach a profit target.',
+    description: 'Calculate sales needed to cover costs.',
     create: breakEven
   }
 ]

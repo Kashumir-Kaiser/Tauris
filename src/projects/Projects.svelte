@@ -15,6 +15,7 @@
     Plus
   } from '../icons'
   import LayoutGrid from '@lucide/svelte/icons/layout-grid'
+  import Pin from '@lucide/svelte/icons/pin'
   import Focus from '@lucide/svelte/icons/focus'
   import Network from '@lucide/svelte/icons/network'
   import Dialog from '../Dialog.svelte'
@@ -27,6 +28,8 @@
 
   let {
     projects,
+    pinned,
+    onpin,
     projectId,
     version,
     onproject,
@@ -39,6 +42,8 @@
     ontab
   }: {
     projects: Project[]
+    pinned: string[]
+    onpin: (id: string) => void
     projectId: string
     version: number
     onproject: (id: string) => void
@@ -73,7 +78,9 @@
     reload = $state(0)
   let panel = $state<HTMLDivElement>()
   const project = $derived(projects.find((p) => p.id === projectId) ?? data?.project)
-  const visible = $derived(projects.filter((p) => p.name.toLowerCase().includes(query.toLowerCase().trim())))
+  const pinSet = $derived(new Set(pinned))
+  const search = $derived(query.toLowerCase().trim())
+  const visible = $derived(search ? projects.filter((p) => p.name.toLowerCase().includes(search)) : projects)
   const ready = $derived(data?.project.id === projectId ? data : undefined)
   const issueCount = $derived(
     ready?.items.filter((i) => i.kind === 'issue' && i.status !== 'resolved').length || 0
@@ -185,16 +192,25 @@
   }
 </script>
 
+{#snippet projectPin(p: Project)}
+  {const active = $derived(pinSet.has(p.id))}
+  <button
+    class="icon pin"
+    title={active ? 'Unpin from sidebar' : 'Pin to sidebar'}
+    aria-label={(active ? 'Unpin project ' : 'Pin project ') + p.name}
+    aria-pressed={active}
+    onclick={() => onpin(p.id)}
+  >
+    <Pin size={15} fill={active ? 'currentColor' : 'none'} />
+  </button>
+{/snippet}
+
 {#if !projectId}
   <section class="index">
-    <div class="heading">
+    <div class="heading index-tools">
       <h1>Projects</h1>
+      <span class="count">{visible.length}</span>
       <div class="spacer"></div>
-      <button class="primary" aria-label="Create a new project" onclick={oncreate}>
-        <Plus size={16} />New project
-      </button>
-    </div>
-    <div class="project-filters">
       <label class="project-search">
         <Search size={15} /><input
           type="search"
@@ -203,23 +219,31 @@
           bind:value={query}
         />
       </label>
-      <span class="muted">{visible.length} {visible.length === 1 ? 'project' : 'projects'}</span>
+      <button class="primary" aria-label="Create a new project" onclick={oncreate}>
+        <Plus size={15} />New project
+      </button>
     </div>
-    <div class="cards">
+    <div class="rows">
       {#each visible as p (p.id)}
         <article class="project-tone" style:--project={p.color}>
-          <button class="card" aria-label={'Open project ' + p.name} onclick={() => onproject(p.id)}>
-            <span class="folder"><Folder size={20} /></span>
-            <strong>{p.name}</strong>
+          <button
+            class="project"
+            aria-label={'Open project ' + p.name}
+            title={p.name}
+            onclick={() => onproject(p.id)}
+          >
+            <span class="folder"><Folder size={16} /></span>
+            <strong class="clip">{p.name}</strong>
             <small>
               {p.item_count != null
                 ? p.item_count + ' ' + (p.item_count === 1 ? 'item' : 'items')
                 : 'Open project'}
-              <ArrowUpRight size={13} />
             </small>
+            <ArrowUpRight size={14} />
           </button>
+          {@render projectPin(p)}
           <button
-            class="icon settings"
+            class="icon"
             title="Edit project"
             aria-label={'Edit project ' + p.name}
             onclick={() => onedit(p)}
@@ -229,9 +253,10 @@
         </article>
       {:else}
         <div class="project-empty">
-          <FolderPlus size={24} /><strong>
-            {query ? 'No matching projects' : 'Create a project to get started'}
+          <FolderPlus size={22} /><strong>
+            {search ? 'No matching projects' : 'Create a project to get started'}
           </strong>
+          {#if search}<button class="secondary" onclick={() => (query = '')}>Clear search</button>{/if}
         </div>
       {/each}
     </div>
@@ -239,10 +264,17 @@
 {:else}
   <section class="project-page">
     <header>
-      <button class="back" onclick={() => onproject('')}><ArrowLeft size={13} />All projects</button>
-      {#if project && project.id === projectId}
-        <div class="heading project-tone" style:--project={project.color}>
-          <span class="folder"><Folder size={20} /></span>
+      <div class="heading">
+        <button
+          class="icon back"
+          aria-label="All projects"
+          title="All projects"
+          onclick={() => onproject('')}
+        >
+          <ArrowLeft size={16} />
+        </button>
+        {#if project && project.id === projectId}
+          <span class="folder project-tone" style:--project={project.color}><Folder size={16} /></span>
           <h1 class="clip" title={project.name}>{project.name}</h1>
           <button
             class="icon"
@@ -250,8 +282,9 @@
             aria-label="Edit project"
             onclick={() => project && onedit(project)}
           >
-            <PencilLine size={16} />
+            <PencilLine size={15} />
           </button>
+          {@render projectPin(project)}
           <div class="spacer"></div>
           <button
             class="secondary focus"
@@ -259,10 +292,10 @@
             title="Focus project for ChatGPT"
             onclick={() => focusItem('project', projectId).catch(fail)}
           >
-            <Focus size={16} /><span>Focus for ChatGPT</span>
+            <Focus size={15} /><span>Focus for ChatGPT</span>
           </button>
-        </div>
-      {/if}
+        {/if}
+      </div>
       <nav aria-label="Project views">
         {#each views as tab}
           <button
@@ -358,133 +391,122 @@
 <style>
   .index,
   .project-page {
-    --gap: clamp(18px, 3vw, 44px);
     container-type: inline-size;
+    --gap: var(--page-gutter);
   }
   .index {
-    max-width: 1320px;
-    margin: auto;
-    padding: 32px var(--gap);
+    padding: 8px var(--gap) 32px;
   }
   .heading,
-  .back,
+  article,
   nav,
-  .card small,
   footer {
     display: flex;
     align-items: center;
-    gap: 10px;
+    gap: 8px;
   }
   .heading {
+    min-height: var(--toolbar-height);
     min-width: 0;
   }
   .heading h1 {
-    font-weight: 560;
-    font-family: var(--serif);
-    font-size: clamp(28px, 3.6cqw, 36px);
-    letter-spacing: -0.045em;
+    font-size: var(--page-title);
+    font-weight: 620;
     color: var(--heading);
+    letter-spacing: -0.035em;
   }
-  .index .project-filters {
-    margin: 22px 0;
+  .index-tools {
+    flex-wrap: wrap;
+    margin-bottom: 8px;
   }
-  .cards {
-    display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(min(250px, 100%), 1fr));
-    gap: 15px;
+  .count {
+    font-size: 12px;
+    color: var(--muted);
+    font-variant-numeric: tabular-nums;
+  }
+  .index-tools .project-search {
+    max-width: 290px;
+    flex-basis: 230px;
+  }
+  .rows {
+    border-top: 1px solid var(--line);
   }
   article {
-    position: relative;
-    background: var(--surface);
-    border: 1px solid var(--line);
-    border-radius: 15px;
-    min-height: 155px;
-    box-shadow: 0 1px 3px #14291a05;
+    border-bottom: 1px solid var(--line);
+    gap: 4px;
+    padding: 2px 3px;
   }
-  article:hover {
-    border-color: var(--control-border);
+  article:hover,
+  article:focus-within {
+    background: var(--hover);
   }
-  .card {
-    width: 100%;
-    height: 100%;
-    text-align: left;
-    flex-direction: column;
-    align-items: flex-start;
+  .project {
+    flex: 1;
+    min-height: 40px;
+    min-width: 0;
     justify-content: flex-start;
-    padding: 20px;
-    gap: 7px;
-    border-radius: inherit;
+    text-align: left;
+    gap: 10px;
+    padding: 4px 8px 4px 0;
+    color: var(--muted);
+  }
+  .project strong {
+    font-size: 14px;
+    font-weight: 555;
+    color: var(--ink);
+    flex: 1;
+    letter-spacing: -0.015em;
+  }
+  .project:hover strong {
+    color: var(--accent);
+  }
+  .project small {
+    font-size: 12px;
+    white-space: nowrap;
+    font-variant-numeric: tabular-nums;
   }
   .folder {
-    background: color-mix(in srgb, var(--project-color) 11%, var(--surface));
+    background: color-mix(in srgb, var(--project-color) 10%, var(--surface));
     color: var(--project-color);
-    width: 38px;
-    height: 38px;
+    width: 28px;
+    height: 28px;
     display: grid;
     place-items: center;
-    border-radius: 10px;
+    border-radius: var(--radius);
     flex: none;
   }
-  .card strong {
-    font-size: 17px;
-    line-height: 1.35;
-    letter-spacing: -0.025em;
-    font-weight: 590;
-    overflow-wrap: anywhere;
-    max-width: 100%;
-    margin-top: 13px;
-  }
-  .card small {
-    margin-top: auto;
-    gap: 5px;
-    color: var(--muted);
-    font-size: 12px;
-  }
-  .settings {
-    position: absolute;
-    top: 20px;
-    right: 15px;
+  .pin[aria-pressed='true'] {
+    color: var(--accent);
+    background: var(--tint);
   }
   .project-page {
     display: flex;
     flex-direction: column;
     height: 100%;
-    min-height: 360px;
+    min-height: 300px;
   }
   header {
-    padding: 17px var(--gap) 0;
+    padding: 5px var(--gap) 0;
     border-bottom: 1px solid var(--line);
+    flex: none;
   }
   .back {
-    font-size: 12px;
-    color: var(--muted);
-    gap: 6px;
-    padding: 0 0 5px;
-  }
-  .back:hover {
-    color: var(--accent);
-  }
-  .heading .spacer {
-    flex: 1;
-  }
-  .heading h1 {
-    min-width: 0;
+    margin-left: -5px;
   }
   nav {
-    margin-top: 11px;
-    min-width: 0;
     overflow-x: auto;
     scrollbar-width: thin;
-    gap: clamp(13px, 2.2vw, 32px);
+    gap: clamp(12px, 2cqw, 24px);
+    min-width: 0;
   }
   nav button {
     position: relative;
-    gap: 7px;
+    gap: 6px;
     color: var(--muted);
     font-size: 13px;
     font-weight: 520;
     flex: none;
-    padding: 9px 1px 13px;
+    padding: 7px 1px 9px;
     outline-offset: -2px;
   }
   nav button:is(:hover, [aria-current]) {
@@ -504,8 +526,8 @@
   }
   nav button span {
     font-size: 11px;
-    min-width: 19px;
-    padding: 1px 6px;
+    min-width: 17px;
+    padding: 0 5px;
     border-radius: 50px;
     background: var(--tint);
     color: var(--accent);
@@ -519,12 +541,12 @@
     overflow: hidden;
   }
   .body.padded {
-    padding: 24px var(--gap) 52px;
+    padding: 12px var(--gap) 28px;
   }
   .hint {
     font-size: 13px;
     color: var(--muted);
-    margin-bottom: 15px;
+    margin-bottom: 12px;
   }
   form label {
     display: block;
@@ -535,53 +557,77 @@
   form input {
     display: block;
     width: 100%;
-    margin-top: 6px;
+    margin-top: 5px;
     background: var(--surface);
     border: 1px solid var(--control-border);
     color: var(--ink);
-    padding: 9px 11px;
+    padding: 6px 9px;
     font-size: 14px;
-    border-radius: 9px;
+    border-radius: var(--radius);
   }
   footer {
     justify-content: flex-end;
-    margin-top: 20px;
+    margin-top: 15px;
   }
   p {
     overflow-wrap: anywhere;
   }
-  @container (max-width:660px) {
+  @container (max-width:550px) {
+    .index-tools .project-search {
+      order: 1;
+      flex-basis: 100%;
+      max-width: none;
+    }
+    .index-tools {
+      padding: 5px 0;
+    }
     .focus span,
-    nav button :global(svg) {
+    nav button :global(svg),
+    .project > :global(svg) {
       display: none;
     }
+    .heading {
+      gap: 4px;
+    }
     .heading h1 {
-      font-size: clamp(19px, 5.5cqw, 26px);
-      white-space: normal;
-      overflow-wrap: anywhere;
-      display: -webkit-box;
-      -webkit-line-clamp: 2;
-      line-clamp: 2;
-      -webkit-box-orient: vertical;
+      font-size: 20px;
     }
     .heading .focus {
-      padding: 8px;
+      padding: 7px;
     }
-    .folder {
-      width: 32px;
-      height: 32px;
+    .heading .folder {
+      margin-right: 3px;
     }
-    header {
-      padding-top: 12px;
+    .project {
+      gap: 7px;
     }
     nav {
-      gap: 17px;
+      gap: 12px;
+      justify-content: space-between;
     }
     nav button {
+      gap: 3px;
       font-size: 12px;
     }
-    .body.padded {
-      padding-top: 17px;
+  }
+  @container (max-width:390px) {
+    .heading .folder {
+      display: none;
+    }
+    .project {
+      display: grid;
+      grid-template-columns: 28px minmax(0, 1fr);
+      column-gap: 8px;
+      row-gap: 0;
+    }
+    .project .folder {
+      grid-row: span 2;
+    }
+    nav {
+      gap: 9px;
+    }
+    nav button {
+      padding-inline: 0;
     }
   }
 </style>

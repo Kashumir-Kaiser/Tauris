@@ -148,6 +148,10 @@
 {/if}
 
 <style>
+  h2 {
+    font-size: 16px;
+    color: var(--heading);
+  }
   .issue,
   .main,
   .meta,
@@ -159,7 +163,7 @@
     gap: 10px;
   }
   .issue {
-    padding: 16px 0;
+    padding: 9px 0;
     border-bottom: 1px solid var(--line);
     flex-wrap: wrap;
   }
@@ -169,7 +173,7 @@
     text-align: left;
     align-items: start;
     justify-content: start;
-    gap: 13px;
+    gap: 9px;
   }
   .main > span {
     min-width: 0;
@@ -185,7 +189,8 @@
     color: var(--muted);
   }
   strong {
-    margin: 3px 0 6px;
+    margin: 1px 0 3px;
+    font-size: 13px;
     display: -webkit-box;
     -webkit-line-clamp: 3;
     line-clamp: 3;
@@ -207,11 +212,12 @@
   }
   .actions select {
     font-size: 12px;
-    border-radius: 8px;
+    border-radius: var(--radius);
     border: 1px solid currentColor;
     background: var(--surface);
     color: var(--accent);
-    padding: 6px 9px;
+    padding: 5px 8px;
+    min-height: var(--control-height);
     font-weight: 530;
   }
   .actions .in_review,

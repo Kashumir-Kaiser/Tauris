@@ -1,4 +1,6 @@
 <script lang="ts">
+  import ToolStrip from '../editor/ToolStrip.svelte'
+  import type { Tool } from '../editor/actions'
   import { tick, onMount } from 'svelte'
   import { fail, notify } from '../api'
   import { Undo2, Redo2, Bold, Italic, ArrowDown, FileText } from '../icons'
@@ -549,66 +551,129 @@
   onMount(() => {
     if (matchMedia('(pointer:fine)').matches) view.focus({ preventScroll: true })
   })
+
+  let tools: Tool[] = $derived([
+    {
+      name: 'Undo',
+      icon: Undo2,
+      group: 'history',
+      shortcut: 'Ctrl+Z',
+      disabled: !history.length,
+      priority: 1,
+      run: () => undo()
+    },
+    {
+      name: 'Redo',
+      icon: Redo2,
+      group: 'history',
+      shortcut: 'Ctrl+Y',
+      disabled: !redo.length,
+      priority: 7,
+      run: () => undo(true)
+    },
+    {
+      name: 'Bold',
+      icon: Bold,
+      group: 'marks',
+      pressed: !!cell?.bold,
+      priority: 2,
+      run: () => decorate('bold')
+    },
+    {
+      name: 'Italic',
+      icon: Italic,
+      group: 'marks',
+      pressed: !!cell?.italic,
+      priority: 6,
+      run: () => decorate('italic')
+    },
+    {
+      name: 'Functions',
+      icon: Sigma,
+      group: 'tools',
+      priority: 3,
+      captionWidth: 96,
+      run: () => show('functions')
+    },
+    { name: 'Find X', icon: Target, group: 'tools', priority: 8, captionWidth: 78, run: () => show('solve') },
+    {
+      name: 'Chart',
+      icon: ChartLine,
+      group: 'tools',
+      priority: 4,
+      captionWidth: 72,
+      run: () => show('chart')
+    },
+    {
+      name: 'Picture',
+      icon: ImagePlus,
+      title: 'Insert or view a picture',
+      group: 'tools',
+      priority: 9,
+      captionWidth: 83,
+      run: () => show('image')
+    },
+    {
+      name: 'Send to doc',
+      icon: FileText,
+      title: 'Send selection to a document',
+      group: 'tools',
+      priority: 10,
+      captionWidth: 111,
+      run: () => {
+        commit()
+        send(selected.range, selected.size === 1 && cell?.image ? 'image' : 'table')
+      }
+    },
+    {
+      name: 'Sort',
+      icon: Sort,
+      title: 'Sort selected rows',
+      group: 'cells',
+      priority: 11,
+      captionWidth: 65,
+      run: () => show('sort')
+    },
+    {
+      name: 'Fill down',
+      icon: ArrowDown,
+      title: 'Fill selection down (Ctrl+D)',
+      shortcut: 'Ctrl+D',
+      group: 'cells',
+      priority: 12,
+      captionWidth: 89,
+      run: () => fillDown()
+    },
+    {
+      name: 'Add issue',
+      group: 'workspace',
+      icon: MessageSquarePlus,
+      shortcut: 'Ctrl+Alt+M',
+      priority: 5,
+      caption: 'Issue',
+      captionWidth: 69,
+      run: () => onissue()
+    },
+    {
+      name: 'Connections',
+      title: 'Connections and backlinks',
+      group: 'workspace',
+      icon: Network,
+      priority: 13,
+      run: onconnections
+    }
+  ])
 </script>
 
 <svelte:window onpointerup={release} onpointercancel={release} onpointermove={resizing} onblur={release} />
-<div class="strip">
-  <div class="tools" role="toolbar" aria-label="Sheet tools">
-    <button title="Add issue (Ctrl + Alt + M)" aria-label="Add issue" onclick={() => onissue()}>
-      <MessageSquarePlus size={15} />Issue
-    </button>
-    <button title="Connections and backlinks" aria-label="Connections" onclick={onconnections}>
-      <Network size={15} />
-    </button>
-    <i></i>
-    <button title="Undo" aria-label="Undo" disabled={!history.length} onclick={() => undo()}>
-      <Undo2 size={15} />
-    </button>
-    <button title="Redo" aria-label="Redo" disabled={!redo.length} onclick={() => undo(true)}>
-      <Redo2 size={15} />
-    </button>
-    <i></i>
-    <button title="Bold" aria-label="Bold" aria-pressed={!!cell?.bold} onclick={() => decorate('bold')}>
-      <Bold size={15} />
-    </button>
-    <button
-      title="Italic"
-      aria-label="Italic"
-      aria-pressed={!!cell?.italic}
-      onclick={() => decorate('italic')}
-    >
-      <Italic size={15} />
-    </button>
-    <select
-      aria-label="Number format"
-      value={cell?.format ?? 'general'}
-      onchange={(e) => format(e.currentTarget.value as Format)}
-    >
-      {#each Object.entries(labels) as [value, label]}<option {value}>{label}</option>{/each}
-    </select>
-    <i></i>
-    <button onclick={() => show('functions')}><Sigma size={16} />Functions</button>
-    <button class="goal" onclick={() => show('solve')}><Target size={16} />Find X</button>
-    <button onclick={() => show('chart')}><ChartLine size={16} />Chart</button>
-    <button title="Insert or view a picture" onclick={() => show('image')}>
-      <ImagePlus size={16} />Picture
-    </button>
-    <button
-      title="Send selection to a document"
-      onclick={() => {
-        commit()
-        send(selected.range, selected.size === 1 && cell?.image ? 'image' : 'table')
-      }}
-    >
-      <FileText size={16} />Send to doc
-    </button>
-    <i></i>
-    <button title="Sort selected rows" onclick={() => show('sort')}><Sort size={15} />Sort</button>
-    <button title="Fill selection down (Ctrl+D)" onclick={() => fillDown()}>
-      <ArrowDown size={15} />Fill down
-    </button>
-  </div>
-</div>
+<ToolStrip
+  label="Sheet tools"
+  {tools}
+  formatLabel="Number format"
+  formats={labels}
+  value={cell?.format ?? 'general'}
+  onformat={(value) => format(value as Format)}
+/>
 <div class="formula">
   <input
     class="address"
@@ -782,7 +847,9 @@
       View picture · {cell.image.name}
     </button>
   {:else if selected.size === 1}
-    <span class="clip">Type to enter a value · Double-click to edit · Drag to select a range</span>
+    <span class="clip">
+      Type to enter a value · Double-click to edit<span class="hint-extra"> · Drag to select a range</span>
+    </span>
   {:else}
     <span class="clip">{selected.size.toLocaleString()} cells</span>
     {#if metrics.count}
@@ -839,68 +906,22 @@
 {/if}
 
 <style>
-  .strip {
-    padding: 6px 10px;
-    border-bottom: 1px solid var(--line);
-    background: var(--bg);
-  }
-  .tools,
   .formula,
   footer {
     display: flex;
     align-items: center;
     gap: 4px;
   }
-  .tools {
-    overflow-x: auto;
-    scrollbar-width: thin;
-    color: var(--ink);
-  }
-  .tools button,
-  .tools select {
-    display: inline-flex;
-    flex: none;
-    justify-content: center;
-    gap: 6px;
-    height: 29px;
-    min-width: 29px;
-    align-items: center;
-    font-size: 12px;
-    font-weight: 500;
-    padding: 0 7px;
-    border-radius: 7px;
-    white-space: nowrap;
-  }
-  .tools button[aria-pressed='true'],
-  .goal,
-  .tools button:enabled:hover,
-  .tools select:hover,
   .formula button:hover {
     background: var(--tint);
     color: var(--accent);
   }
-  .tools button:disabled {
-    opacity: 0.52;
-  }
-  .tools button:focus-visible,
-  .tools select:focus-visible,
   .formula input:focus-visible {
     outline-offset: -2px;
   }
-  .tools i {
-    border-left: 1px solid var(--line);
-    height: 18px;
-    margin: 0 3px;
-  }
-  .tools select {
-    border: 1px solid var(--line);
-    background: var(--surface);
-    max-width: 102px;
-    padding: 0 4px;
-  }
   .formula {
     font-size: 13px;
-    height: 36px;
+    height: 34px;
     flex: none;
     border-bottom: 1px solid var(--line);
   }
@@ -1106,7 +1127,7 @@
   }
   footer {
     background: var(--paper);
-    padding: 0 15px;
+    padding: 0 var(--page-gutter);
     font-size: 11.5px;
     color: var(--muted);
     border-top: 1px solid var(--line);
@@ -1125,17 +1146,8 @@
     margin: 16px 0;
   }
   @media (max-width: 620px) {
-    .strip {
-      padding: 5px;
-    }
-    .tools {
-      scrollbar-width: none;
-    }
-    .tools button {
-      padding: 0 6px;
-    }
-    .tools select {
-      width: 82px;
+    .hint-extra {
+      display: none;
     }
     footer {
       gap: 8px;

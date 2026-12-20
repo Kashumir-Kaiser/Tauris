@@ -31,20 +31,37 @@ async function processSources() {
   }
 }
 
-export function triggerSources() {
+// Opening the app can emit pageshow and an SSE refresh back-to-back. Wait
+// until initial navigation has settled and run one queue check in idle time.
+let cancelScheduled: (() => void) | undefined
+function scheduleCheck() {
+  if (!active || cancelScheduled || running) return
+  const timer = window.setTimeout(() => {
+    if (typeof window.requestIdleCallback === 'function') {
+      const idle = window.requestIdleCallback(() => triggerSources(), { timeout: 2000 })
+      cancelScheduled = () => window.cancelIdleCallback(idle)
+    } else triggerSources()
+  }, 1200)
+  cancelScheduled = () => window.clearTimeout(timer)
+}
+
+export function triggerSources(background = false) {
+  if (background) return scheduleCheck()
+  cancelScheduled?.()
+  cancelScheduled = undefined
   requested = true
   void processSources()
 }
 
 export function startSources() {
   active = true
-  // Pick up imports received while the app was closed or its event stream was offline.
-  const timer = window.setTimeout(triggerSources, 300)
-  window.addEventListener('pageshow', triggerSources)
+  scheduleCheck()
+  window.addEventListener('pageshow', scheduleCheck)
   return () => {
     active = false
-    window.clearTimeout(timer)
-    window.removeEventListener('pageshow', triggerSources)
+    cancelScheduled?.()
+    cancelScheduled = undefined
+    window.removeEventListener('pageshow', scheduleCheck)
   }
 }
 

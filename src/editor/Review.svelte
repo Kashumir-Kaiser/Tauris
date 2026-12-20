@@ -78,6 +78,7 @@
     {#each revisions as rev (rev.revision)}
       <button
         class="revision"
+        aria-current={rev.revision === revision ? 'true' : undefined}
         disabled={rev.revision === revision || busy}
         onclick={() => inspect(rev.revision)}
       >
@@ -159,21 +160,33 @@
   }
   h2 {
     font-size: 15px;
-    margin: 6px 0 18px;
+    margin: 4px 0 14px;
   }
   .revision,
   article {
     display: block;
     width: 100%;
-    padding: 14px;
+    padding: 10px 11px;
     font-size: 13px;
     text-align: left;
     line-height: 1.5;
     overflow-wrap: anywhere;
     background: var(--surface);
     border: 1px solid var(--line);
-    border-radius: 10px;
-    margin-bottom: 10px;
+    border-radius: var(--radius);
+    margin-bottom: 8px;
+  }
+  .revision {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 3px 6px;
+  }
+  .revision strong {
+    grid-column: 1/-1;
+    font-weight: 550;
+  }
+  .revision[aria-current='true'] {
+    background: var(--tint);
   }
   .revision:disabled {
     opacity: 1;
@@ -185,7 +198,7 @@
   small {
     color: var(--muted);
     display: block;
-    font-size: 11px;
+    font-size: 11.5px;
   }
   .revision span,
   .jump {
@@ -193,19 +206,23 @@
     font-size: 12px;
     padding: 0;
     display: block;
-    margin-top: 8px;
+    margin-top: 0;
+  }
+  .jump {
+    padding: 4px 0;
+    text-align: left;
   }
   .jump:hover {
     text-decoration: underline;
   }
   p {
-    margin: 10px 0;
+    margin: 7px 0;
     white-space: pre-wrap;
   }
   .old,
   .new,
   .excerpt {
-    padding: 10px;
+    padding: 8px;
     font: 400 15px/1.5 var(--serif);
     border-radius: 5px;
   }
@@ -227,11 +244,12 @@
   }
   .actions {
     justify-content: flex-end;
-    margin-top: 16px;
+    margin-top: 10px;
+    flex-wrap: wrap;
   }
   button.primary,
   button.secondary {
-    padding: 7px 10px;
+    padding: 5px 10px;
     font-size: 12px;
   }
   .warning {
@@ -243,7 +261,7 @@
     color: var(--muted);
     font-size: 13px;
     line-height: 1.5;
-    padding: 50px 14px;
+    padding: 24px 12px;
   }
   .empty strong {
     display: block;

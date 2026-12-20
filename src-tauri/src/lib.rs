@@ -43,6 +43,9 @@ pub struct Store {
     // connection has write access. Restore holds both in writer-first order.
     db: Mutex<Connection>,
     reader: Mutex<Connection>,
+    // Archive operations take this gate before either database lock.
+    // Immutable attachment copies need no locks on the UI or writer.
+    archives: Mutex<()>,
     dir: PathBuf,
     changes: broadcast::Sender<Value>,
     _lock: File,
@@ -51,6 +54,8 @@ pub struct Store {
 }
 
 const READ: &[&str] = &[
+    "get_bootstrap",
+    "get_today",
     "read_project",
     "list_items",
     "get_connections",
@@ -211,17 +216,16 @@ impl Store {
             dir.join("tauris.db"),
             rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
         )?;
-        let s = Self {
+        Ok(Self {
             dir: dir.into(),
             db: Mutex::new(db),
             reader: Mutex::new(reader),
+            archives: Mutex::new(()),
             changes: broadcast::channel(128).0,
             _lock: lock,
             assistant_enabled: enabled.into(),
             last_call: 0.into(),
-        };
-        s.maintain()?;
-        Ok(s)
+        })
     }
 
     fn lock(&self) -> Result<MutexGuard<'_, Connection>> {
@@ -239,7 +243,6 @@ impl Store {
         self.changes.subscribe()
     }
     pub fn dispatch(&self, notify: &dyn Fn(&str, &str) -> bool) -> Result<i64> {
-        self.maintain()?;
         let db = self.lock()?;
         let tx = db.unchecked_transaction()?;
         let before = tx.total_changes();
@@ -251,67 +254,30 @@ impl Store {
         }
         Ok(next)
     }
-    fn maintain(&self) -> Result<()> {
-        let db = self.lock()?;
-        let date = Utc::now().date_naive().to_string();
-        if setting(&db, "last_maintenance")? != date {
-            if !db.query_row(
-                "SELECT EXISTS(SELECT 1 FROM project_items) OR EXISTS(SELECT 1 FROM sheets) OR EXISTS(SELECT 1 FROM projects WHERE id!='personal') OR EXISTS(SELECT 1 FROM documents)",
-                [],
-                |r| r.get::<_, bool>(0),
-            )? {
-                return Ok(());
-            }
-            let warning = match files::daily(&self.dir, &db) {
-                Ok(warning) => warning,
-                Err(err) => {
-                    eprintln!("Automatic backup: {err}");
-                    db.execute(
-                        "INSERT OR REPLACE INTO settings VALUES('backup_error',?)",
-                        [json!(err.to_string()).to_string()],
-                    )?;
-                    return Ok(());
-                }
-            };
-            let tx = db.unchecked_transaction()?;
-            schedule::purge(&tx)?;
-            // Keep every immutable revision that is still linked to a note
-            // or a historical citation. Never remove an upload mid-edit.
-            let obsolete = files::prune_unreferenced(&self.dir, &tx)?;
-            tx.execute(
-                "DELETE FROM operation_receipts WHERE created_at < datetime('now','-30 days')",
-                [],
-            )?;
-            if let Some(message) = warning {
-                tx.execute(
-                    "INSERT OR REPLACE INTO settings VALUES('backup_error',?)",
-                    [json!(message).to_string()],
-                )?;
-            } else {
-                tx.execute("DELETE FROM settings WHERE key='backup_error'", [])?;
-            }
-            tx.execute(
-                "INSERT OR REPLACE INTO settings VALUES('last_maintenance',?)",
-                [json!(date).to_string()],
-            )?;
-            tx.commit()?;
-            for file in obsolete {
-                if let Err(e) = fs::remove_file(file) {
-                    eprintln!("Attachment cleanup: {e}");
-                }
-            }
-        }
-        Ok(())
-    }
     pub fn call(&self, action: &str, args: Value, actor: &str) -> Result<Value> {
         use std::sync::atomic::Ordering::SeqCst;
+        ensure!(args.is_object(), "Expected an object");
+        // Never wait for an archive operation while holding the writer. In
+        // particular, a restore must not block the worker's final transaction.
+        let _archive = if matches!(action, "create_backup" | "restore_backup") {
+            ensure!(
+                actor == "user",
+                "Only the workspace owner can manage backups"
+            );
+            let guard = self.archive_lock()?;
+            if action == "create_backup" {
+                return files::snapshot(&self.dir, &self.backup_reader()?, "manual");
+            }
+            Some(guard)
+        } else {
+            None
+        };
         let write = !READ.contains(&action);
         let mut db = if write {
             self.lock()?
         } else {
             self.read_lock()?
         };
-        ensure!(args.is_object(), "Expected an object");
         if actor == "assistant" {
             ensure!(
                 self.assistant_enabled.load(SeqCst),
@@ -335,14 +301,13 @@ impl Store {
             ensure!(actor == "user", "Invalid actor");
         }
         match action {
-            "create_backup" => return files::snapshot(&self.dir, &db, "manual"),
             "restore_backup" => {
                 let _exclusive = self.read_lock()?;
                 let result = files::restore(&self.dir, &mut db, text(&args, "name")?)?;
                 configure(&db)?;
                 self.assistant_enabled.store(false, SeqCst);
                 db.execute(
-                    "DELETE FROM settings WHERE key IN ('assistant','last_maintenance')",
+                    "DELETE FROM settings WHERE key IN ('assistant','last_maintenance','pending_backup','backup_error')",
                     [],
                 )?;
                 let _ = self.changes.send(json!({"action":action,"actor":actor}));
@@ -380,17 +345,18 @@ impl Store {
         let now = Utc::now().to_rfc3339();
         let changes_before = tx.total_changes();
         let result = match action {
-            "get_context" => {
-                let mut projects = schedule::projects(&tx)?;
-                if actor == "user" {
-                    let mut q = tx.prepare_cached(
-                        "SELECT count(*) FROM project_catalog WHERE project_id=?",
-                    )?;
-                    for p in projects.as_array_mut().unwrap() {
-                        p["item_count"] =
-                            json!(q.query_row([text(p, "id")?], |r| r.get::<_, i64>(0))?);
-                    }
+            "get_today" => schedule::today(&tx, &args, args["dots_only"] == true)?,
+            "get_bootstrap" => {
+                let mut data = json!({"theme":setting(&tx,"theme")?,
+                    "focus":projects::focus(&tx)?,"today":null});
+                data["projects"] = schedule::project_list(&tx, args["counts"] == true)?;
+                if !args["today"].is_null() {
+                    data["today"] = schedule::today(&tx, &args, false)?;
                 }
+                data
+            }
+            "get_context" => {
+                let projects = schedule::project_list(&tx, actor == "user")?;
                 json!({"now":now,"timezone":iana_time_zone::get_timezone().unwrap_or_else(|_|"UTC".into()),"projects":projects,"focus":projects::focus(&tx)?})
             }
             "get_settings" => {

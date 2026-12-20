@@ -23,16 +23,24 @@
   gap: 8px;
 }
 .draft .draft-top {
-  min-height: 62px;
+  min-height: var(--toolbar-height);
   flex: none;
   border-bottom: 1px solid var(--line);
-  padding: 10px 22px;
-  gap: 5px;
+  padding: 4px calc(var(--page-gutter) - 8px);
+  gap: 3px;
+}
+.draft .draft-top .mobile-menu {
+  display: none;
+}
+@media (max-width: 850px) {
+  .draft .draft-top .mobile-menu {
+    display: inline-flex;
+  }
 }
 .draft .draft-title {
   text-align: left;
   padding: 0 8px;
-  gap: 16px;
+  gap: 12px;
   min-width: 0;
   max-width: 48%;
 }
@@ -70,10 +78,11 @@
   flex: 1;
 }
 .draft .research-toggle {
+  flex: none;
   padding: 0 10px;
   font-size: 13px;
-  height: 32px;
-  border-radius: 7px;
+  height: var(--control-height);
+  border-radius: var(--radius);
 }
 .draft .research-toggle:hover {
   background: var(--hover);
@@ -100,6 +109,10 @@
   min-width: 15px;
   padding: 1px 3px;
   border-radius: 9px;
+}
+.draft .export .icon {
+  width: 42px;
+  gap: 2px;
 }
 .draft .export {
   position: relative;
@@ -146,9 +159,9 @@
 }
 .draft .draft-outline,
 .draft .draft-panel {
-  width: clamp(280px, 27cqw, 345px);
+  width: clamp(280px, 26cqw, 330px);
   flex: none;
-  padding: 22px 18px;
+  padding: 14px;
   background: var(--bg);
   border-left: 1px solid var(--line);
   overflow: auto;
@@ -166,7 +179,7 @@
 }
 .draft-outline strong {
   display: block;
-  margin: 6px 8px 14px;
+  margin: 6px 8px 10px;
   color: var(--muted);
   font-size: 11px;
   text-transform: uppercase;
@@ -197,9 +210,9 @@
 }
 .draft .paper {
   margin: auto;
-  padding: clamp(28px, 5cqw, 68px) clamp(20px, 5cqw, 76px);
+  padding: clamp(22px, 3.2cqw, 44px) clamp(18px, 5cqw, 72px);
   max-width: calc(680px + 10cqw);
-  font: 400 18px/1.72 var(--serif);
+  font: 400 17px/1.68 var(--serif);
   overflow-wrap: anywhere;
 }
 .draft .paper h1,
@@ -221,9 +234,9 @@
   font-size: 1.25em;
 }
 .draft .paper > h1 {
-  font-size: clamp(31px, 3.4cqw, 45px);
+  font-size: clamp(28px, 3.2cqw, 38px);
   letter-spacing: -0.038em;
-  margin: 0 0 30px;
+  margin: 0 0 22px;
 }
 .draft .paper .edit-due {
   display: none;
@@ -379,9 +392,9 @@
   color: var(--muted);
   margin: 0;
   border-top: 1px solid var(--line);
-  padding: 0 22px;
-  min-height: 39px;
-  gap: 18px;
+  padding: 0 var(--page-gutter);
+  min-height: 32px;
+  gap: 16px;
 }
 .draft-status progress {
   width: 70px;
@@ -404,9 +417,7 @@
   .draft .paper .edit-due {
     display: flex;
   }
-  .draft .draft-top {
-    padding: 10px 12px;
-  }
+
   .draft .draft-outline {
     width: 170px;
   }
@@ -421,7 +432,7 @@
     inset: 0 0 0 auto;
     z-index: 4;
     width: min(90%, 350px);
-    padding: 12px 18px 22px;
+    padding: 10px 14px 16px;
     box-shadow: 0 4px 22px rgb(0 0 0 / 16%);
   }
   .draft .draft-outline {
@@ -438,7 +449,7 @@
   }
   .draft .close-draft-panel {
     display: flex;
-    margin: 0 0 6px auto;
+    margin: 0 0 0 auto;
   }
   .draft .draft-status {
     padding: 0 12px;
@@ -448,18 +459,17 @@
     display: none;
   }
 }
-@container (max-width:590px) {
-  .draft .draft-title {
-    display: none;
-  }
+@container (max-width:620px) {
   .draft .draft-top {
     gap: 1px;
-    padding: 6px 8px;
-    min-height: 50px;
+    padding: 4px 6px;
+  }
+  .draft .draft-title {
+    padding: 0 4px;
   }
   .draft .draft-top .icon,
   .draft .research-toggle {
-    width: 30px;
+    width: 32px;
     padding: 0;
     justify-content: center;
   }
@@ -472,8 +482,14 @@
     font-size: 11px;
     gap: 7px;
   }
-  .draft .paper {
-    font-size: 17px;
+}
+@container (max-width:450px) {
+  .draft .save-state span {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
   }
 }
 @media print {

@@ -4,7 +4,6 @@
     ArrowRight,
     ArrowUpRight,
     Bell,
-    CalendarPlus,
     Check,
     ChevronLeft,
     ChevronRight,
@@ -18,9 +17,11 @@
     Sun,
     Moon
   } from './icons'
-  import { addDays, call, dateKey, dayOf, fail, when, type Deadline, type Session } from './api'
+  import { addDays, call, dateKey, dayOf, fail, when, type Deadline } from './api'
+  import { lastOpen, type TodayData } from './startup'
   let {
     today,
+    initial,
     dark,
     version,
     open,
@@ -33,6 +34,7 @@
     project
   }: {
     today: string
+    initial?: TodayData | null
     dark: boolean
     version: number
     open: (id: string) => void
@@ -44,16 +46,17 @@
     settings: () => void
     project: () => void
   } = $props()
-  type Alarm = { title: string; deadline_id: string; at: string; status: string }
   const start = (day: string) => new Date(+day.slice(0, 4), +day.slice(5, 7) - 1, 1, 12)
   let month = $state(untrack(() => start(today)))
-  let items = $state.raw<Deadline[]>([]),
-    recent = $state.raw<Deadline>(),
-    alarms = $state.raw<Alarm[]>([]),
-    sessions = $state.raw<Session[]>([])
-  let dots = $state.raw<Record<string, string>>({})
-  let initialized = $state(false),
-    ready = $state(false)
+  const seed = untrack(() => (initial?.day === today ? initial : undefined))
+  let data = $state.raw<TodayData | undefined>(seed)
+  let dots = $state.raw<Record<string, string>>(seed?.dots ?? {})
+  const items = $derived(data?.items ?? [])
+  const recent = $derived(data?.recent)
+  const alarms = $derived(data?.alarms ?? [])
+  const sessions = $derived(data?.sessions ?? [])
+  const initialized = $derived(data?.initialized)
+  const ready = $derived(!!data)
   const days = $derived.by(() => {
     const offset = (month.getDay() + 6) % 7
     const last = new Date(month.getFullYear(), month.getMonth() + 1, 0).getDate()
@@ -67,39 +70,32 @@
     recent?.word_target ? Math.min(100, Math.round((recent.word_count / recent.word_target) * 100)) : 0
   )
 
+  // The initial response already includes the visible month. Track only
+  // completed requests so a fast month change cannot cancel a needed refresh.
+  const loaded = { day: seed?.day, month: seed?.month, version: untrack(() => version) }
   $effect(() => {
-    void version
-    const dates = { from: days[0], to: days[days.length - 1], limit: 1000 }
+    const revision = version
+    const key = dateKey(month)
+    const dotsOnly = loaded.day === today && loaded.version === revision
+    if (dotsOnly && loaded.month === key) return
     let active = true
-    call<Deadline[]>('list_deadlines', dates)
+    call<TodayData | Pick<TodayData, 'day' | 'month' | 'dots'>>('get_today', {
+      today,
+      month: key,
+      dots_only: dotsOnly,
+      resume: dotsOnly ? undefined : lastOpen()
+    })
       .then((result) => {
-        if (active) dots = Object.fromEntries(result.map((d) => [d.due_local.slice(0, 10), d.color]))
-      })
-      .catch(fail)
-    return () => (active = false)
-  })
-  $effect(() => {
-    void version
-    let active = true
-    const resume = localStorage.getItem('last-open')
-    Promise.all([
-      call<Deadline[]>('list_deadlines', { limit: 8 }),
-      call<Deadline[]>('list_deadlines', { sort: 'recent', limit: 1 }),
-      call<Alarm[]>('list_reminders', { limit: 4 }),
-      call<Session[]>('list_work_sessions', { from: today, to: today }),
-      call<Deadline[]>('list_deadlines', { status: 'all', limit: 1 }),
-      resume ? call<Deadline>('get_deadline', { id: resume }).catch(() => null) : null
-    ])
-      .then(([all, last, notices, blocks, any, previous]) => {
         if (!active) return
-        items = all
-        recent = previous?.status === 'open' ? previous : last[0]
-        alarms = notices
-        sessions = blocks
-        initialized = any.length > 0
-        ready = true
+        if ('items' in result) data = result
+        dots = result.dots
+        loaded.day = result.day
+        loaded.month = result.month
+        loaded.version = revision
       })
-      .catch(fail)
+      .catch((error) => {
+        if (active) fail(error)
+      })
     return () => (active = false)
   })
   function shift(n: number) {
@@ -111,65 +107,61 @@
 <div class="dashboard">
   <header>
     <h1>Today</h1>
-    <span>
-      {#if dark}<Moon size={17} />{:else}<Sun size={17} />{/if}{dayOf(today).toLocaleDateString('en-US', {
+    <time datetime={today}>
+      {#if dark}<Moon size={14} />{:else}<Sun size={14} />{/if}
+      {dayOf(today).toLocaleDateString('en-US', {
         weekday: 'long',
         month: 'long',
         day: 'numeric',
         year: 'numeric'
       })}
-    </span>
+    </time>
   </header>
   {#if ready}
     <div class="columns">
-      <section class="agenda">
-        <div class="feature">
-          <div class="tag">
-            <Feather size={15} />{recent
-              ? 'Continue writing'
-              : initialized
-                ? 'Your workspace'
-                : 'Getting started'}
+      <section class="agenda" aria-label="Today's agenda">
+        {#if recent}
+          <div class="resume">
+            <Feather size={16} />
+            <div>
+              <strong class="clip" title={recent.title}>{recent.title}</strong>
+              <small>
+                {recent.word_count.toLocaleString()}{recent.word_target
+                  ? ' / ' + recent.word_target.toLocaleString()
+                  : ''} words
+                {#if recent.word_target}
+                  <progress aria-label="Writing progress" value={progress} max="100"></progress>
+                {/if}
+              </small>
+            </div>
+            <button class="secondary" onclick={() => open(recent!.id)}>
+              {recent.word_count ? 'Resume writing' : 'Start writing'}<ArrowRight size={14} />
+            </button>
           </div>
-          {#if recent}
-            <h2 title={recent.title}>{recent.title}</h2>
-            <p>
-              {recent.word_count.toLocaleString()}{recent.word_target
-                ? ' / ' + recent.word_target.toLocaleString()
-                : ''} words <span>·</span>
-              {when(recent, today)}
-            </p>
-            {#if recent.word_target}<div class="progress"><div style:width={progress + '%'}></div></div>{/if}
-            <button onclick={() => open(recent!.id)}>
-              {recent.word_count ? 'Resume writing' : 'Start writing'}<ArrowRight size={16} />
-            </button>
-          {:else}
-            <h2>{initialized ? 'All caught up' : 'Welcome to Tauris'}</h2>
-            <p>
-              {initialized
-                ? 'You have no open deadlines.'
-                : 'Each deadline has a draft, a research notebook and reminders.'}
-            </p>
-            <button onclick={() => create()}>
-              <Plus size={16} />{initialized ? 'New deadline' : 'Create your first deadline'}
-            </button>
-          {/if}
-        </div>
+        {/if}
 
         {#if sessions.length}
-          <div class="section-title"><h2>Work sessions</h2></div>
-          {#each sessions as session}
-            <button class="session" onclick={() => open(session.deadline_id)}>
-              <Clock3 size={16} /><span class="clip">{session.title}</span><small>
-                {clock(session.start)} – {clock(session.end)}
-              </small>
-            </button>
-          {/each}
+          <section>
+            <div class="section-title">
+              <h2>Work sessions</h2>
+              <button class="link" onclick={() => calendar(today)}>
+                View calendar <ArrowUpRight size={13} />
+              </button>
+            </div>
+            {#each sessions as session}
+              <button class="session" onclick={() => open(session.deadline_id)}>
+                <Clock3 size={15} /><strong class="clip">{session.title}</strong>
+                <small>{clock(session.start)} – {clock(session.end)}</small>
+              </button>
+            {/each}
+          </section>
         {/if}
-        {#if initialized}
+        <section>
           <div class="section-title">
             <h2>Upcoming deadlines</h2>
-            <button class="link" onclick={documents}>View all <ArrowUpRight size={14} /></button>
+            {#if items.length}
+              <button class="link" onclick={documents}>View all <ArrowUpRight size={13} /></button>
+            {/if}
           </div>
           {#each items as d (d.id)}
             <div class="row">
@@ -179,51 +171,71 @@
                 title="Mark complete"
                 onclick={() => setStatus(d, 'completed')}
               >
-                <Circle size={19} /><Check size={12} />
+                <Circle size={16} /><Check size={10} />
               </button>
-              <button class="task-name" onclick={() => open(d.id)}>
-                <strong class="clip">{d.title}</strong><small>
-                  <i class="project-tone" style:--project={d.color}></i>{d.project}
+              <button class="task-name" onclick={() => open(d.id)} title={d.title}>
+                <strong class="clip">{d.title}</strong>
+                <small>
+                  <i class="project-tone" style:--project={d.color}></i><span class="clip">{d.project}</span>
                 </small>
               </button>
-              <span class={['due', { overdue: isOverdue(d), soon: d.due_local.startsWith(today) }]}>
+              <time
+                datetime={d.due_local}
+                class={['due', { overdue: isOverdue(d), soon: d.due_local.startsWith(today) }]}
+              >
                 {when(d, today)}
-              </span>
+              </time>
               <button
                 class="icon edit"
                 title="Edit deadline"
                 aria-label={'Edit ' + d.title}
                 onclick={() => edit(d)}
               >
-                <Pencil size={15} />
+                <Pencil size={14} />
               </button>
             </div>
           {:else}
-            <p class="muted">New deadlines will appear here in due date order.</p>
+            <div class="empty">
+              <strong>{initialized ? 'No open deadlines' : 'Plan your first deadline'}</strong>
+              <p>
+                {initialized
+                  ? 'Add a deadline when you’re ready to start another draft.'
+                  : 'Each deadline includes a draft, research notes and reminders.'}
+              </p>
+              <button class="primary" onclick={() => create()}>
+                <Plus size={15} />{initialized ? 'Add deadline' : 'Create your first deadline'}
+              </button>
+            </div>
           {/each}
-        {:else}
-          <div class="section-title"><h2>Quick actions</h2></div>
-          {#each [{ name: 'Plan a deadline', text: 'Set a due date and reminders', icon: CalendarPlus, select: () => create() }, { name: 'Create a project', text: 'Group deadlines by subject or goal', icon: FolderPlus, select: project }, { name: 'Connect ChatGPT', text: 'Manage deadlines and drafts through MCP', icon: MessageSquareText, select: settings }] as action}
-            <button class="quick" onclick={action.select}>
-              <span class="tile"><action.icon size={19} /></span>
-              <span class="task-name"><strong>{action.name}</strong><small>{action.text}</small></span>
-              <ChevronRight size={16} />
-            </button>
-          {/each}
+        </section>
+        {#if !initialized}
+          <section>
+            <div class="section-title"><h2>Quick actions</h2></div>
+            {#each [{ name: 'Create a project', text: 'Organize related drafts, sources and deadlines', icon: FolderPlus, select: project }, { name: 'Connect ChatGPT', text: 'Set up MCP access in Settings', icon: MessageSquareText, select: settings }] as action}
+              <button class="quick" onclick={action.select}>
+                <action.icon size={16} />
+                <span>
+                  <strong>{action.name}</strong>
+                  <small>{action.text}</small>
+                </span>
+                <ChevronRight size={14} />
+              </button>
+            {/each}
+          </section>
         {/if}
       </section>
       <aside>
-        <section class="cal">
+        <section class="cal" aria-label="Mini calendar">
           <div class="cal-head">
             <button class="month" title="Return to this month" onclick={() => (month = start(today))}>
               {month.toLocaleDateString('en-US', { month: 'long', year: 'numeric' })}
             </button>
             <div class="spacer"></div>
             <button class="icon" aria-label="Previous month" onclick={() => shift(-1)}>
-              <ChevronLeft size={16} />
+              <ChevronLeft size={15} />
             </button>
             <button class="icon" aria-label="Next month" onclick={() => shift(1)}>
-              <ChevronRight size={16} />
+              <ChevronRight size={15} />
             </button>
           </div>
           <div class="grid">
@@ -232,6 +244,8 @@
               <button
                 class={{ outside: !date.startsWith(dateKey(month).slice(0, 7)), current: date === today }}
                 title={date}
+                aria-label={'Open calendar on ' + date + (dots[date] ? ', deadlines scheduled' : '')}
+                aria-current={date === today ? 'date' : undefined}
                 onclick={() => calendar(date)}
               >
                 {+date.slice(-2)}
@@ -240,29 +254,25 @@
             {/each}
           </div>
           <button class="link cal-link" onclick={() => calendar(today)}>
-            Open calendar <ArrowUpRight size={14} />
+            Open calendar <ArrowUpRight size={13} />
           </button>
         </section>
         <section class="reminders">
-          <div class="section-title">
-            <h2>Reminders</h2>
-            <Bell size={17} />
-          </div>
+          <div class="section-title"><h2><Bell size={14} />Reminders</h2></div>
           {#each alarms as alarm}
             <button class="alarm" onclick={() => open(alarm.deadline_id)}>
-              <i></i><span>
-                <strong class="clip">{alarm.title}</strong><small>
+              <span>
+                <strong class="clip">{alarm.title}</strong>
+                <small class={{ failed: alarm.status === 'failed' }}>
                   {alarm.status === 'failed' ? 'Delivery failed · ' : ''}{new Date(
                     alarm.at
                   ).toLocaleDateString('en-US', { month: 'short', day: 'numeric' })} · {clock(alarm.at)}
                 </small>
               </span>
+              <ChevronRight size={14} />
             </button>
           {:else}
-            <div class="no-alarms">
-              <span>No reminders scheduled</span>
-              <p>Alerts for upcoming deadlines will appear here.</p>
-            </div>
+            <p>No reminders scheduled.</p>
           {/each}
         </section>
       </aside>
@@ -272,248 +282,213 @@
 
 <style>
   .dashboard {
-    padding: 34px clamp(26px, 4vw, 64px) 48px;
-    max-width: 1360px;
-    margin: auto;
+    container-type: inline-size;
+    padding: var(--page-gutter);
+    max-width: 1440px;
+    margin-inline: auto;
   }
-  header {
-    display: flex;
-    align-items: baseline;
-    gap: 18px;
-    margin-bottom: 23px;
-  }
-  h1 {
-    font: 540 42px/1.15 var(--serif);
-    letter-spacing: -0.055em;
-    color: var(--heading);
-  }
-  header span,
-  .tag,
-  .cal-head,
+  header,
   .section-title,
+  .cal-head,
   .row,
-  .due,
+  .quick,
+  .session,
+  .alarm,
+  .resume,
+  header time,
+  h2,
   small {
     display: flex;
     align-items: center;
   }
-  header span {
-    font-size: 13px;
-    gap: 8px;
-    color: var(--muted);
-    letter-spacing: -0.01em;
+  header {
+    gap: 14px;
+    flex-wrap: wrap;
+    row-gap: 4px;
+    margin-bottom: 18px;
   }
-  header :global(svg) {
-    color: var(--warning);
-    align-self: center;
+  h1 {
+    font-size: var(--page-title);
+  }
+  h2,
+  .month {
+    font-size: 14px;
+    line-height: 1.4;
+    font-weight: 600;
+    letter-spacing: -0.02em;
+    gap: 7px;
+  }
+  header time,
+  small,
+  p,
+  .due {
+    color: var(--muted);
+    font-size: 12px;
+    gap: 6px;
+  }
+  header time,
+  p {
+    font-size: 13px;
+  }
+  time,
+  small,
+  .grid {
+    font-variant-numeric: tabular-nums;
   }
   .columns {
     display: grid;
-    grid-template-columns: minmax(0, 1fr) clamp(274px, 23vw, 324px);
-    gap: clamp(25px, 3.2vw, 52px);
+    grid-template-columns: minmax(0, 1fr) clamp(246px, 26cqw, 296px);
+    gap: var(--page-gutter);
   }
   .agenda {
     min-width: 0;
+    container: agenda / inline-size;
   }
-  .feature {
-    position: relative;
-    isolation: isolate;
-    --scene: url('./landscape.svg');
-    --wash: #e6eee1;
-    --detail: #384f42;
-    --progress: #39745c;
-    background: var(--wash);
-    color: var(--heading);
-    padding: clamp(22px, 2.35vw, 36px);
-    overflow: hidden;
-    border-radius: 17px;
-    min-height: clamp(225px, 18.5vw, 292px);
-    display: flex;
-    align-items: start;
-    justify-content: center;
-    flex-direction: column;
+  aside {
+    padding-left: var(--page-gutter);
+    border-left: 1px solid var(--line);
+    min-width: 0;
   }
-  :global([data-theme='dark']) .feature {
-    --scene: url('./night.svg');
-    --wash: #1b3632;
-    --detail: #d0e7db;
-    --progress: #9eddb4;
-  }
-  .feature::before {
-    content: '';
-    position: absolute;
-    inset: 0;
-    z-index: -1;
-    background:
-      linear-gradient(
-        90deg,
-        var(--wash) 2%,
-        color-mix(in srgb, var(--wash) 82%, transparent) 51%,
-        transparent 76%
-      ),
-      var(--scene) no-repeat right center;
-    background-size: cover;
-  }
-  .tag {
-    font-size: 10.5px;
-    text-transform: uppercase;
-    letter-spacing: 0.115em;
-    gap: 8px;
-    font-weight: 660;
-    color: var(--accent);
-    margin-bottom: 16px;
-  }
-  .feature h2 {
-    font: 540 clamp(26px, 2.5vw, 38px)/1.12 var(--serif);
-    letter-spacing: -0.05em;
-    width: 63%;
-    overflow: hidden;
-    overflow-wrap: anywhere;
-    display: -webkit-box;
-    line-clamp: 2;
-    -webkit-line-clamp: 2;
-    -webkit-box-orient: vertical;
-  }
-  .feature p {
-    font-size: 13px;
-    color: var(--detail);
-    max-width: min(50%, 268px);
-    line-height: 1.6;
-    margin-top: 8px;
-  }
-  .feature p span {
-    margin: 0 3px;
-  }
-  .progress {
-    width: 34%;
-    height: 4px;
-    border-radius: 6px;
-    background: color-mix(in srgb, var(--progress) 23%, var(--wash));
-    margin-top: 10px;
-    overflow: hidden;
-  }
-  .progress div {
-    height: 100%;
-    border-radius: inherit;
-    background: var(--progress);
-  }
-  .feature button {
-    background: var(--accent);
-    color: var(--on-accent);
-    margin-top: 23px;
-    border-radius: 9px;
-    padding: 10px 15px;
-    font-size: 13px;
-    font-weight: 520;
-    gap: 9px;
-  }
-  .feature button:hover {
-    background: color-mix(in srgb, var(--accent), var(--ink) 26%);
+  section + section,
+  .resume + section {
+    margin-top: 22px;
   }
   .section-title {
     justify-content: space-between;
-    margin: 31px 0 9px;
-    min-height: 30px;
+    min-height: 34px;
+    border-bottom: 1px solid var(--line);
   }
-  .section-title h2 {
-    font-size: 18px;
-    letter-spacing: -0.04em;
-    font-weight: 590;
+  .resume {
+    gap: 12px;
+    padding: 10px 12px;
+    border: 1px solid var(--line);
+    background: var(--surface);
+    border-radius: var(--radius);
+    color: var(--accent);
+  }
+  .resume > div,
+  .alarm span,
+  .quick span {
+    flex: 1;
+    min-width: 0;
+  }
+  .resume strong,
+  .alarm strong {
+    display: block;
+  }
+  .resume button {
+    color: var(--accent);
+    font-size: 12px;
+  }
+  progress {
+    width: min(72px, 18cqw);
+    height: 5px;
+    border: 0;
+    border-radius: 6px;
+    overflow: hidden;
+    background: var(--line);
+  }
+  progress::-webkit-progress-bar {
+    background: var(--line);
+  }
+  progress::-webkit-progress-value {
+    background: var(--accent);
+  }
+  progress::-moz-progress-bar {
+    background: var(--accent);
   }
   .link {
-    font-size: 12.5px;
+    font-size: 12px;
     font-weight: 520;
     color: var(--accent);
-    gap: 5px;
+    gap: 4px;
+    padding: 5px 0;
   }
   .link:hover,
   .month:hover {
     text-decoration: underline;
-    text-underline-offset: 4px;
+    text-underline-offset: 3px;
   }
   .row,
   .quick,
-  .session {
-    display: flex;
+  .session,
+  .alarm {
     width: 100%;
-    gap: 12px;
-    padding: 16px 2px;
+    justify-content: start;
+    gap: 8px;
+    min-height: 41px;
     border-bottom: 1px solid var(--line);
     text-align: left;
-    justify-content: start;
+    padding: 5px 0;
   }
-  .row {
-    gap: 9px;
+  .row:hover,
+  .quick:hover,
+  .session:hover,
+  .alarm:hover,
+  .row:focus-within {
+    background: var(--hover);
   }
-  .quick:hover strong,
-  .task-name:hover strong,
-  .alarm:hover strong {
+  strong {
+    font-size: 13px;
+    font-weight: 540;
+    letter-spacing: -0.01em;
+    color: var(--ink);
+  }
+  .quick,
+  .alarm,
+  .session {
+    color: var(--muted);
+    padding: 8px 5px;
+    gap: 10px;
+  }
+  .session small {
+    margin-left: auto;
+    white-space: nowrap;
+  }
+  .alarm {
+    padding-inline: 1px;
+  }
+  .task-name {
+    flex: 1;
+    min-width: 0;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(95px, 29%);
+    gap: 10px;
+    text-align: left;
+    min-height: 30px;
+    align-items: center;
+  }
+  .task-name:hover strong {
     color: var(--accent);
     text-decoration: underline;
     text-underline-offset: 3px;
   }
-  .quick {
-    gap: 15px;
-    padding: 17px 2px;
-    color: var(--muted);
-  }
-  .tile {
-    width: 40px;
-    height: 40px;
-    display: grid;
-    place-items: center;
-    background: var(--tint);
-    border-radius: 11px;
-    color: var(--accent);
-  }
-  .quick:nth-of-type(2) .tile {
-    background: color-mix(in srgb, var(--warning) 13%, var(--surface));
-    color: var(--warning);
-  }
-  .quick:nth-of-type(3) .tile {
-    background: color-mix(in srgb, var(--violet) 13%, var(--surface));
-    color: var(--violet);
-  }
-  .task-name,
-  .alarm span {
-    display: flex;
-    text-align: left;
-    flex-flow: column;
-    align-items: stretch;
-    gap: 4px;
-    flex: 1;
+  .task-name small {
     min-width: 0;
   }
-  strong {
-    font-size: 14px;
-    font-weight: 560;
-    letter-spacing: -0.018em;
-    color: var(--ink);
-  }
-  small {
-    gap: 6px;
-    color: var(--muted);
-    font-size: 12.5px;
-  }
-  .row small i,
-  .alarm i {
-    height: 7px;
+  .task-name i {
     width: 7px;
+    height: 7px;
     border-radius: 50%;
     flex: none;
   }
   .project-tone {
     background: var(--project-color);
   }
-  .current .project-tone {
-    background: var(--on-accent);
+  .due {
+    min-width: 132px;
+    text-align: right;
+    font-weight: 480;
   }
-  .alarm i {
-    background: var(--accent);
+  .due.soon {
+    color: var(--warning);
+  }
+  .due.overdue,
+  .failed {
+    color: var(--danger);
   }
   .complete {
     position: relative;
-    color: var(--faint);
   }
   .complete :global(svg:nth-child(2)) {
     display: none;
@@ -522,73 +497,59 @@
   .complete:hover :global(svg:nth-child(2)) {
     display: block;
   }
-  .due {
-    font-size: 12px;
-    color: var(--muted);
-    font-weight: 480;
-    flex-shrink: 0;
+  .empty {
+    padding: 20px 0;
+    border-bottom: 1px solid var(--line);
   }
-  .due.soon {
-    color: var(--warning);
+  .empty strong {
+    font-size: 14px;
   }
-  .due.overdue {
-    color: var(--danger);
+  .empty p {
+    margin: 5px 0 12px;
   }
-  .session small {
-    margin-left: auto;
-    white-space: nowrap;
+  .cal,
+  .reminders {
+    min-width: 0;
   }
   .cal {
-    background: var(--surface);
-    border: 1px solid var(--line);
-    border-radius: 16px;
-    padding: 15px 18px 14px;
     text-align: center;
-    box-shadow: 0 2px 5px #26342a03;
   }
   .cal-head {
-    margin: 0 0 8px 5px;
-  }
-  .month {
-    font-size: 15px;
-    font-weight: 600;
-    letter-spacing: -0.025em;
+    margin-bottom: 4px;
+    gap: 2px;
   }
   .cal-head .icon {
     width: 26px;
   }
   .grid {
     display: grid;
-    grid-template-columns: repeat(7, 1fr);
-    font-size: 12.5px;
+    grid-template-columns: repeat(7, minmax(0, 1fr));
+    font-size: 12px;
     row-gap: 2px;
-    font-variant-numeric: tabular-nums;
   }
   .grid span {
-    color: var(--muted);
-    padding: 5px 0;
+    padding: 3px 0;
     font-size: 11px;
-    font-weight: 520;
+    color: var(--muted);
+    font-weight: 540;
   }
   .grid button {
-    width: 31px;
-    height: 31px;
+    width: min(100%, 29px);
+    height: 29px;
     position: relative;
-    border-radius: 50%;
+    border-radius: var(--radius);
     justify-self: center;
   }
   .grid button:hover {
-    background: var(--tint);
+    background: var(--hover);
   }
-  .grid button.outside {
+  .grid .outside {
     color: var(--faint);
-    font-weight: 400;
   }
-  .grid button.current {
+  .grid .current {
     background: var(--accent);
     color: var(--on-accent);
-    font-weight: 570;
-    opacity: 1;
+    font-weight: 580;
   }
   .grid i {
     width: 4px;
@@ -597,149 +558,58 @@
     position: absolute;
     bottom: 2px;
   }
+  .current .project-tone {
+    background: var(--on-accent);
+  }
   .cal-link {
-    margin-top: 12px;
-    padding-top: 13px;
-    border-top: 1px solid var(--line);
-    width: 100%;
+    margin-top: 6px;
   }
-  .reminders {
-    padding: 0 3px;
-  }
-  .reminders .section-title {
-    margin-top: 25px;
-  }
-  .reminders :global(svg) {
-    color: var(--muted);
-  }
-  .alarm {
-    display: flex;
-    align-items: baseline;
-    gap: 11px;
+  .reminders p {
     padding: 12px 0;
-    text-align: left;
-    width: 100%;
-    border-bottom: 1px solid var(--line);
   }
-  .alarm strong {
-    font-size: 13px;
-    font-weight: 540;
-  }
-  .no-alarms {
-    padding: 12px 0;
-    font-size: 13px;
-  }
-  .no-alarms span {
-    font-weight: 510;
-  }
-  .no-alarms p {
-    color: var(--muted);
-    font-size: 12.5px;
-    line-height: 1.6;
-    margin-top: 5px;
-    max-width: 230px;
-  }
-  @media (min-width: 1400px) {
-    .grid button {
-      width: 34px;
-      height: 34px;
-    }
-  }
-  @media (max-width: 1190px) {
-    .feature::before {
-      background-position: 76% center;
-    }
-    .feature {
-      aspect-ratio: auto;
-    }
-    .feature p {
-      max-width: 63%;
-    }
-    .dashboard {
-      padding-inline: 28px;
-    }
+  @container (max-width:680px) {
     .columns {
-      gap: 25px;
+      grid-template-columns: minmax(0, 1fr);
     }
-  }
-  @media (max-width: 1000px) {
-    .columns {
-      grid-template-columns: minmax(0, 1fr) 248px;
-    }
-    .cal {
-      padding: 12px;
-    }
-    .row {
-      flex-wrap: wrap;
-      gap: 5px;
-    }
-    .feature::before {
-      background-image:
-        linear-gradient(
-          90deg,
-          var(--wash),
-          color-mix(in srgb, var(--wash) 83%, transparent) 64%,
-          transparent 98%
-        ),
-        var(--scene);
-      background-position: 70% center;
-    }
-    .feature p {
-      max-width: 70%;
-    }
-    .feature h2 {
-      width: 71%;
-    }
-  }
-  @media (max-width: 740px) {
-    .dashboard {
-      padding: 24px 18px;
-    }
-    .columns {
-      display: block;
-    }
-    .columns > aside {
-      margin-top: 30px;
+    aside {
+      border: 0;
+      padding: 0;
       display: grid;
-      gap: 20px;
-      grid-template-columns: repeat(auto-fit, minmax(min(242px, 100%), 1fr));
+      grid-template-columns: repeat(auto-fit, minmax(min(100%, 235px), 1fr));
+      gap: var(--page-gutter);
     }
-    .feature::before {
-      background-position: 70% center;
-    }
-    .reminders .section-title {
-      margin-top: 0;
-    }
-    header {
-      align-items: start;
-      flex-direction: column;
-      gap: 5px;
-      margin-bottom: 18px;
-    }
-    h1 {
-      font-size: 35px;
+    .reminders {
+      margin: 0;
     }
   }
-  @media (max-width: 480px) {
-    .feature {
-      padding: 21px;
-    }
-    .feature p {
-      max-width: 71%;
+  @container agenda (max-width: 605px) {
+    .row {
+      gap: 3px;
     }
     .task-name {
-      width: 100%;
+      grid-template-columns: minmax(0, 1fr);
+      gap: 0;
     }
-    .row .task-name {
-      flex-basis: 65%;
+    .due {
+      min-width: 0;
+      max-width: 34%;
     }
-    .row .due {
-      order: 4;
-      margin-left: 36px;
-      flex-basis: calc(100% - 36px);
+  }
+  @container agenda (max-width:420px) {
+    .resume {
+      gap: 7px;
+      padding: 9px;
     }
-    .quick small {
-      font-size: 12px;
+    .resume > :global(svg),
+    .resume button :global(svg),
+    progress {
+      display: none;
+    }
+    .resume button {
+      padding-inline: 8px;
+    }
+    .session small {
+      font-size: 11px;
     }
   }
 </style>

@@ -97,7 +97,7 @@ test('system appearance changes live, manual theme persists across reloads', asy
   )
   await expect(page.getByRole('button', { name: 'Switch to light mode' })).toBeEnabled()
   await page.reload()
-  await expect(page.locator('.feature')).toBeVisible()
+  await expect(page.getByRole('region', { name: "Today's agenda" })).toBeVisible()
   await expect(root).toHaveCSS('color-scheme', 'dark')
   await page.getByRole('button', { name: 'Switch to light mode' }).click()
   await expect(root).toHaveCSS('color-scheme', 'light')
@@ -121,7 +121,7 @@ for (const theme of ['dark', 'light'] as const) {
     await page.reload()
     const nav = (name: string) => page.locator('.sidebar nav').getByRole('button', { name, exact: true })
     await expect(page.locator('html')).toHaveCSS('color-scheme', theme)
-    await expect(page.locator('.feature h2')).toBeVisible()
+    await expect(page.getByRole('heading', { name: 'Upcoming deadlines' })).toBeVisible()
     await checkContrast(page, 'Today')
     await page.getByRole('button', { name: 'New project' }).click()
     await expect(page.locator('dialog[open]')).toBeVisible()
@@ -144,6 +144,8 @@ for (const theme of ['dark', 'light'] as const) {
       await checkContrast(page, 'project ' + view)
     }
     await nav('Calendar').click()
+    // Other cases can fill today's month cell and put this fixture behind “more”.
+    await page.getByLabel('Filter by project').selectOption(project)
     const event = page.locator('.event').filter({ hasText: title }).first()
     await event.hover()
     await checkContrast(page, 'month')

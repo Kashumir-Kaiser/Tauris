@@ -105,8 +105,20 @@ case "$command_name" in
 esac
 action="$command_name/$target"
 if (( $# > 2 )); then usage >&2; exit 2; fi
+if [[ $action == build/desktop && ( $OSTYPE == msys* || $OSTYPE == cygwin* ) ]]; then
+  need node 'Install Node.js 24 LTS with npm.'
+  exec node scripts/build-windows.mjs
+fi
 if ! command -v cargo >/dev/null; then
-  export PATH="${CARGO_HOME:-$HOME/.cargo}/bin:$PATH"
+  # Git Bash may use a separate HOME and receive CARGO_HOME as a Windows path.
+  for cargo_home in "${CARGO_HOME:-}" "${USERPROFILE:+$USERPROFILE/.cargo}" "$HOME/.cargo"; do
+    [[ -n $cargo_home ]] || continue
+    if command -v cygpath >/dev/null; then cargo_home=$(cygpath -u "$cargo_home") || continue; fi
+    if [[ -x $cargo_home/bin/cargo || -x $cargo_home/bin/cargo.exe ]]; then
+      export PATH="$cargo_home/bin:$PATH"
+      break
+    fi
+  done
 fi
 case "$action" in
   start/web|start/desktop|build/web|build/desktop|test/all|test/quick|test/browser|test/native) ui=true ;;
@@ -138,13 +150,13 @@ case "$action" in
     case "$OSTYPE" in
       linux*) bundle=deb ;;
       darwin*) bundle=app ;;
-      msys*|cygwin*) bundle=nsis ;;
       *) die "No desktop packaging target for $OSTYPE." ;;
     esac
     npm run tauri -- build --config src-tauri/resources.json --bundles "$bundle" -- --locked ;;
   test/quick) unit_tests ;;
   test/all)
     bash -n tauris.sh
+    npm run test:windows-build
     npm run format:check
     cargo fmt --manifest-path src-tauri/Cargo.toml --check
     cargo clippy "${portable[@]}" --all-targets -- -D warnings
@@ -166,5 +178,5 @@ case "$action" in
     bin=$(debug_dir python3)
     xvfb-run -a -s '-screen 0 1600x1000x24' dbus-run-session -- bash tests/native-smoke.sh "$bin/tauris" ;;
   test/perf)
-    cargo test "${portable[@]}" --release --test performance --test knowledge_latency -- --ignored --nocapture ;;
+    cargo test "${portable[@]}" --release --test performance --test knowledge_latency --test startup -- --ignored --nocapture ;;
 esac

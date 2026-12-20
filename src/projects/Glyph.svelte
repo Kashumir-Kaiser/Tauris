@@ -11,12 +11,12 @@
 
 <style>
   .glyph {
-    width: calc(var(--size) + 15px);
-    height: calc(var(--size) + 15px);
+    width: calc(var(--size) + 11px);
+    height: calc(var(--size) + 11px);
     display: inline-grid;
     place-items: center;
     flex: none;
-    border-radius: 9px;
+    border-radius: var(--radius);
     color: var(--tone);
     background: color-mix(in srgb, var(--tone) 10%, var(--surface));
   }

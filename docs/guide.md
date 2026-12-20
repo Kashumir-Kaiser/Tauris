@@ -2,6 +2,14 @@
 
 [Quick start](../README.md) · [Connect ChatGPT or Codex](MCP.md) · [Sheets](#sheets-and-finance) · [Backup and recovery](#backup-and-recovery) · [Tests](#tests)
 
+## Navigation
+
+Use the button beside **Tauris** or press **Ctrl + \\** to switch between the full sidebar and a strip of icons. Hover or focus an icon for its label. Tauris remembers your preference on this device. In a narrow window, use the menu button to open navigation and **Escape** to close it.
+
+Pin a project from **Projects** or from its title bar. **Quick access** shows pinned projects first, then recent projects that fit. **All projects** opens the searchable list. A sidebar pin leaves the project map unchanged.
+
+Press **Ctrl + K** to find recent work or search across the workspace. Move through results with the arrow keys and press **Enter** to open one. In a narrow document or spreadsheet, **More tools** holds the commands that don’t fit in the toolbar.
+
 ## Projects
 
 Open **Projects** in the sidebar. Create a project and start with a document or sheet. Use **Add existing** to share the same item with another project. Changes to the item appear everywhere. Its map position, label, group and pin belong to each project separately.
@@ -108,12 +116,13 @@ Tauris makes a safety copy before upgrading an older workspace. Automatic backup
 
 Quit the desktop app before running the web server against the same workspace, and vice versa.
 
+- **Windows x64** — Double-click `Tauris-Setup-x64.exe`. If you have the source project, double-click `Build Tauris.cmd` to build and open the installer. Then use the **Tauris** shortcut. See [Windows setup](windows.md).
 - **Debian-based x86-64 Linux** — Open the `.deb` in the software installer. Launch **Tauris**. The package includes `tauris-web` and `tauris-mcp`.
 - **Standalone browser version** — Extract `Tauris-linux-x64.tar.gz`, run `./tauris-web` inside the extracted folder and open the printed address. Keep `dist/` beside both executables.
 - **From source** — After `./tauris.sh build`, copy the project’s `dist/` directory and both executables from `src-tauri/target/release/` into one folder. Windows executables end in `.exe`.
-- **Desktop packaging** — Install [Tauri’s platform prerequisites](https://v2.tauri.app/start/prerequisites/). Run `./tauris.sh build desktop` for an NSIS installer, Debian package or macOS app in `src-tauri/target/release/bundle/`.
+- **Desktop packaging** — Install [Tauri’s platform prerequisites](https://v2.tauri.app/start/prerequisites/). Run `./tauris.sh build desktop` for a Windows installer in `release/` or a Debian package or macOS app in `src-tauri/target/release/bundle/`.
 
-On Windows, use Git Bash, Rust’s MSVC toolchain and Visual Studio C++ build tools for source builds. Desktop builds also need WebView2. If a ZIP lost executable permissions, use `bash tauris.sh`.
+On Windows, Git Bash is optional for running the `tauris.sh` commands. If a ZIP lost executable permissions, use `bash tauris.sh`.
 
 ## Optional settings
 
@@ -139,7 +148,7 @@ Run from the project folder. The launcher isolates test data and ignores configu
 | `./tauris.sh test browser` | Browser workflows and contrast |
 | `./tauris.sh test desktop` | Desktop Rust checks and tests |
 | `./tauris.sh test native` | Linux desktop smoke test |
-| `./tauris.sh test perf` | Optimized storage timings for 10,000 deadlines, 50,000 notes and a 30,000-word draft, plus 10,000 project items, 50,000 links and 100,000 indexed pages |
+| `./tauris.sh test perf` | Optimized startup queries, 10,000 deadlines, 50,000 notes and a 30,000-word draft, plus 10,000 project items, 50,000 links and 100,000 indexed pages |
 | `TAURIS_PERF_QUICK=1 ./tauris.sh test perf` | Smaller benchmark dataset |
 
 The Linux smoke test needs the desktop prerequisites, Xvfb, xauth, D-Bus, xdotool, ImageMagick, Tesseract with English data and Python 3.

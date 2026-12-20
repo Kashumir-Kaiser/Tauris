@@ -1,6 +1,6 @@
 {
   "name": "tauris",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "license": "MIT",
   "scripts": {
@@ -13,7 +13,8 @@
     "test:e2e": "playwright test",
     "build:tools": "cargo build --release --no-default-features --locked --manifest-path src-tauri/Cargo.toml --bin tauris-web --bin tauris-mcp",
     "format:check": "prettier --check src tests/e2e vite.config.ts playwright.config.ts index.html",
-    "package:windows": "tauri build --config src-tauri/resources.json --bundles nsis -- --locked"
+    "package:windows": "node scripts/build-windows.mjs",
+    "test:windows-build": "node --test scripts/build-windows.test.mjs"
   },
   "devDependencies": {
     "@playwright/test": "^1.66.1",

@@ -30,7 +30,7 @@ wait_for_text() {
     echo "Could not find $pattern in $image" >&2
     exit 1
 }
-wait_for_text today 'Personal|Welcome to Tauris'
+wait_for_text today 'Upcoming deadlines|Plan your first deadline'
 
 xdotool key n
 wait_for_text modal 'Add reminder|Description|Priority'
@@ -64,5 +64,30 @@ echo "Created a deadline and draft and forwarded its desktop link."
 
 timeout 15 "$binary" "tauris://project/personal"
 kill -0 "$pid"
-wait_for_text project 'Add existing|Unresolved issues|All projects'
+wait_for_text project 'Add existing|Unresolved issues|Overview'
 echo "Opened the project overview through a desktop link."
+
+# A background sign-in should initialize the bridge but stay hidden even
+# after the startup watchdog expires. A normal launch reuses that process.
+kill "$pid"
+wait "$pid" || true
+TAURIS_DATA_DIR="$TAURIS_DATA_DIR/background"
+mkdir -p "$TAURIS_DATA_DIR"
+"$binary" --background &
+pid=$!
+for attempt in {1..100}; do
+    kill -0 "$pid"
+    [[ -f "$TAURIS_DATA_DIR/bridge.json" ]] && break
+    sleep 0.2
+done
+test -f "$TAURIS_DATA_DIR/bridge.json"
+sleep 2
+if xdotool search --onlyvisible --name 'Tauris'; then
+    echo "Background launch displayed a window" >&2
+    exit 1
+fi
+timeout 15 "$binary"
+kill -0 "$pid"
+window="$(timeout 20 xdotool search --sync --onlyvisible --name 'Tauris' | head -1)"
+wait_for_text reopened 'Upcoming deadlines|Plan your first deadline'
+echo "Background startup stayed hidden until a second launch restored the workspace."

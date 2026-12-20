@@ -17,6 +17,7 @@
     Sparkles,
     X,
     BookOpen,
+    PanelLeft,
     PenLine
   } from './icons'
   import Sheet from '@lucide/svelte/icons/sheet'
@@ -32,6 +33,8 @@
   import NoteDialog from './editor/NoteDialog.svelte'
   import NoteList from './editor/NoteList.svelte'
   import Review from './editor/Review.svelte'
+  import More from './editor/More.svelte'
+  import type { Action } from './editor/actions'
   import Toolbar from './editor/Toolbar.svelte'
   import Insert from './editor/Insert.svelte'
   import type { Figure } from './sheets/figure'
@@ -53,6 +56,7 @@
     projectId,
     locator,
     onedit,
+    onmenu,
     onsheets,
     onopensheet,
     pendingFigure,
@@ -68,6 +72,7 @@
     projectId?: string
     locator?: string
     onedit: () => void
+    onmenu: () => void
     onopensheet: (id: string) => void
     pendingFigure?: Figure
     onfigureinserted?: () => void
@@ -203,6 +208,27 @@
     if (editor && block) untrack(() => jump(block))
   })
 
+  let width = $state(0)
+  let compact = $derived(width <= 620)
+  let actions: Action[] = $derived([
+    {
+      name: 'Outline',
+      icon: ListTree,
+      pressed: showOutline,
+      run: () => {
+        showOutline = !showOutline
+        if (showOutline && pane.clientWidth < 1050) panel = null
+      }
+    },
+    { name: 'Version history', icon: History, pressed: panel === 'history', run: () => toggle('history') },
+    {
+      name: 'Suggested edits',
+      icon: Sparkles,
+      pressed: panel === 'suggestions',
+      count: suggestions.length,
+      run: () => toggle('suggestions')
+    }
+  ])
   function toggle(p: Panel) {
     panel = panel === p ? null : p
     if (pane.clientWidth < 1050 && panel) showOutline = false
@@ -358,7 +384,13 @@
       .catch((error) => (loadError = String(error)))
 
     const layout = new ResizeObserver(() => {
-      if (pane.clientWidth <= 825 && panel && showOutline) showOutline = false
+      const previous = width
+      width = pane.clientWidth
+      if (width < 1050 && panel && showOutline) showOutline = false
+      // Keep the canvas available when the docked research pane would
+      // otherwise become a full overlay after resizing or rotating.
+      if (previous > 825 && width <= 825 && panel === 'notes' && !document.querySelector('dialog[open]'))
+        panel = null
     })
     layout.observe(pane)
     const onHide = () => {
@@ -735,6 +767,9 @@
 
 <div class="draft" bind:this={pane}>
   <header class="draft-top">
+    <button class="icon mobile-menu" title="Open navigation" aria-label="Open navigation" onclick={onmenu}>
+      <PanelLeft size={18} />
+    </button>
     <button class="icon" aria-label="Back" title="Back" onclick={onback}><ArrowLeft size={18} /></button>
     <button
       class="draft-title"
@@ -746,40 +781,25 @@
       {#if deadline.due_local}<span><CalendarDays size={13} /> Due {due}</span>{/if}
     </button>
     <span class={['save-state', { failed: !!saveError }]} aria-live="polite">
-      {#if saveError}Save failed{:else if saving || dirty}Saving…{:else if editor}<CheckCheck size={15} /> Saved{:else}Loading…{/if}
+      {#if saveError}Save failed{:else if saving || dirty}Saving…{:else if editor}<CheckCheck
+          size={15}
+        /><span>Saved</span>{:else}Loading…{/if}
     </span>
     <div class="flex-fill"></div>
     {#if !focusMode}
-      <button
-        class="icon"
-        title="Outline"
-        aria-label="Outline"
-        aria-pressed={showOutline}
-        onclick={() => {
-          showOutline = !showOutline
-          if (showOutline && pane.clientWidth < 1050) panel = null
-        }}
-      >
-        <ListTree size={18} />
-      </button>
-      <button
-        class="icon"
-        title="Version history"
-        aria-label="Version history"
-        aria-pressed={panel === 'history'}
-        onclick={() => toggle('history')}
-      >
-        <History size={17} />
-      </button>
-      <button
-        class="icon suggest"
-        title="Suggested edits"
-        aria-label="Suggested edits"
-        aria-pressed={panel === 'suggestions'}
-        onclick={() => toggle('suggestions')}
-      >
-        <Sparkles size={17} />{#if suggestions.length}<span>{suggestions.length}</span>{/if}
-      </button>
+      {#if !compact}
+        {#each actions as action (action.name)}
+          <button
+            class="icon suggest"
+            title={action.name}
+            aria-label={action.name}
+            aria-pressed={action.pressed}
+            onclick={action.run}
+          >
+            <action.icon size={17} />{#if action.count}<span>{action.count}</span>{/if}
+          </button>
+        {/each}
+      {/if}
       <button
         class="icon suggest"
         title="Issues"
@@ -857,9 +877,22 @@
         </div>
       {/if}
     </div>
-    <button class="icon" title="Focus mode" aria-label="Focus mode" aria-pressed={focusMode} onclick={focus}>
-      {#if focusMode}<Minimize2 size={17} />{:else}<Maximize2 size={17} />{/if}
-    </button>
+    {#if compact && !focusMode}
+      <More
+        label="More document actions"
+        actions={[...actions, { name: 'Focus mode', icon: Maximize2, run: focus }]}
+      />
+    {:else}
+      <button
+        class="icon"
+        title="Focus mode"
+        aria-label="Focus mode"
+        aria-pressed={focusMode}
+        onclick={focus}
+      >
+        {#if focusMode}<Minimize2 size={17} />{:else}<Maximize2 size={17} />{/if}
+      </button>
+    {/if}
   </header>
   {#if editor && !focusMode}<Toolbar
       {editor}
@@ -1093,14 +1126,7 @@
   .export :global(.preparing) {
     animation: spin 0.9s linear infinite;
   }
-  @container (max-width:370px) {
-    .draft .draft-top .save-state {
-      font-size: 10px;
-    }
-    .draft .draft-top .icon,
-    .draft .draft-top .research-toggle {
-      width: 27px;
-    }
+  @container (max-width:620px) {
     .export :global(svg + svg) {
       display: none;
     }

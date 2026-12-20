@@ -2,7 +2,10 @@
 
 use serde_json::{json, Value};
 use std::{
-    sync::{Arc, Mutex},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc, Mutex,
+    },
     time::Duration,
 };
 use tauri::{
@@ -16,12 +19,79 @@ use tauri_plugin_notification::{NotificationExt, PermissionState};
 use tauris::Store;
 use tokio::sync::{broadcast::error::RecvError, Notify};
 
+// The first frame, a second launch and the startup timeout can all arrive
+// close together. Only one may reveal the window automatically. A launch
+// with --background stays hidden until an explicit open action.
+struct StartupWindow(AtomicBool);
+
+fn reveal_once(app: &AppHandle) {
+    if app.state::<StartupWindow>().0.swap(false, Ordering::AcqRel) {
+        show_window(app);
+    }
+}
+
 fn show_window(app: &AppHandle) {
     if let Some(window) = app.get_webview_window("main") {
+        app.state::<StartupWindow>()
+            .0
+            .store(false, Ordering::Release);
         let _ = window.show();
         let _ = window.unminimize();
         let _ = window.set_focus();
     }
+}
+
+// Work areas and borders are physical pixels. The design dimensions are
+// logical pixels. On a scaled laptop even the default minimum may not fit.
+#[cfg(any(windows, test))]
+fn fit_axis(work: u32, frame: u32, scale: f64, preferred: u32, minimum: u32) -> (u32, u32, i32) {
+    let px = |logical: u32| (f64::from(logical) * scale).round() as u32;
+    let available = work.saturating_sub(frame).saturating_sub(px(24)).max(1);
+    let size = available.min(px(preferred));
+    let margin = work.saturating_sub(size.saturating_add(frame)) / 2;
+    (size, size.min(px(minimum)), margin as i32)
+}
+
+#[cfg(any(windows, test))]
+fn fit_to_work_area(app: &AppHandle) -> tauri::Result<()> {
+    use tauri::{PhysicalPosition, PhysicalSize};
+    let Some(window) = app.get_webview_window("main") else {
+        return Ok(());
+    };
+    let monitor = match window.current_monitor()? {
+        Some(monitor) => monitor,
+        None => match window.primary_monitor()? {
+            Some(monitor) => monitor,
+            None => return Ok(()),
+        },
+    };
+    let work = monitor.work_area();
+    if work.size.width == 0 || work.size.height == 0 {
+        return Ok(());
+    }
+    let inner = window.inner_size()?;
+    let outer = window.outer_size()?;
+    let scale = monitor.scale_factor();
+    let (width, min_width, left) = fit_axis(
+        work.size.width,
+        outer.width.saturating_sub(inner.width),
+        scale,
+        1360,
+        400,
+    );
+    let (height, min_height, top) = fit_axis(
+        work.size.height,
+        outer.height.saturating_sub(inner.height),
+        scale,
+        890,
+        520,
+    );
+    window.set_min_size(Some(PhysicalSize::new(min_width, min_height)))?;
+    window.set_size(PhysicalSize::new(width, height))?;
+    window.set_position(PhysicalPosition::new(
+        work.position.x.saturating_add(left),
+        work.position.y.saturating_add(top),
+    ))
 }
 
 fn workspace_link(url: &tauri::Url) -> Option<String> {
@@ -67,8 +137,7 @@ fn desktop_status(app: &AppHandle) -> anyhow::Result<Value> {
     );
     Ok(json!({
         "notifications": notifications,
-        "autostart": app.autolaunch().is_enabled()?,
-        "initial_target":app.state::<InitialLink>().0.lock().unwrap_or_else(|e|e.into_inner()).take()
+        "autostart": app.autolaunch().is_enabled()?
     }))
 }
 
@@ -96,6 +165,20 @@ fn send_alert(app: &AppHandle, title: &str, body: &str) -> anyhow::Result<()> {
 
 #[tauri::command]
 async fn request(app: AppHandle, action: String, args: Value) -> Result<Value, String> {
+    // Neither startup call requires file access or a blocking plugin query.
+    if action == "initial_target" {
+        let target = app
+            .state::<InitialLink>()
+            .0
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take();
+        return Ok(json!(target));
+    }
+    if action == "show_when_ready" {
+        reveal_once(&app);
+        return Ok(json!({}));
+    }
     tauri::async_runtime::spawn_blocking(move || -> anyhow::Result<Value> {
         match action.as_str() {
             "native_status" => desktop_status(&app),
@@ -189,7 +272,10 @@ fn start_workers(app: AppHandle, store: Arc<Store>) {
                 Err(RecvError::Lagged(_)) => json!({"actor":"assistant","action":"refresh"}),
                 Err(RecvError::Closed) => break,
             };
-            if event["action"] != "save_document" {
+            if !matches!(
+                event["action"].as_str(),
+                Some("save_document" | "backup_changed")
+            ) {
                 changes.notify_one();
             }
             let _ = ui.emit("changed", event);
@@ -228,10 +314,77 @@ fn workspace_url(url: &tauri::Url) -> bool {
     ) || (tauri::is_dev() && url.origin().ascii_serialization() == "http://127.0.0.1:1420")
 }
 
+fn startup_error(message: &str) {
+    eprintln!("Tauris could not start. {message}");
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{MessageBoxW, MB_ICONERROR, MB_OK};
+        let body: Vec<u16> = message.encode_utf16().chain([0]).collect();
+        let title: Vec<u16> = "Tauris could not start".encode_utf16().chain([0]).collect();
+        // SAFETY: both strings are NUL-terminated and live for the entire
+        // synchronous dialog. Startup errors may precede window creation.
+        unsafe {
+            MessageBoxW(
+                std::ptr::null_mut(),
+                body.as_ptr(),
+                title.as_ptr(),
+                MB_OK | MB_ICONERROR,
+            );
+        }
+    }
+}
+
+fn open_workspace(directory: &std::path::Path) -> anyhow::Result<Store> {
+    Store::open(directory).map_err(|error| {
+        if error.is::<std::fs::TryLockError>() {
+            anyhow::anyhow!(
+                "Another copy of Tauris is using this workspace.\n\n\
+                 If the browser version is running, stop its server with Ctrl+C in the terminal. \
+                 If another desktop copy is running, choose Quit Tauris from its tray menu. \
+                 Then open Tauris again.\n\nWorkspace folder\n{}",
+                directory.display()
+            )
+        } else {
+            error
+        }
+    })
+}
+
+fn setup_desktop(app: &mut tauri::App) -> anyhow::Result<()> {
+    let store = Arc::new(open_workspace(&tauris::data_dir())?);
+    tauris::start_bridge(store.clone())?;
+    app.manage(store.clone());
+    let handle = app.handle().clone();
+    #[cfg(any(windows, test))]
+    if let Err(error) = fit_to_work_area(&handle) {
+        eprintln!("Could not adjust the initial window size: {error}");
+    }
+    apply_theme(&handle, &store)?;
+    install_links(&handle)?;
+    install_tray(&handle)?;
+    let alerts = handle.clone();
+    app.notification()
+        .on_action(move |_| show_window(&alerts))?;
+    start_workers(handle.clone(), store.clone());
+    store.start_maintenance()?;
+    // A frontend initialization error must never strand a hidden window.
+    if handle.state::<StartupWindow>().0.load(Ordering::Acquire) {
+        tauri::async_runtime::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(1500)).await;
+            reveal_once(&handle);
+        });
+    }
+    Ok(())
+}
+
 fn main() {
+    let background = std::env::args_os().any(|arg| arg == "--background");
     tauri::Builder::default()
-        .plugin(tauri_plugin_single_instance::init(|app, _, _| {
-            show_window(app)
+        .manage(StartupWindow(AtomicBool::new(!background)))
+        .plugin(tauri_plugin_single_instance::init(|app, args, _| {
+            if !args.iter().any(|arg| arg == "--background") {
+                show_window(app)
+            }
         }))
         .plugin(
             tauri_plugin_autostart::Builder::new()
@@ -247,19 +400,9 @@ fn main() {
         )
         .invoke_handler(tauri::generate_handler![request])
         .setup(|app| {
-            let store = Arc::new(Store::open(&tauris::data_dir())?);
-            tauris::start_bridge(store.clone())?;
-            app.manage(store.clone());
-            let handle = app.handle().clone();
-            apply_theme(&handle, &store)?;
-            install_links(&handle)?;
-            install_tray(&handle)?;
-            let alerts = handle.clone();
-            app.notification()
-                .on_action(move |_| show_window(&alerts))?;
-            start_workers(handle.clone(), store);
-            if !std::env::args_os().any(|arg| arg == "--background") {
-                show_window(&handle);
+            if let Err(error) = setup_desktop(app) {
+                startup_error(&format!("{error:#}"));
+                app.handle().exit(1);
             }
             Ok(())
         })
@@ -271,7 +414,10 @@ fn main() {
             }
         })
         .build(tauri::generate_context!())
-        .expect("failed to start Tauris")
+        .unwrap_or_else(|error| {
+            startup_error(&error.to_string());
+            std::process::exit(1)
+        })
         .run(|app, event| match event {
             RunEvent::Resumed => {
                 if let Some(wake) = app.try_state::<Arc<Notify>>() {
@@ -293,6 +439,31 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_busy_workspace_explains_how_to_stop_the_other_host() -> anyhow::Result<()> {
+        let folder = tempfile::tempdir()?;
+        let _web = Store::open(folder.path())?;
+        let error = open_workspace(folder.path())
+            .err()
+            .expect("second host must fail");
+        assert!(error.to_string().contains("Ctrl+C"));
+        assert!(error.to_string().contains("Quit Tauris"));
+        Ok(())
+    }
+
+    #[test]
+    fn startup_size_respects_scaling_taskbar_borders_and_small_monitors() {
+        assert_eq!(fit_axis(2560, 16, 1.25, 1360, 400), (1700, 500, 422));
+        for scale in [1., 1.25, 1.5, 2.] {
+            for work in [480, 720, 768, 1040, 1440] {
+                let (content, min, top) = fit_axis(work, 38, scale, 890, 520);
+                assert!(min <= content && min >= 1);
+                assert!(content + 38 + 2 * top as u32 <= work);
+                assert!(top >= 12);
+            }
+        }
+    }
 
     #[test]
     fn accepts_only_direct_canonical_workspace_links() {

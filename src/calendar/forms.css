@@ -2,22 +2,22 @@ dialog.calendar-dialog {
   color: var(--ink);
   background: var(--surface);
   border: 1px solid var(--line);
-  border-radius: 18px;
-  width: min(540px, calc(100vw - 24px));
-  max-height: calc(100dvh - 36px);
+  border-radius: calc(var(--radius) + 3px);
+  width: min(514px, calc(100vw - 24px));
+  max-height: calc(100dvh - 24px);
   padding: 0;
   margin: auto;
-  box-shadow:
-    0 16px 64px #0b21261a,
-    0 6px 20px #10292116;
+  box-shadow: 0 12px 48px #0b21261f;
   overflow: auto;
+  overscroll-behavior: contain;
+  scroll-padding-bottom: 74px;
 }
 dialog.calendar-dialog::backdrop {
   background: var(--backdrop);
 }
 .calendar-dialog form {
   margin: 0;
-  padding: 23px 26px 20px;
+  padding: 16px 20px 0;
 }
 .calendar-dialog header,
 .calendar-dialog footer,
@@ -28,17 +28,17 @@ dialog.calendar-dialog::backdrop {
 }
 .calendar-dialog header {
   justify-content: space-between;
-  margin: 0 0 18px;
+  margin: 0 0 12px;
 }
 .calendar-dialog h2 {
   margin: 0;
-  font-size: 19px;
+  font-size: 16px;
   font-weight: 620;
-  letter-spacing: -0.035em;
+  letter-spacing: -0.02em;
 }
 .calendar-dialog .fields {
   display: grid;
-  gap: 16px;
+  gap: 12px;
 }
 .calendar-dialog .pair {
   display: grid;
@@ -55,19 +55,19 @@ dialog.calendar-dialog::backdrop {
 }
 .calendar-dialog label > :is(input, select, textarea),
 .calendar-dialog label > .inline {
-  margin-top: 6px;
+  margin-top: 4px;
 }
 .calendar-dialog :is(input, select, textarea) {
   box-sizing: border-box;
   display: block;
   width: 100%;
   min-width: 0;
-  min-height: 37px;
-  padding: 7px 10px;
+  min-height: var(--control-height);
+  padding: 5px 9px;
   background: var(--surface);
   color: var(--ink);
   border: 1px solid var(--control-border);
-  border-radius: 8px;
+  border-radius: var(--radius);
   font-size: 13px;
   font-weight: 450;
   line-height: 1.4;
@@ -91,8 +91,12 @@ dialog.calendar-dialog::backdrop {
 }
 .calendar-dialog footer {
   justify-content: flex-end;
-  padding-top: 17px;
-  margin-top: 20px;
+  position: sticky;
+  bottom: 0;
+  z-index: 2;
+  background: var(--surface);
+  padding: 12px 0 15px;
+  margin-top: 14px;
   border-top: 1px solid var(--line);
 }
 .calendar-dialog footer .warning {
@@ -108,8 +112,9 @@ dialog.calendar-dialog::backdrop {
 .calendar-dialog .quiet {
   color: var(--muted);
   font-size: 13px;
-  padding: 8px 12px;
-  border-radius: 7px;
+  padding: 5px 10px;
+  min-height: var(--control-height);
+  border-radius: var(--radius);
 }
 .calendar-dialog .quiet:enabled:hover {
   background: var(--hover);
@@ -132,14 +137,23 @@ dialog.calendar-dialog::backdrop {
   color: color-mix(in srgb, var(--muted), var(--ink) 15%);
   box-shadow: none;
 }
-@media (max-width: 520px) {
+@media (max-width: 480px) {
   .calendar-dialog form {
-    padding: 16px;
+    padding: 12px 14px 0;
   }
   .calendar-dialog .pair {
-    grid-template-columns: 1fr;
+    gap: 9px;
+  }
+  .calendar-dialog .pair:has(input[type='datetime-local']) {
+    grid-template-columns: minmax(0, 1fr);
   }
   .calendar-dialog footer {
     flex-wrap: wrap;
+  }
+}
+
+@media (max-width: 375px) {
+  .calendar-dialog .pair {
+    grid-template-columns: minmax(0, 1fr);
   }
 }

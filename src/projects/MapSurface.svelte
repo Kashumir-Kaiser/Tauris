@@ -106,7 +106,7 @@
   function fit() {
     const box = geometry?.bounds
     if (!box || !width || !height) return
-    const factor = Math.min(1.15, Math.max(1, width - 78) / box.w, Math.max(1, height - 85) / box.h)
+    const factor = Math.min(1.08, Math.max(1, width - 56) / box.w, Math.max(1, height - 70) / box.h)
     camera = {
       x: width / 2 - (box.x + box.w / 2) * factor,
       y: height / 2 - (box.y + box.h / 2) * factor,
@@ -336,14 +336,14 @@
     top: 0;
     left: 0;
     transform-origin: 0 0;
-    border-radius: 12px;
+    border-radius: var(--radius);
     box-shadow: 0 2px 5px #15282b09;
     background: var(--surface);
     border: 1px solid var(--control-border);
     justify-content: start;
     text-align: left;
-    gap: 9px;
-    padding: 9px 10px;
+    gap: 7px;
+    padding: 5px 8px;
   }
   .card.movable {
     cursor: grab;
@@ -365,7 +365,8 @@
     align-items: center;
     justify-content: space-between;
     gap: 5px;
-    font-size: 10px;
+    font-size: 10.5px;
+    line-height: 1.2;
     color: var(--muted);
     letter-spacing: 0.035em;
     font-weight: 520;
@@ -374,7 +375,7 @@
     color: var(--accent);
   }
   strong {
-    font-size: 12.5px;
+    font-size: 12px;
     line-height: 1.25;
     font-weight: 580;
     display: -webkit-box;
@@ -389,7 +390,7 @@
   .hint {
     position: absolute;
     z-index: 2;
-    border-radius: 10px;
+    border-radius: var(--radius);
     background: var(--surface);
     font-size: 11px;
     color: var(--muted);
@@ -399,9 +400,9 @@
     display: flex;
     align-items: center;
     gap: 2px;
-    padding: 3px;
-    left: 13px;
-    bottom: 13px;
+    padding: 2px;
+    left: var(--gap);
+    bottom: 10px;
     box-shadow: 0 1px 4px #1226170b;
   }
   .percent {
@@ -416,9 +417,9 @@
     padding: 6px 10px;
   }
   .hint {
-    right: 12px;
-    bottom: 13px;
-    padding: 7px 10px;
+    right: var(--gap);
+    bottom: 10px;
+    padding: 6px 9px;
     pointer-events: none;
   }
   @media (max-width: 1180px) {

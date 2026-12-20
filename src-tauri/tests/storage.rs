@@ -106,7 +106,7 @@ fn portable_backup_preserves_cited_attachment_and_pre_restore_recovery() -> Resu
     let app = Store::open(destination.path())?;
     let prior = deadline(&app, "Existing work")?;
     let receipt = restore(&app, &archive_name)?;
-    // Simulate an old upload. Startup cleanup must keep files used only by
+    // Simulate an old upload. Scheduled cleanup must keep files used only by
     // historical evidence even when the newest note dropped its attachment.
     fs::File::options()
         .write(true)
@@ -115,6 +115,7 @@ fn portable_backup_preserves_cited_attachment_and_pre_restore_recovery() -> Resu
     drop(app);
 
     let app = Store::open(destination.path())?;
+    app.run_maintenance()?;
     assert_eq!(
         app.call("get_settings", json!({}), "user")?["assistant"],
         false
@@ -246,5 +247,167 @@ fn assistant_receipt_is_durable_and_bound_to_original_request() -> Result<()> {
         app.call("list_deadlines", json!({}), "user")?,
         json!([receipt])
     );
+    Ok(())
+}
+
+#[test]
+fn startup_and_reminders_never_copy_and_a_failed_backup_never_purges() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let app = Store::open(dir.path())?;
+    let task = deadline(&app, "Old draft")?;
+    write(
+        &app,
+        "update_deadline",
+        json!({"id":task,"revision":1,"status":"trashed"}),
+    )?;
+    let attachment = attach(&app, "notes.pdf")?;
+    let file = dir
+        .path()
+        .join("attachments")
+        .join(attachment["id"].as_str().unwrap());
+    drop(app);
+    let path = dir.path().join("tauris.db");
+    rusqlite::Connection::open(&path)?.execute_batch(
+        "UPDATE deadlines SET trashed_at=1;
+         INSERT INTO operation_receipts VALUES('old','old','{}','2001-01-01');",
+    )?;
+    let rows = |db: &Path| -> Result<i64> {
+        let read =
+            rusqlite::Connection::open_with_flags(db, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        Ok(read.query_row(
+            "SELECT (SELECT count(*) FROM deadlines) +
+            (SELECT count(*) FROM operation_receipts) + (SELECT count(*) FROM attachments)",
+            [],
+            |r| r.get(0),
+        )?)
+    };
+    fs::write(&file, b"Damaged file")?;
+    let app = Store::open(dir.path())?;
+    app.dispatch(&|_, _| true)?;
+    let settings = || app.call("get_settings", json!({}), "user");
+    let backups = || app.call("list_backups", json!({}), "user");
+    let mut events = app.subscribe();
+    assert!(settings()?["backup_error"].is_null());
+    assert_eq!(rows(&path)?, 3);
+    assert_eq!(backups()?, json!([]));
+    assert!(app.run_maintenance().is_err());
+    assert_eq!(events.try_recv()?["action"], "backup_changed");
+    assert!(settings()?["backup_error"]
+        .as_str()
+        .unwrap()
+        .contains("attachment"));
+    assert_eq!(rows(&path)?, 3);
+    assert_eq!(backups()?, json!([]));
+    fs::write(&file, FILE)?;
+    fs::File::options()
+        .write(true)
+        .open(&file)?
+        .set_modified(SystemTime::now() - Duration::from_secs(31 * 86_400))?;
+    app.run_maintenance()?;
+    app.run_maintenance()?;
+    assert_eq!(events.try_recv()?["action"], "backup_changed");
+    assert_eq!(events.try_recv()?["action"], "refresh");
+    assert!(events.try_recv().is_err());
+    assert!(settings()?["backup_error"].is_null());
+    assert_eq!(rows(&path)?, 0);
+    assert!(!file.exists());
+    let saved = backups()?;
+    assert_eq!(saved.as_array().unwrap().len(), 1);
+    let archive = dir.path().join("backups").join(saved[0].as_str().unwrap());
+    assert_eq!(rows(&archive.join("tauris.db"))?, 3);
+    assert_eq!(
+        fs::read(
+            archive
+                .join("attachments")
+                .join(attachment["id"].as_str().unwrap())
+        )?,
+        FILE
+    );
+    Ok(())
+}
+
+#[test]
+fn host_worker_backs_up_without_foreground_or_notification_traffic() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let app = Arc::new(Store::open(dir.path())?);
+    let _ = deadline(&app, "Worker test")?;
+    app.start_maintenance()?;
+    let until = std::time::Instant::now() + Duration::from_secs(15);
+    let path = dir.path().join("tauris.db");
+    let observer =
+        rusqlite::Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    while !observer
+        .prepare_cached("SELECT 1 FROM settings WHERE key='last_maintenance'")?
+        .exists([])?
+    {
+        assert!(
+            std::time::Instant::now() < until,
+            "Background maintenance did not finish"
+        );
+        thread::sleep(Duration::from_millis(25));
+    }
+    let backups = app.call("list_backups", json!({}), "user")?;
+    assert!(backups[0].as_str().unwrap().ends_with("-auto"));
+    let weak = Arc::downgrade(&app);
+    drop(app);
+    while weak.strong_count() > 0 {
+        assert!(
+            std::time::Instant::now() < until,
+            "Sleeping worker retained the workspace"
+        );
+        thread::sleep(Duration::from_millis(5));
+    }
+    Ok(())
+}
+
+#[test]
+fn online_snapshots_match_their_manifests_during_uploads() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let app = Arc::new(Store::open(dir.path())?);
+    deadline(&app, "Concurrent uploads")?;
+    let barrier = Arc::new(Barrier::new(2));
+    let uploader = thread::spawn({
+        let store = app.clone();
+        let barrier = barrier.clone();
+        move || -> Result<()> {
+            barrier.wait();
+            for i in 0..48 {
+                let bytes = format!("Research note {i}");
+                write(
+                    &store,
+                    "load_file",
+                    json!({"name":"note.txt","data":STANDARD.encode(bytes)}),
+                )?;
+            }
+            Ok(())
+        }
+    });
+    barrier.wait();
+    app.run_maintenance()?;
+    for _ in 0..3 {
+        app.call("create_backup", json!({}), "user")?;
+    }
+    uploader.join().unwrap()?;
+    let all = app.call("list_backups", json!({}), "user")?;
+    assert_eq!(all.as_array().unwrap().len(), 4);
+    for backup in all.as_array().unwrap() {
+        let root = dir.path().join("backups").join(backup.as_str().unwrap());
+        let manifest: Value = serde_json::from_slice(&fs::read(root.join("manifest.json"))?)?;
+        let reader = rusqlite::Connection::open_with_flags(
+            root.join("tauris.db"),
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+        )?;
+        let names = reader
+            .prepare("SELECT id FROM attachments ORDER BY id")?
+            .query_map([], |r| r.get::<_, String>(0))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        assert_eq!(manifest["attachments"], json!(names));
+        for name in names {
+            assert_eq!(
+                fs::read(root.join("attachments").join(&name))?,
+                fs::read(dir.path().join("attachments").join(&name))?
+            );
+        }
+    }
     Ok(())
 }

@@ -75,6 +75,17 @@
   const reset = $derived(
     JSON.stringify([query, mode, relation, kind, group, pinned, depth, depth ? active : ''])
   )
+  function dismiss(event: KeyboardEvent) {
+    if (
+      event.key !== 'Escape' ||
+      menu ||
+      document.querySelector('dialog[open]') ||
+      (event.target instanceof HTMLElement && event.target.matches('input,textarea,select'))
+    )
+      return
+    if (browse) browse = false
+    else if (active) choose('')
+  }
   function clear() {
     query = ''
     kind = ''
@@ -94,6 +105,7 @@
   }
 </script>
 
+<svelte:window onkeydown={dismiss} />
 <section aria-label="Map view">
   <div class="tools">
     <label class="project-search">
@@ -117,7 +129,12 @@
       <option value="group">By group</option>
       <option value="kind">By type</option>
     </select>
-    <button class={['tool', { applied: filtered }]} onclick={() => (menu = true)} aria-label="Map filters">
+    <button
+      class={['tool', { applied: filtered }]}
+      onclick={() => (menu = true)}
+      title="Filter by type, group or connection"
+      aria-label="Map filters"
+    >
       <ListFilter size={15} /><span>Filters</span>{#if filtered}<b>•</b>{/if}
     </button>
     <button
@@ -269,7 +286,8 @@
     gap: 8px;
   }
   .tools {
-    padding: 12px var(--gap);
+    padding: 6px var(--gap);
+    min-height: var(--toolbar-height);
     border-bottom: 1px solid var(--line);
     flex-wrap: wrap;
     background: var(--surface);
@@ -282,13 +300,13 @@
     font-size: 12px;
     font-weight: 510;
     color: var(--muted);
-    padding: 7px 9px;
-    border-radius: 8px;
-    min-height: 34px;
+    padding: 5px 8px;
+    border-radius: var(--radius);
+    min-height: var(--control-height);
   }
   select {
     border: 1px solid var(--control-border);
-    border-radius: 8px;
+    border-radius: var(--radius);
     background: var(--surface);
   }
   .tool:hover,
@@ -305,7 +323,7 @@
   }
   .tools .secondary {
     font-size: 12px;
-    padding: 7px 10px;
+    padding: 5px 9px;
   }
   .stage {
     align-items: stretch;
@@ -321,8 +339,8 @@
     overflow: auto;
   }
   aside {
-    padding: 17px;
-    flex: 0 0 282px;
+    padding: 12px;
+    flex: 0 0 clamp(245px, 25cqw, 300px);
     border-left: 1px solid var(--line);
     background: var(--surface);
     overflow: auto;
@@ -337,7 +355,7 @@
     justify-content: start;
     text-align: left;
     min-width: 0;
-    padding: 8px 6px;
+    padding: 5px 6px;
     border-radius: 7px;
   }
   .result-item:hover {
@@ -391,7 +409,7 @@
       bottom: 8px;
       width: min(292px, calc(100% - 16px));
       border: 1px solid var(--line);
-      border-radius: 12px;
+      border-radius: var(--radius);
       box-shadow: 0 4px 36px #0e281d1c;
       z-index: 3;
     }
@@ -400,10 +418,10 @@
     }
     .tools {
       gap: 5px;
-      padding: 9px 12px;
+      padding: 6px var(--gap);
     }
     .tools label {
-      min-width: min(130px, 100%);
+      min-width: min(112px, 100%);
       max-width: none;
     }
     .tools .spacer {
@@ -413,13 +431,32 @@
       padding: 6px;
     }
   }
-  @container (max-width:430px) {
+  @container (max-width:540px) {
+    .stage {
+      flex-direction: column;
+    }
+    aside {
+      position: static;
+      flex: 0 1 54%;
+      width: 100%;
+      border: 0;
+      border-top: 1px solid var(--line);
+      border-radius: 0;
+      box-shadow: none;
+      padding: 9px var(--gap);
+      min-height: 0;
+    }
     .tools label {
       flex-basis: 100%;
     }
     .tools .secondary {
       margin-left: auto;
     }
+    .tools .secondary span {
+      display: inline;
+    }
+  }
+  @container (min-width:390px) and (max-width:540px) {
     .tools button span {
       display: inline;
     }

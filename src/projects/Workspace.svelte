@@ -171,10 +171,10 @@
     flex-wrap: wrap;
   }
   .creation {
-    margin-bottom: 24px;
+    margin-bottom: 12px;
   }
   .list-head {
-    padding: 8px 0;
+    padding: 1px 0 4px;
     border-bottom: 1px solid var(--line);
     color: var(--muted);
     font-size: 12px;
@@ -184,7 +184,7 @@
     letter-spacing: -0.01em;
     font-weight: 520;
     flex: 1;
-    padding: 6px 0;
+    padding: 4px 0;
   }
   footer {
     justify-content: flex-end;
@@ -193,13 +193,21 @@
   p {
     overflow-wrap: anywhere;
   }
-  @container (max-width:550px) {
+  @container (max-width:555px) {
+    .project-filters {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    }
+    .project-search {
+      grid-column: span 2;
+    }
     .creation {
       display: grid;
       grid-template-columns: 1fr 1fr;
     }
     .creation button {
-      padding: 8px;
+      padding: 5px 8px;
+      gap: 5px;
       font-size: 12px;
     }
   }

@@ -164,11 +164,12 @@
   }
   .search-row label,
   select {
-    padding: 7px 10px;
+    padding: 5px 9px;
+    min-height: var(--control-height);
     color: var(--ink);
     background: var(--surface);
     border: 1px solid var(--control-border);
-    border-radius: 8px;
+    border-radius: var(--radius);
   }
   .search-row label {
     flex: 1;
@@ -208,9 +209,9 @@
     width: 100%;
     min-width: 0;
     text-align: left;
-    gap: 10px;
-    padding: 8px;
-    border-radius: 8px;
+    gap: 8px;
+    padding: 5px 8px;
+    border-radius: var(--radius);
     color: var(--muted);
   }
   .options button:hover {
@@ -234,7 +235,7 @@
     margin-top: 1px;
   }
   p {
-    padding: 20px;
+    padding: 12px;
     text-align: center;
   }
   footer {

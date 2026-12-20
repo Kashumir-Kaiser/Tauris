@@ -30,6 +30,7 @@
     return { start: localTimestamp(start), end: localTimestamp(new Date(+start + 3600000)) }
   })
   let dialog: HTMLDialogElement
+  let searchInput = $state<HTMLInputElement>()
   let query = $state('')
   let results = $state<Deadline[]>([])
   let selected = $state<Deadline>()
@@ -43,6 +44,7 @@
   onMount(() => {
     const el = dialog
     el.showModal()
+    searchInput?.focus()
     return () => el.close()
   })
 
@@ -135,6 +137,7 @@
             <span class="inline">
               <Search size={16} />
               <input
+                bind:this={searchInput}
                 aria-label="Search deadlines for work session"
                 type="search"
                 placeholder="Search open deadlines…"
@@ -207,11 +210,11 @@
 <style>
   .choose {
     border: 1px solid var(--control-border);
-    border-radius: 9px;
+    border-radius: var(--radius);
   }
   .choose .inline {
     color: var(--muted);
-    padding: 4px 10px;
+    padding: 2px 9px;
     border-bottom: 1px solid var(--control-border);
     gap: 0;
   }
@@ -223,7 +226,7 @@
   }
   .choose .inline:focus-within {
     box-shadow: inset 0 0 0 2px var(--accent);
-    border-radius: 8px 8px 0 0;
+    border-radius: var(--radius) var(--radius) 0 0;
   }
   .results {
     max-height: min(30vh, 210px);
@@ -239,8 +242,8 @@
     display: flex;
     align-items: center;
     gap: 10px;
-    min-height: 37px;
-    padding: 7px 10px;
+    min-height: var(--control-height);
+    padding: 5px 8px;
     width: 100%;
     text-align: left;
     border-radius: 6px;
@@ -261,6 +264,7 @@
     flex: 1;
   }
   .results button small {
+    flex-shrink: 0;
     max-width: 50%;
     overflow: hidden;
     text-overflow: ellipsis;
@@ -281,7 +285,7 @@
     margin-right: auto;
   }
   strong {
-    font-size: 18px;
+    font-size: 15px;
     font-weight: 600;
     overflow-wrap: anywhere;
   }

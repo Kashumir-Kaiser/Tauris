@@ -224,6 +224,7 @@ fn purging_a_deadline_detaches_its_sheet() -> Result<()> {
         "UPDATE deadlines SET trashed_at=1; DELETE FROM settings WHERE key='last_maintenance';",
     )?;
     let store = Store::open(dir.path())?;
+    store.run_maintenance()?;
     assert!(store
         .call("get_deadline", json!({"id":task["id"]}), "user")
         .is_err());
@@ -239,7 +240,7 @@ fn sheet_only_workspace_gets_a_daily_backup() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let store = Store::open(dir.path())?;
     let sheet = store.call("create_sheet", json!({"title":"Notes"}), "user")?;
-    store.dispatch(&|_, _| true)?;
+    store.run_maintenance()?;
     let backups = store.call("list_backups", json!({}), "user")?;
     assert!(backups[0].as_str().unwrap().ends_with("-auto"));
     store.call(
@@ -689,7 +690,7 @@ fn pictures_survive_pruning_in_sheets_and_in_older_doc_revisions() -> Result<()>
             .open(path)?
             .set_modified(then)?;
     }
-    store.dispatch(&|_, _| true)?;
+    store.run_maintenance()?;
     for file in [&picture, &doc_picture] {
         store.call("read_file", json!({"id":file["id"]}), "user")?;
     }

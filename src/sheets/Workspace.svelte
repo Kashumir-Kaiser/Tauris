@@ -3,6 +3,8 @@
   import { call, fail, notify, type Deadline } from '../api'
   import { connections, type Item } from '../project'
   import { MessageSquareText } from '../icons'
+  import More from '../editor/More.svelte'
+  import type { Action } from '../editor/actions'
   import IssuePanel from '../issues/IssuePanel.svelte'
   import type { Issue } from '../issues/model'
   import { download } from '../editor/research'
@@ -85,6 +87,21 @@
   let issueActive = $state<string>()
   let showIssues = $state(false)
   let workspace = $state<HTMLDivElement>()
+  let width = $state(0)
+  let compact = $derived(width <= 620)
+  let actions = $derived.by(() => {
+    const result: (Action & { linked?: boolean })[] = [
+      { name: 'Link deadline', icon: Link2, run: () => show('link') }
+    ]
+    const linkedId = sheet?.deadline_id
+    if (linkedId)
+      result.push({ name: 'Open linked document', linked: true, icon: FileText, run: () => ondoc(linkedId) })
+    result.push(
+      { name: dark ? 'Switch to light mode' : 'Switch to dark mode', icon: dark ? Sun : Moon, run: ontheme },
+      { name: 'Suggested edits', icon: Sparkles, count: suggestions.length, run: () => show('review') }
+    )
+    return result
+  })
   function openIssue(id?: string) {
     if (id) issuePanel?.thread(id)
     else void issuePanel?.create()
@@ -361,15 +378,15 @@
       </button>{/if}
   </div>
 {:else}
-  <div class="workspace" bind:this={workspace}>
+  <div class="workspace" bind:this={workspace} bind:clientWidth={width}>
     <header>
-      <button class="icon menu" title="Toggle navigation" aria-label="Toggle navigation" onclick={onmenu}>
+      <button class="icon menu" title="Open navigation" aria-label="Open navigation" onclick={onmenu}>
         <PanelLeft size={18} />
       </button>
       <button class="icon" title="Back to sheets" aria-label="Back to sheets" onclick={onback}>
         <ArrowLeft size={18} />
       </button>
-      <SheetIcon size={21} />
+      <SheetIcon size={18} />
       <div class="identity">
         <input
           aria-label="Sheet name"
@@ -385,28 +402,23 @@
           }}
         />
         <span class="status" aria-live="polite">
-          <CheckCheck size={13} />{err ? 'Unsaved' : dirty || saving ? 'Saving…' : 'Saved locally'}
+          {#if err}Unsaved{:else if dirty || saving}Saving…{:else}<CheckCheck size={13} />Saved locally{/if}
         </span>
       </div>
-      <button class="link icon" title="Link deadline" aria-label="Link deadline" onclick={() => show('link')}>
-        <Link2 size={17} />
-      </button>
-      {#if sheet.deadline_id}<button
-          class="doc"
-          title="Open linked document"
-          aria-label="Open linked document"
-          onclick={() => ondoc(sheet!.deadline_id!)}
-        >
-          <FileText size={15} /><span class="clip">{sheet.deadline_title}</span>
-        </button>{/if}
-      <button
-        class="icon theme"
-        title={dark ? 'Switch to light mode' : 'Switch to dark mode'}
-        aria-label={dark ? 'Switch to light mode' : 'Switch to dark mode'}
-        onclick={ontheme}
-      >
-        {#if dark}<Sun size={17} />{:else}<Moon size={17} />{/if}
-      </button>
+      {#if !compact}
+        {#each actions as action (action.name)}
+          <button
+            class={action.linked ? 'doc' : 'icon'}
+            title={action.name}
+            aria-label={action.name}
+            onclick={action.run}
+          >
+            <action.icon size={action.linked ? 15 : 17} />
+            {#if action.linked}<span class="clip">{sheet.deadline_title}</span>{/if}
+            {#if action.count}<b>{action.count}</b>{/if}
+          </button>
+        {/each}
+      {/if}
       <button
         class="icon"
         title="Issues"
@@ -419,16 +431,16 @@
           </b>{/if}
       </button>
       <button
-        class="icon"
-        title="Suggested edits"
-        aria-label="Suggested edits"
-        onclick={() => show('review')}
+        class={compact ? 'icon' : 'primary'}
+        title="Download sheet"
+        aria-label="Download sheet"
+        onclick={() => show('download')}
       >
-        <Sparkles size={17} />{#if suggestions.length}<b>{suggestions.length}</b>{/if}
+        <Download size={16} />{#if !compact}<span>Download</span>{/if}
       </button>
-      <button class="primary" aria-label="Download sheet" onclick={() => show('download')}>
-        <Download size={16} /><span>Download</span>
-      </button>
+      {#if compact}
+        <More label="More sheet actions" {actions} />
+      {/if}
     </header>
     {#if err}
       <div class="failure">
@@ -604,23 +616,27 @@
     gap: 6px;
   }
   header {
-    padding: 10px 18px 10px 12px;
+    padding: 4px calc(var(--page-gutter) - 8px);
+    gap: 3px;
+    min-height: var(--toolbar-height);
     border-bottom: 1px solid var(--line);
     color: var(--accent);
   }
   .identity {
     flex: 1;
-    min-width: 55px;
+    min-width: 0;
     display: flex;
-    flex-flow: column;
-    gap: 1px;
+    align-items: center;
+    gap: 6px;
+    padding-inline: 5px;
   }
   .identity input {
     background: none;
-    padding: 1px 5px;
+    padding: 5px;
+    width: 100%;
     font-weight: 590;
     color: var(--heading);
-    font-size: 16px;
+    font-size: 14px;
     border: 0;
     letter-spacing: -0.025em;
     border-radius: 5px;
@@ -632,9 +648,10 @@
   }
   .status {
     color: var(--muted);
-    font-size: 11px;
+    font-size: 12px;
+    white-space: nowrap;
     gap: 4px;
-    padding-left: 5px;
+    padding-inline: 5px;
   }
   .doc {
     color: var(--accent);
@@ -642,7 +659,7 @@
     max-width: 18%;
     min-width: 0;
     padding: 5px 8px;
-    border-radius: 7px;
+    border-radius: var(--radius);
     background: var(--tint);
   }
   .icon {
@@ -655,8 +672,9 @@
     font-size: 10px;
     color: var(--on-accent);
     background: var(--accent);
-    border-radius: 50%;
-    min-width: 14px;
+    border-radius: 9px;
+    min-width: 15px;
+    padding: 1px 3px;
   }
   .failure {
     padding: 10px 16px;
@@ -707,33 +725,45 @@
   .error {
     margin-top: 12px;
   }
-  @media (max-width: 445px) {
-    header .icon {
-      width: 27px;
+  .menu {
+    display: none;
+  }
+  .status :global(svg) {
+    color: var(--success);
+  }
+  header .primary {
+    margin-inline: 5px;
+  }
+  @media (max-width: 850px) {
+    .menu {
+      display: inline-flex;
     }
-    header .theme {
-      display: none;
+  }
+  @media (max-width: 620px) {
+    header {
+      padding: 4px 6px;
+      gap: 1px;
+    }
+    .identity {
+      padding-inline: 2px;
+      gap: 2px;
+    }
+    .status {
+      font-size: 11px;
+      padding-inline: 3px;
     }
     header > :global(svg) {
       display: none;
     }
   }
-  @media (max-width: 720px) {
-    .doc span,
-    .primary span,
-    .menu {
-      display: none;
-    }
-    header {
-      gap: 2px;
-      padding: 9px 7px;
-    }
-    header .primary {
-      padding: 8px 10px;
-      margin-left: 4px;
+  @media (max-width: 390px) {
+    .identity {
+      flex-direction: column;
+      align-items: flex-start;
+      gap: 0;
     }
     .identity input {
-      font-size: 14px;
+      padding-block: 0;
     }
   }
 </style>
