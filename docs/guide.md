@@ -1,6 +1,6 @@
 # Using Tauris
 
-[Quick start](../README.md) · [Connect ChatGPT or Codex](MCP.md) · [Backup and recovery](#backup-and-recovery) · [Tests](#tests)
+[Quick start](../README.md) · [Connect ChatGPT or Codex](MCP.md) · [Sheets](#sheets-and-finance) · [Backup and recovery](#backup-and-recovery) · [Tests](#tests)
 
 ## Plan and write
 
@@ -8,15 +8,43 @@
 | --- | --- |
 | Create | Press **N** outside the editor. Choose a project, due date, optional time, time zone, word target and reminders. Creating from **Today** opens the draft. Use **+** beside **Projects** to add a project. |
 | Schedule | Drag a deadline in **Calendar**, or focus it and press **Shift + Left/Right** for one day or **Shift + Up/Down** for one week. Add a work session to reserve writing time. |
-| Find | **Ctrl/Cmd + K** searches deadlines, drafts and notes. Click a deadline to open its draft. |
+| Find | **Ctrl/Cmd + K** searches deadlines, drafts, sheet titles and notes. Click a deadline to open its draft. |
 | Write | Type **/** at the start of a paragraph to insert a block. Tauris autosaves. **Ctrl/Cmd + S** saves immediately. **Version history** restores earlier drafts as new revisions. |
 | Cite | In **Research**, save a quotation, source, page, interpretation, tags and optional file up to 32 MB. Type **@** to cite it. Click a citation to see the preserved excerpt, even after editing the note. |
 | Review | Accept or reject AI proposals in **Suggested edits**. Ask for a fresh suggestion if the draft has changed. |
-| Export | Choose **Markdown**, **Research trail** or **Print or save PDF**. Desktop files go to the workspace’s `exports/` folder. Browser downloads use your usual location. Choose PDF output in the print dialog. |
+| Export | Use **Export** in a draft or **Download** in a sheet. See [file formats](#downloads). |
 
 Use **Documents** to complete, reopen, archive or trash deadlines. Recover them from **Archive → Archived** or **Archive → Trash**. Daily maintenance removes trashed deadlines after 30 days. Older backups may still contain them.
 
 Switch themes with the sun or moon. **Settings → Appearance** offers **Light**, **Dark** and **System** (default). Printed pages stay light.
+
+## Sheets and finance
+
+Choose **Sheets** in the sidebar. Start with a blank sheet, import data or use one of five templates. Each template opens a new editable copy with sample figures. Opening **Sheets for this deadline** from a draft links new sheets to that deadline.
+
+- **Enter data.** Click a cell and type, or double-click to edit its contents. Press **Enter** to move down and **Tab** to move right. The formula bar shows the stored entry. Start a formula with `=` and use `$` to lock references, as in `=A2*$B$1`. Prefix a literal formula with an apostrophe.
+- **Work with ranges.** Drag over cells or enter a range such as `A1:C12` in the address box. Copy and paste tabular data, drag column borders to resize, or select a source row and the rows below it and choose **Fill down**. Sort moves only the selected columns. Use **Ctrl/Cmd + Z** to undo.
+- **Run calculations.** Open **Functions** to search by name or category. Use `=NPV(8%,B3:B7)+B2` with the initial investment in B2 as a negative amount. For dated payments, use `=XIRR(B2:B7,A2:A7)` with ISO dates such as `2027-01-01`. Match interest rates to payment periods. Currency and accounting use USD. Formatting changes display precision. Use `ROUND` when the underlying amounts must be rounded.
+- **Find X.** In **Loan calculator**, set the target cell to `B7`, target value to `100`, and changing cell to `B3`. Choose **Solve** to preview a principal of about $1,161.89. Nothing changes until you choose **Apply**. Goal Seek varies one numeric input. For a formula with several roots, try a different starting value.
+
+The grid spans A1 through CV10000. Each sheet can hold up to 50,000 populated cells, 4,096 characters per cell and 4 MB of sheet data. Import accepts CSV, TSV, TXT and the first worksheet of an XLSX file up to 8 MB. Review warnings after importing a workbook. Unsupported formulas may use cached values. Macros, external links, embedded drawings and cross-sheet calculations do not carry over.
+
+### Move evidence between sheets and drafts
+
+1. Select a range and choose **Send to doc**. For a chart, open **Chart**, check the range, choose **Line** or **Bar**, then **Send to document**. Pick a draft. A linked draft appears first. From a draft you can also choose **Insert → From Sheets**.
+2. The figure keeps a snapshot of the saved revision, including values and formulas. **Open sheet** returns to the calculations. **Update** replaces the snapshot when the source has changed. Removing the sheet leaves the snapshot intact. The research trail includes the original entries. A figure can cover up to 500 cells across 20 columns and 100 rows.
+3. Select **Picture** to attach a PNG or JPEG up to 8 MB or reuse an existing document picture. In a draft, use **Insert** to upload a picture or choose an image cell. The same local attachment can appear in both places.
+
+With [MCP access](MCP.md#work-with-sheets) enabled, an assistant can create a sheet and read saved formulas and results. It proposes changes to existing cells and drafts for review. You can continue typing while a proposal is pending. If you change a proposed cell, Tauris blocks the entire conflicting proposal. Ask the assistant to read the latest revision before trying again. Across browser windows, unrelated sheet edits merge on save. For a conflict, **Save a copy** preserves the local version separately.
+
+### Downloads
+
+| Workspace | Formats |
+| --- | --- |
+| Sheets | Excel workbook (XLSX), PDF, CSV, TSV and plain text (TXT) |
+| Documents | Word (DOCX), PDF, HTML, TXT, Markdown, CSV and a Markdown research trail |
+
+Use XLSX to retain supported formulas. CSV, TSV and TXT contain results. Document CSV exports tables or, when there are none, the document outline. For a very large sheet, use XLSX or CSV instead of PDF. If a script needs a different font in a document PDF, try **Print…** with your system fonts. Browser downloads use your normal download location. Desktop exports go into the local workspace’s `exports/` folder.
 
 ## Reminders
 
@@ -43,7 +71,7 @@ Protect the workspace and backups with your OS account and disk encryption. Taur
 2. Place it in the destination workspace’s `backups/` directory. If the original database cannot open, use a new empty workspace via `TAURIS_DATA_DIR`. Keep the damaged copy until you verify recovery.
 3. Start Tauris. In **Settings → Restore points**, select **Restore** for a trusted snapshot. Tauris verifies the database and attachments, backs up your current workspace and disables MCP. Check a draft, citation and attachment before reconnecting.
 
-With saved deadlines, Tauris backs up daily while active. It keeps the latest seven automatic backups, one per week for four weeks and one per month for six months. Manual, pre-restore and secondary copies stay available independently.
+Tauris makes a local safety copy before upgrading an older workspace for Sheets. With saved deadlines or sheets, Tauris backs up daily while active. It keeps the latest seven automatic backups, one per week for four weeks and one per month for six months. Manual, pre-restore and secondary copies stay available independently.
 
 ## Packaged builds
 

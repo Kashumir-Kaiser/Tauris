@@ -7,6 +7,10 @@ import { UniqueID } from '@tiptap/extension-unique-id'
 import { Markdown } from '@tiptap/markdown'
 import { Placeholder } from '@tiptap/extension-placeholder'
 
+import { DraftDocument, figureNode, type FigureActions } from './figure'
+import { describe } from './figure-media'
+import type { Figure } from '../sheets/figure'
+
 export interface Revision {
   revision: number
   updated_at: string
@@ -60,9 +64,12 @@ const Citation = Node.create({
   renderText: ({ node }) => '[' + node.attrs.label + ']'
 })
 
-export function extensions() {
+export function extensions(actions: FigureActions) {
   return [
+    DraftDocument,
+    figureNode(actions),
     StarterKit.configure({
+      document: false,
       heading: { levels: [1, 2, 3] },
       link: {
         openOnClick: false,
@@ -85,6 +92,7 @@ export function extensions() {
         'bulletList',
         'orderedList',
         'taskList',
+        'figure',
         'table'
       ]
     }),
@@ -112,6 +120,7 @@ export function snapshot(doc: PMNode, previous = new Map<string, PMNode>()) {
 }
 
 export function preview(content: JSONContent): string {
+  if (content.type === 'figure') return describe(content.attrs as Figure)
   if (content.type === 'text') return content.text ?? ''
   if (content.type === 'citation') return '[' + content.attrs?.label + ']'
   if (content.type === 'hardBreak') return '\n'

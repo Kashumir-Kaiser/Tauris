@@ -1,0 +1,594 @@
+<script lang="ts">
+  import { onMount, tick } from 'svelte'
+  import { call, fail, notify, type Deadline } from '../api'
+  import { download } from '../editor/research'
+  import {
+    ArrowLeft,
+    CheckCheck,
+    Download,
+    Link2,
+    PanelLeft,
+    Search,
+    Sparkles,
+    Sun,
+    Moon,
+    FileText,
+    X
+  } from '../icons'
+  import SheetIcon from '@lucide/svelte/icons/sheet'
+  import Dialog from '../Dialog.svelte'
+  import Grid from './Grid.svelte'
+  import { calculate } from './engine'
+  import { buildFigure, type Figure } from './figure'
+  import { reconcile, type Edits } from './operations'
+  import type { Sheet, SheetMeta } from './model'
+  import type { SheetFormat } from './io'
+
+  let {
+    id,
+    version,
+    onback,
+    onopen,
+    ondoc,
+    onsend,
+    dark,
+    ontheme,
+    onmenu
+  }: {
+    id: string
+    version: number
+    onback: () => void
+    onopen: (id: string) => void
+    ondoc: (id: string) => void
+    onsend: (deadline: string, figure: Figure) => void
+    dark: boolean
+    ontheme: () => void
+    onmenu: () => void
+  } = $props()
+  type Suggestion = { id: string; revision: number; changes: Record<string, string>; reason: string }
+  let sheet = $state.raw<Sheet>(),
+    base: Sheet,
+    grid = $state<{ commit: () => void; resetHistory: () => void; isEditing: () => boolean }>()
+  let persisted = $state(''),
+    loadError = $state(''),
+    err = $state(''),
+    saving = $state(false),
+    busy = $state(false)
+  let dialog = $state<'download' | 'link' | 'send' | 'review' | null>(null)
+  let title = $state(''),
+    dirty = $state(false),
+    inFlight: Promise<void> | undefined,
+    timer: number
+  let suggestions = $state.raw<Suggestion[]>([]),
+    deadlines = $state.raw<Deadline[]>([]),
+    query = $state('')
+  let issue = $state(''),
+    sending = $state.raw<Figure>()
+  const downloads: [SheetFormat, string, string][] = [
+    ['xlsx', 'Excel workbook', 'Formulas, results and formatting'],
+    ['pdf', 'PDF document', 'Printable table'],
+    ['csv', 'CSV', 'Comma-separated values'],
+    ['tsv', 'TSV', 'Tab-separated values'],
+    ['txt', 'Plain text', 'Tab-separated text']
+  ]
+  function displaySheet(s: Sheet) {
+    base = s
+    sheet = s
+    title = s.title
+    persisted = s.title
+    dirty = false
+    err = ''
+  }
+  async function load() {
+    try {
+      const s = await call<Sheet>('get_sheet', { id })
+      displaySheet(s)
+      await call('cache_sheet_values', { id, revision: s.revision, values: calculate(s.cells) })
+    } catch (e) {
+      if (!sheet) loadError = String(e)
+    }
+  }
+  function change(patch: Edits) {
+    if (!sheet) return
+    sheet = { ...sheet, ...patch }
+    dirty = true
+    clearTimeout(timer)
+    timer = window.setTimeout(() => void save().catch(() => {}), 500)
+  }
+  function nameChanged() {
+    const next = title.trim() || persisted
+    if (sheet && sheet.title !== next) change({ title: next })
+  }
+  function endTitle() {
+    nameChanged()
+    title = sheet?.title || persisted
+  }
+  async function drain() {
+    let retries = 0
+    while (dirty && sheet) {
+      const snapshot: Sheet = sheet
+      try {
+        const { title: name, revision, cells, widths, deadline_id } = snapshot
+        const meta = await call<SheetMeta>('save_sheet', {
+          id,
+          title: name,
+          revision,
+          deadline_id,
+          cells,
+          widths,
+          values: calculate(cells)
+        })
+        base = { ...snapshot, ...meta }
+        persisted = base.title
+        dirty = sheet !== snapshot
+        sheet = dirty ? { ...sheet, revision: meta.revision, updated_at: meta.updated_at } : base
+        err = ''
+      } catch (e) {
+        if (!String(e).includes('Revision conflict') || retries++ >= 2) throw e
+        const latest = await call<Sheet>('get_sheet', { id })
+        if (grid?.isEditing())
+          throw new Error('Newer edits are available. Finish editing the cell and retry.')
+        sheet = reconcile(base, sheet, latest)
+        title = sheet.title
+        base = latest
+        grid?.resetHistory()
+        notify('Merged changes from another window')
+      }
+    }
+  }
+  async function save() {
+    clearTimeout(timer)
+    if (inFlight) await inFlight
+    if (!dirty) return
+    saving = true
+    inFlight = drain()
+      .catch((e) => {
+        err = e instanceof Error ? e.message : String(e)
+        throw e
+      })
+      .finally(() => {
+        inFlight = undefined
+        saving = false
+      })
+    await inFlight
+  }
+  export async function flush() {
+    grid?.commit()
+    endTitle()
+    await save()
+  }
+  async function copy() {
+    if (!sheet || busy) return
+    busy = true
+    try {
+      grid?.commit()
+      clearTimeout(timer)
+      const { cells, widths, deadline_id } = sheet
+      const s = await call<Sheet>('create_sheet', {
+        title: sheet.title + ' copy',
+        deadline_id,
+        cells,
+        widths,
+        values: calculate(cells)
+      })
+      displaySheet(s)
+      onopen(s.id)
+    } catch (e) {
+      fail(e)
+    } finally {
+      busy = false
+    }
+  }
+  async function listProposals() {
+    const current = id
+    const found = await call<Suggestion[]>('list_sheet_suggestions', { id })
+    if (current === id) suggestions = found
+  }
+  $effect(() => {
+    void version
+    void listProposals().catch(fail)
+  })
+  $effect(() => {
+    if (dialog !== 'link' && dialog !== 'send') return
+    let active = true
+    const term = query
+    const handle = setTimeout(
+      async () => {
+        try {
+          const docs = await call<Deadline[]>('list_deadlines', {
+            query: term,
+            status: 'all',
+            sort: 'recent',
+            limit: 60
+          })
+          if (active) deadlines = docs
+        } catch (e) {
+          if (active) issue = String(e)
+        }
+      },
+      term ? 100 : 0
+    )
+    return () => {
+      active = false
+      clearTimeout(handle)
+    }
+  })
+  async function show(which: typeof dialog) {
+    grid?.commit()
+    query = ''
+    issue = ''
+    dialog = which
+  }
+  async function review(s: Suggestion, accept: boolean) {
+    if (!sheet || busy) return
+    busy = true
+    issue = ''
+    try {
+      await flush()
+      const updated = await call<Sheet>('review_sheet_suggestion', {
+        id,
+        revision: sheet.revision,
+        suggestion_id: s.id,
+        accept
+      })
+      if (accept) {
+        displaySheet(updated)
+        grid?.resetHistory()
+        await call('cache_sheet_values', { id, revision: updated.revision, values: calculate(updated.cells) })
+      }
+      await listProposals()
+      if (!suggestions.length) dialog = null
+      notify(accept ? 'Changes applied' : 'Suggestion declined')
+    } catch (e) {
+      issue = e instanceof Error ? e.message : String(e)
+    } finally {
+      busy = false
+    }
+  }
+  async function send(range: string, kind: Figure['kind']) {
+    try {
+      await flush()
+      sending = await buildFigure(sheet!, range, kind)
+      await show('send')
+    } catch (e) {
+      fail(e)
+    }
+  }
+  function choose(d: Deadline | null) {
+    if (dialog === 'send' && d && sending) onsend(d.id, sending)
+    else change({ deadline_id: d?.id ?? null, deadline_title: d?.title ?? null })
+    dialog = null
+  }
+  async function exportSheet(format: SheetFormat) {
+    if (!sheet || busy) return
+    busy = true
+    issue = ''
+    try {
+      grid?.commit()
+      const current = sheet
+      const { sheetBlob } = await import('./io')
+      const blob = await sheetBlob(current, calculate(current.cells), format)
+      await download(current.title + '.' + format, blob)
+      dialog = null
+    } catch (e) {
+      issue = e instanceof Error ? e.message : String(e)
+    } finally {
+      busy = false
+    }
+  }
+  onMount(() => {
+    void load()
+    function guard(e: BeforeUnloadEvent) {
+      if (dirty || saving || grid?.isEditing()) {
+        e.preventDefault()
+        e.returnValue = true
+      }
+    }
+    function hide() {
+      if (document.hidden) void flush().catch(fail)
+    }
+    window.addEventListener('beforeunload', guard)
+    document.addEventListener('visibilitychange', hide)
+    return () => {
+      clearTimeout(timer)
+      window.removeEventListener('beforeunload', guard)
+      document.removeEventListener('visibilitychange', hide)
+    }
+  })
+</script>
+
+<svelte:head><title>{sheet?.title ?? 'Sheet'} · Tauris</title></svelte:head>
+{#if !sheet}
+  <div class="loader">
+    {loadError || 'Opening sheet…'}{#if loadError}<button class="secondary" onclick={onback}>
+        Back to sheets
+      </button>{/if}
+  </div>
+{:else}
+  <div class="workspace">
+    <header>
+      <button class="icon menu" title="Toggle navigation" aria-label="Toggle navigation" onclick={onmenu}>
+        <PanelLeft size={18} />
+      </button>
+      <button class="icon" title="Back to sheets" aria-label="Back to sheets" onclick={onback}>
+        <ArrowLeft size={18} />
+      </button>
+      <SheetIcon size={21} />
+      <div class="identity">
+        <input
+          aria-label="Sheet name"
+          bind:value={title}
+          oninput={(e) => {
+            title = e.currentTarget.value
+            nameChanged()
+          }}
+          maxlength="160"
+          onblur={endTitle}
+          onkeydown={(e) => {
+            if (e.key === 'Enter') e.currentTarget.blur()
+          }}
+        />
+        <span class="status" aria-live="polite">
+          <CheckCheck size={13} />{err ? 'Unsaved' : dirty || saving ? 'Saving…' : 'Saved locally'}
+        </span>
+      </div>
+      <button class="link icon" title="Link deadline" aria-label="Link deadline" onclick={() => show('link')}>
+        <Link2 size={17} />
+      </button>
+      {#if sheet.deadline_id}<button
+          class="doc"
+          title="Open linked document"
+          aria-label="Open linked document"
+          onclick={() => ondoc(sheet!.deadline_id!)}
+        >
+          <FileText size={15} /><span class="clip">{sheet.deadline_title}</span>
+        </button>{/if}
+      <button
+        class="icon theme"
+        title={dark ? 'Switch to light mode' : 'Switch to dark mode'}
+        aria-label={dark ? 'Switch to light mode' : 'Switch to dark mode'}
+        onclick={ontheme}
+      >
+        {#if dark}<Sun size={17} />{:else}<Moon size={17} />{/if}
+      </button>
+      <button
+        class="icon"
+        title="Suggested edits"
+        aria-label="Suggested edits"
+        onclick={() => show('review')}
+      >
+        <Sparkles size={17} />{#if suggestions.length}<b>{suggestions.length}</b>{/if}
+      </button>
+      <button class="primary" aria-label="Download sheet" onclick={() => show('download')}>
+        <Download size={16} /><span>Download</span>
+      </button>
+    </header>
+    {#if err}
+      <div class="failure">
+        <span>{err}</span><button onclick={() => flush().catch(fail)}>Retry</button><button
+          disabled={busy}
+          onclick={copy}
+        >
+          Save a copy
+        </button>
+      </div>
+    {/if}
+    <Grid {sheet} onedit={change} bind:this={grid} onsave={flush} onsend={send} />
+  </div>
+{/if}
+{#if dialog}
+  <Dialog
+    title={dialog === 'download'
+      ? 'Download sheet'
+      : dialog === 'review'
+        ? 'Suggested edits'
+        : dialog === 'send'
+          ? 'Send to document'
+          : 'Link to a deadline'}
+    close={() => {
+      if (!busy) dialog = null
+    }}
+  >
+    {#if dialog === 'download'}
+      {#each downloads as [format, name, detail]}
+        <button class="result" disabled={busy} onclick={() => exportSheet(format)}>
+          <Download size={16} /><span>{name}<small>{detail}</small></span><small>.{format}</small>
+        </button>
+      {/each}
+      {#if busy}<p class="muted">Preparing download…</p>{/if}
+    {:else if dialog === 'review'}
+      {#each suggestions as s}
+        <div class="proposal">
+          <h3>ChatGPT · Revision {s.revision}</h3>
+          <p>{s.reason || 'Review these proposed cell changes.'}</p>
+          {#each Object.entries(s.changes) as [key, raw]}
+            <div class="diff">
+              <strong>{key}</strong><code>{sheet?.cells[key]?.raw || 'Blank'}</code><span>→</span><code>
+                {raw}
+              </code>
+            </div>
+          {/each}
+          <div class="actions">
+            <button class="secondary" disabled={busy} onclick={() => review(s, false)}>Decline</button><button
+              class="primary"
+              disabled={busy}
+              onclick={() => review(s, true)}
+            >
+              Accept changes
+            </button>
+          </div>
+        </div>
+      {:else}
+        <p class="muted">Edits proposed through MCP will appear here for your approval.</p>
+      {/each}
+    {:else}
+      {#if dialog === 'send'}<p class="muted">
+          Insert {sending?.range} with its source and formulas. The draft keeps this version until you refresh it.
+        </p>{/if}
+      {#if sheet?.deadline_id}
+        <button
+          class="result"
+          onclick={() => (dialog === 'link' ? choose(null) : onsend(sheet!.deadline_id!, sending!))}
+        >
+          {#if dialog === 'link'}<X size={16} />Unlink deadline{:else}<Link2 size={16} /><span>
+              {sheet.deadline_title}<small>Linked document</small>
+            </span>{/if}
+        </button>
+      {/if}
+      <label class="search">
+        <Search size={16} /><input
+          placeholder="Find a deadline"
+          aria-label="Find a deadline"
+          bind:value={query}
+        />
+      </label>
+      {#each deadlines.filter((d) => d.id !== sheet?.deadline_id) as d}
+        <button class="result" onclick={() => choose(d)}>
+          <FileText size={16} /><span>{d.title}<small>{d.project} · {d.due_local.slice(0, 10)}</small></span>
+        </button>
+      {:else}<p class="muted">No other deadlines found.</p>{/each}
+    {/if}
+    {#if issue}<p class="error" role="alert">{issue}</p>{/if}
+  </Dialog>
+{/if}
+
+<style>
+  .workspace {
+    height: 100%;
+    display: flex;
+    flex-direction: column;
+    background: var(--surface);
+    min-height: 0;
+  }
+  header,
+  .failure,
+  .status,
+  .diff,
+  .search {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+  header {
+    padding: 10px 18px 10px 12px;
+    border-bottom: 1px solid var(--line);
+    color: var(--accent);
+  }
+  .identity {
+    flex: 1;
+    min-width: 55px;
+    display: flex;
+    flex-flow: column;
+    gap: 1px;
+  }
+  .identity input {
+    background: none;
+    padding: 1px 5px;
+    font-weight: 590;
+    color: var(--heading);
+    font-size: 16px;
+    border: 0;
+    letter-spacing: -0.025em;
+    border-radius: 5px;
+    text-overflow: ellipsis;
+    min-width: 0;
+  }
+  .identity input:hover {
+    background: var(--hover);
+  }
+  .status {
+    color: var(--muted);
+    font-size: 11px;
+    gap: 4px;
+    padding-left: 5px;
+  }
+  .doc {
+    color: var(--accent);
+    font-size: 12px;
+    max-width: 18%;
+    min-width: 0;
+    padding: 5px 8px;
+    border-radius: 7px;
+    background: var(--tint);
+  }
+  .icon {
+    position: relative;
+  }
+  .icon b {
+    position: absolute;
+    right: -2px;
+    top: -1px;
+    font-size: 10px;
+    color: var(--on-accent);
+    background: var(--accent);
+    border-radius: 50%;
+    min-width: 14px;
+  }
+  .failure {
+    padding: 10px 16px;
+    color: var(--danger);
+    background: var(--bg);
+    flex-wrap: wrap;
+    font-size: 13px;
+  }
+  .failure button {
+    font-weight: 600;
+    text-decoration: underline;
+    padding: 0 6px;
+  }
+  .proposal {
+    padding-block: 9px;
+    font-size: 13px;
+    overflow-wrap: anywhere;
+  }
+  .proposal p {
+    margin: 5px 0;
+  }
+  .diff {
+    padding: 6px;
+    background: var(--paper);
+    border-top: 1px solid var(--line);
+  }
+  code {
+    white-space: pre-wrap;
+    min-width: 0;
+    flex: 1;
+  }
+  .search {
+    border: 1px solid var(--control-border);
+    border-radius: 9px;
+    padding: 8px 12px;
+    margin: 12px 0;
+  }
+  .search input {
+    flex: 1;
+    border: 0;
+    background: transparent;
+    min-width: 0;
+    outline: 0;
+  }
+  .search:focus-within {
+    outline: 2px solid var(--accent);
+  }
+  .error {
+    margin-top: 12px;
+  }
+  @media (max-width: 720px) {
+    .doc span,
+    .primary span,
+    .menu {
+      display: none;
+    }
+    header {
+      gap: 2px;
+      padding: 9px 7px;
+    }
+    header .primary {
+      padding: 8px 10px;
+      margin-left: 4px;
+    }
+    .identity input {
+      font-size: 14px;
+    }
+  }
+</style>

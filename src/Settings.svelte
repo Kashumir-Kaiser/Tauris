@@ -51,7 +51,14 @@
     if (!matched) return name
     const [, date, hour, minute, second, kind] = matched
     const when = new Date(date + 'T' + hour + ':' + minute + ':' + second + 'Z')
-    const label = kind === 'auto' ? 'Automatic' : kind === 'manual' ? 'Manual' : 'Before restore'
+    const label =
+      kind === 'auto'
+        ? 'Automatic'
+        : kind === 'manual'
+          ? 'Manual'
+          : kind === 'before-upgrade'
+            ? 'Before upgrade'
+            : 'Before restore'
     return isNaN(+when) ? name : dateFormat.format(when) + ' · ' + label
   }
 
@@ -226,8 +233,8 @@
         <div class="description">
           <h2><Cable size={18} /> <label for="assistant">MCP access</label></h2>
           <p>
-            Let connected assistants read your work, update deadlines, save research and suggest draft edits.
-            Responses may include private content.
+            Let connected assistants read drafts and sheets, create sheets, update deadlines and save
+            research. You review changes to existing sheets and drafts. Responses may include private content.
           </p>
         </div>
         <button
@@ -317,7 +324,7 @@
             <button class="secondary" disabled={!!busy} onclick={() => confirm(name)}>Restore</button>
           </div>
         {:else}
-          <p>Back up now or wait for the next daily backup with saved deadlines.</p>
+          <p>Back up now or wait for the next daily backup with saved deadlines or sheets.</p>
         {/each}
       </details>
     </section>

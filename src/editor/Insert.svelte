@@ -11,6 +11,7 @@
     deadlineId,
     onclose,
     oncite,
+    onfigure,
     onresearch
   }: {
     editor: Editor
@@ -18,6 +19,7 @@
     deadlineId: string
     onclose: () => void
     oncite: (note: Note) => void
+    onfigure: () => void
     onresearch: () => void
   } = $props()
   let dialog: HTMLDialogElement
@@ -39,6 +41,7 @@
       label: 'Table',
       run: () => editor.chain().focus().insertTable({ rows: 3, cols: 3, withHeaderRow: true }).run()
     },
+    { label: 'Figure · Chart, table or image', run: () => onfigure() },
     { label: 'Code block', run: () => editor.chain().focus().toggleCodeBlock().run() },
     { label: 'Horizontal rule', run: () => editor.chain().focus().setHorizontalRule().run() },
     { label: 'Literal slash', run: () => editor.chain().focus().insertContent('/').run() }

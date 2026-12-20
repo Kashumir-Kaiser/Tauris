@@ -2,7 +2,7 @@
 //! The store supplies one transaction per call, including all index updates.
 use anyhow::{anyhow, bail, ensure, Context, Result};
 use chrono::Utc;
-use rusqlite::{params, Connection};
+use rusqlite::{params, Connection, OptionalExtension};
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 use uuid::Uuid;
@@ -223,6 +223,165 @@ fn web_url(value: &str) -> bool {
         && !href.chars().any(|c| c.is_whitespace() || c.is_control())
 }
 
+// Build a frozen copy from the exact saved sheet revision. Missing cells in a
+// sparse rectangle are blank. A populated cell without a result is not blank.
+fn sheet_figure(
+    db: &Connection,
+    sheet_id: &str,
+    revision: i64,
+    range: &str,
+    kind: &str,
+) -> Result<Value> {
+    ensure!(
+        matches!(kind, "table" | "bar" | "line" | "image"),
+        "Unsupported figure type"
+    );
+    ensure!(range.contains(':'), "Use a range like A1:B6");
+    let (top, left, bottom, right) = crate::sheets::bounds(range)?;
+    let (h, w) = (bottom - top + 1, right - left + 1);
+    ensure!(
+        h <= 100 && w <= 20 && h * w <= 500,
+        "Select at most 100 rows, 20 columns and 500 cells per figure"
+    );
+    let sheet = crate::sheets::read(db, sheet_id, Some(range))?;
+    ensure!(
+        sheet["revision"] == revision,
+        "Sheet revision conflict. Reload the sheet before inserting this figure."
+    );
+    let mut figure = json!({"id":uid(),"sheet_id":sheet_id,"revision":revision,"range":range,
+        "title":sheet["title"],"kind":kind,"data":[],"formulas":[],"formats":[],"image":null});
+    let cells = sheet["cells"].as_object().context("Missing sheet cells")?;
+    if kind == "image" {
+        ensure!(h * w == 1, "Select a single cell containing an image");
+        let image = cells
+            .values()
+            .next()
+            .and_then(|v| v.get("image"))
+            .context("No image in this cell")?;
+        figure["image"] = image.clone();
+        return Ok(figure);
+    }
+    ensure!(
+        sheet["values_available"] == true,
+        "Open the sheet in Tauris to calculate values before inserting this figure."
+    );
+    let mut data = vec![vec![json!(""); w]; h];
+    let mut formulas = vec![vec![""; w]; h];
+    let mut formats = vec![vec![None; w]; h];
+    let mut populated = false;
+    let mut numeric = false;
+    for (key, cell) in cells {
+        let (row, col, _, _) = crate::sheets::bounds(key)?;
+        if !(top..=bottom).contains(&row) || !(left..=right).contains(&col) {
+            continue;
+        }
+        // Empty styled cells retain their formatting in the frozen range.
+        formats[row - top][col - left] = cell["format"].as_str();
+        let raw = cell["raw"].as_str().context("Missing cell text")?;
+        if raw.is_empty() {
+            continue;
+        }
+        let value = &cell["value"];
+        ensure!(
+            value.is_number() || value.is_boolean() || value.is_string(),
+            "No calculated value for {key}. Open the sheet to recalculate."
+        );
+        ensure!(
+            value.as_str().is_none_or(|s| s.chars().count() <= 4096),
+            "The value in {key} exceeds 4,096 characters"
+        );
+        populated |= value != "";
+        numeric |= value.is_number() && cell["format"] != "date";
+        data[row - top][col - left] = value.clone();
+        formulas[row - top][col - left] = raw;
+    }
+    ensure!(populated, "Choose cells with values to insert");
+    ensure!(
+        kind == "table" || numeric,
+        "A chart requires at least one numeric value"
+    );
+    figure["data"] = Value::Array(data.into_iter().map(Value::Array).collect());
+    figure["formulas"] = serde_json::to_value(formulas)?;
+    figure["formats"] = serde_json::to_value(formats)?;
+    Ok(figure)
+}
+
+fn same_data(input: &Value, expected: &Value) -> bool {
+    let (Some(rows), Some(other)) = (input.as_array(), expected.as_array()) else {
+        return false;
+    };
+    rows.len() == other.len()
+        && rows.iter().zip(other).all(|(row, reference)| {
+            let (Some(values), Some(source)) = (row.as_array(), reference.as_array()) else {
+                return false;
+            };
+            values.len() == source.len()
+                && values.iter().zip(source).all(|(a, b)| {
+                    // JavaScript may round the final binary digit on a JSON round trip.
+                    a == b
+                        || a.as_f64().zip(b.as_f64()).is_some_and(|(x, y)| {
+                            (x - y).abs() <= 4. * f64::EPSILON * x.abs().max(y.abs())
+                        })
+                })
+        })
+}
+
+fn validate_figure(db: &Connection, doc: &str, key: &str, attrs: &Value) -> Result<()> {
+    required(attrs, "title")?;
+    let kind = required(attrs, "kind")?;
+    if kind == "image" {
+        crate::files::validate_image(db, &attrs["image"])?;
+        ensure!(
+            attrs["data"] == json!([])
+                && attrs["formulas"] == json!([])
+                && (attrs["formats"].is_null() || attrs["formats"] == json!([])),
+            "Images cannot contain table data"
+        );
+        if attrs["sheet_id"].is_null() && attrs["revision"].is_null() && attrs["range"].is_null() {
+            return Ok(());
+        }
+    } else {
+        ensure!(
+            attrs["image"].is_null(),
+            "Only image figures can contain an attachment"
+        );
+    }
+    let sheet = required(attrs, "sheet_id")?;
+    let range = required(attrs, "range")?;
+    let revision = requested_revision(attrs)?;
+    // A version restore can reintroduce a figure after the source changed or
+    // was deleted. Trust only the same frozen content recorded in this draft.
+    let matches = |saved: &Value| {
+        attrs["image"] == saved["image"]
+            && attrs["formulas"] == saved["formulas"]
+            && (attrs["formats"].is_null() || attrs["formats"] == saved["formats"])
+            && same_data(&attrs["data"], &saved["data"])
+    };
+    let mut stmt = db.prepare_cached(
+        "SELECT body FROM document_blocks WHERE document_id=?1 AND block_id=?2
+         AND json_extract(body,'$.type')='figure' ORDER BY version DESC",
+    )?;
+    let mut prior = stmt.query(params![doc, key])?;
+    while let Some(row) = prior.next()? {
+        let node: Value = serde_json::from_str(row.get_ref(0)?.as_str()?)?;
+        let saved = &node["attrs"];
+        if saved["sheet_id"] == sheet
+            && saved["revision"] == revision
+            && saved["range"] == range
+            && saved["kind"] == kind
+            && matches(saved)
+        {
+            return Ok(());
+        }
+    }
+    let expected = sheet_figure(db, sheet, revision, range, kind)?;
+    ensure!(
+        matches(&expected),
+        "The pasted figure does not match the saved sheet. Refresh it before saving."
+    );
+    Ok(())
+}
+
 fn inspect_node(
     node: &Value,
     plain: &mut String,
@@ -244,11 +403,19 @@ fn inspect_node(
                     | "orderedList"
                     | "taskList"
                     | "table"
+                    | "figure"
             ),
             "Invalid top-level block: {kind}"
         );
     }
     match kind {
+        "figure" if depth == 0 => {
+            ensure!(
+                node["content"].is_null() || node["content"].as_array().is_some_and(Vec::is_empty),
+                "A figure cannot contain child nodes"
+            );
+            plain.push_str(required(&node["attrs"], "title")?);
+        }
         "text" => plain.push_str(node["text"].as_str().context("Text node missing text")?),
         "citation" => {
             evidence.insert(required(&node["attrs"], "evidence_id")?.to_owned());
@@ -296,7 +463,12 @@ fn store_block(
     let mut plain = String::new();
     let mut refs = HashSet::new();
     inspect_node(block, &mut plain, &mut refs, 0)?;
-    let words = plain.split_whitespace().count() as i64;
+    let words = if block["type"] == "figure" {
+        validate_figure(db, id, key, &block["attrs"])?;
+        0
+    } else {
+        plain.split_whitespace().count() as i64
+    };
     db.prepare_cached(
         "INSERT INTO document_blocks(document_id,block_id,body,plain,word_count)
                        VALUES (?1,?2,?3,?4,?5)",
@@ -682,7 +854,36 @@ fn proposal_blocks(db: &Connection, text: &str) -> Result<Vec<Value>> {
     );
     let mut out = Vec::new();
     let mut citation_count = 0;
+    let mut snapshot_bytes = 0;
     for line in text.lines().filter(|s| !s.trim().is_empty()) {
+        if line.contains("[[sheet:") {
+            let marker = line
+                .trim()
+                .strip_prefix("[[sheet:")
+                .and_then(|s| s.strip_suffix("]]"))
+                .context("Put each [[sheet:id:revision:A1:B6:kind]] on its own line")?;
+            let parts: Vec<_> = marker.split(':').collect();
+            let [sheet_id, rev, first, last, kind] = parts.as_slice() else {
+                bail!("Expected [[sheet:id:revision:A1:B6:kind]]");
+            };
+            ensure!(
+                matches!(*kind, "table" | "bar" | "line"),
+                "Choose table, bar or line"
+            );
+            let revision = rev
+                .parse::<i64>()
+                .context("Expected a sheet revision number")?;
+            // Rebuilt on acceptance too, so a changed or deleted source blocks
+            // the whole edit before any part of the draft can be replaced.
+            let figure = sheet_figure(db, sheet_id, revision, &format!("{first}:{last}"), kind)?;
+            snapshot_bytes += serde_json::to_vec(&figure)?.len();
+            ensure!(
+                snapshot_bytes <= 32 * 1024 * 1024,
+                "Proposed sheet figures exceed 32 MiB. Use smaller ranges."
+            );
+            out.push(json!({"type":"figure","attrs":figure}));
+            continue;
+        }
         let mut rest = line;
         let mut block = json!({"type":"paragraph","attrs":{"id":uid()}});
         for (level, prefix) in ["# ", "## ", "### "].iter().enumerate() {
@@ -770,11 +971,23 @@ fn propose(db: &Connection, id: &str, args: &Value) -> Result<Value> {
         }
         _ => bail!("Unsupported edit mode"),
     };
-    let key = uid();
-    let ts = now();
-    db.execute("INSERT INTO edit_suggestions(id,deadline_id,revision,block_id,mode,text,original,reason,created_at)
+    // A fresh tool invocation may repeat a pending edit under a different
+    // operation ID. Return the initial suggestion, including its explanation.
+    let found:Option<(String,String,String)> = db.query_row(
+        "SELECT id,reason,created_at FROM edit_suggestions WHERE deadline_id=?1 AND status='pending'
+         AND revision=?2 AND block_id IS ?3 AND mode=?4 AND text=?5 LIMIT 1",
+        params![id,rev,block_id,mode,text], |row| Ok((row.get(0)?,row.get(1)?,row.get(2)?))
+    ).optional()?;
+    let (key, reason, ts) = if let Some(pending) = found {
+        pending
+    } else {
+        let key = uid();
+        let ts = now();
+        db.execute("INSERT INTO edit_suggestions(id,deadline_id,revision,block_id,mode,text,original,reason,created_at)
                 VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9)",
         params![key,id,rev,block_id,mode,text,original,reason,ts])?;
+        (key, reason.to_owned(), ts)
+    };
     Ok(
         json!({"id":key,"deadline_id":id,"revision":rev,"block_id":block_id,"mode":mode,
         "text":text,"original":original,"reason":reason,"status":"pending","created_at":ts}),

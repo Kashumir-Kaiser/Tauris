@@ -49,7 +49,16 @@ export async function upload(file: File) {
 }
 
 export async function download(name: string, blob: Blob) {
-  const safe = name.replace(/[\\/:*?"<>|]/g, '_')
+  // Reserve room for the timestamp added by the desktop export service.
+  let safe = name.replace(/[\\/:*?"<>|]/g, '_').replace(/^\.+/, '_')
+  const encoder = new TextEncoder()
+  if (encoder.encode(safe).length > 230) {
+    const extension = safe.match(/\.[a-z0-9]{1,12}$/i)?.[0] ?? ''
+    const bytes = encoder.encode(safe)
+    let end = 230 - extension.length
+    while ((bytes[end] & 0xc0) === 0x80) end--
+    safe = new TextDecoder().decode(bytes.subarray(0, end)) + extension
+  }
   if (native) {
     const data = await encode(blob)
     const result = await call<{ path: string }>('save_file', { name: safe, data })

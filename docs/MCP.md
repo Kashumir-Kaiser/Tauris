@@ -34,7 +34,7 @@ A private custom MCP connection needs access to the ChatGPT plugin feature and t
 4. In [ChatGPT Plugins](https://chatgpt.com/plugins), choose **Add custom MCP server**, name it Tauris, and select **Tunnel**. Choose your tunnel and the option for no additional server authentication. If an administrator requires additional authentication or others can use this tunnel, stop here. This adapter is for one private account. Review the discovered tools and keep confirmation prompts enabled for changes. [Connection and testing instructions](https://developers.openai.com/plugins/deploy/connect-chatgpt)
 5. Install the private plugin, select it in a new conversation using `@Tauris`, and try the verification prompts below. Never send private content until you have verified the access scope.
 
-The tunnel relays requests and responses through OpenAI. Any returned notes, draft passages or deadline details may enter the conversation. Local storage alone does not guarantee that this content stays on your machine.
+The tunnel relays requests and responses through OpenAI. Returned notes, draft passages, deadline details, spreadsheet data and formulas may enter the conversation. Limit sheet reads to the ranges you need. Local storage alone does not guarantee that this content stays on your machine.
 
 ## Local Codex
 
@@ -55,7 +55,8 @@ Try these requests using a disposable test assignment. Check the app after each 
 2. “Create a Tauris test deadline called Economics exercise for August 25, 2099 at 3 PM Europe/London. Set a one-hour reminder and show me the saved schedule.”
 3. “Save a research note on that deadline titled Practice, with the exact quote ‘This is sample evidence.’ Then propose a paragraph citing that note.”
 4. Open the draft in Tauris. The proposal should be pending. Accept it and open the citation to check the exact excerpt.
-5. Turn off MCP access in Tauris Settings and retry the first request. Data access should fail, even if the client still displays the cached list of tools. Move the test deadline to Trash in Tauris. Stop the tunnel client when finished.
+5. “Create a sheet called Prices for the exercise. Put 30 in A2 and double it with a formula in B2. Propose changing A2 to 35.” Review the proposed edit in Tauris. After accepting, check that B2 displays 70.
+6. Turn off MCP access in Tauris Settings and retry the first request. Data access should fail, even if the client still displays the cached list of tools. Remove the test sheet and move the test deadline to Trash in Tauris. Stop the tunnel client when finished.
 
 If tool discovery works but the first read fails, verify Tauris is running, access is enabled, and the user and workspace paths match. If discovery fails, check the executable path, tunnel status, workspace association and account permissions. Refresh **Last request** under **Settings → MCP access** to check local activity. This indicator cannot show whether ChatGPT or the tunnel is currently online.
 
@@ -66,12 +67,23 @@ If tool discovery works but the first read fails, verify Tauris is running, acce
 | `get_context`, `list_deadlines`, `get_deadline`, `list_work_sessions`, `list_reminders` | Read local context and the schedule. |
 | `create_deadline`, `update_deadline`, `schedule_work_session` | Create a workspace or change the schedule. Updates require the current deadline revision. |
 | `read_document`, `propose_document_edit` | Read all or selected blocks. Suggest a change against the document revision. Only the person using Tauris can accept it. |
+| `list_sheets`, `read_sheet` | Find sheets by deadline. Read a saved range with formulas and any computed values available for the exact revision. |
+| `create_sheet`, `propose_sheet_edit` | Create a new sheet or propose changes for review. Only the person using Tauris can apply changes or delete a sheet. |
 | `search_research`, `save_research_note`, `get_evidence`, `get_research_trail` | Find or add evidence, see earlier quotations and inspect how they were cited. The assistant cannot overwrite an existing note. |
-| `search_workspace` | Search titles and snippets across deadlines, notes and drafts. |
+| `search_workspace` | Search titles and snippets across deadlines, sheets, notes and drafts. |
 
 Each write needs a fresh, nonempty `operation_id` of at most 128 bytes. Retry an uncertain write with the same identifier and inputs. Reusing an identifier with different inputs fails. Receipts expire after approximately 30 days. Use `get_deadline` or `read_document` to recover from a stale revision. A changed request needs a fresh identifier. A draft suggestion accepts newline-separated paragraphs, headings prefixed by `#`, `##` or `###`, and citations in the form `[[evidence_id]]`.
 
 For long documents use `read_document` with `outline_only` set to true first, then request the relevant `block_ids`. The tools `list_deadlines`, `list_reminders` and `search_research` return up to 20 items by default. Set `limit` to a value from 1 to 100 and pass `next_offset` as `offset` on the next call until the response returns null.
+
+### Work with sheets
+
+After upgrading, restart the adapter and refresh the plugin's tools if your client still lists 15 tools. The new version advertises 19.
+
+1. Call `list_sheets` with an optional `deadline_id`. To create a sheet, supply an `operation_id`, a `title`, an optional `deadline_id` and a `cells` object. Use uppercase addresses from A1 through CV10000. A blank sheet uses `{}`. For example, `{"A2":{"raw":"30","format":"currency"},"B2":{"raw":"=A2*2"}}` stores a number and a formula. Prefix text that starts with an equals sign with an apostrophe to keep it literal.
+2. Call `read_sheet` with the sheet `id` and an optional `range` such as `A2:B2`. The `raw` field holds the saved input. Check `values_available` and the presence of each `value` before quoting results. The open Tauris app calculates results. If a read arrives before calculation finishes, the adapter requests an update. When values are missing, keep the app open and retry. Results over the 8 MB cache limit remain unavailable. Never infer that a missing value is zero.
+3. To suggest edits, send `propose_sheet_edit` the `id`, saved `revision`, new `operation_id`, an optional `reason` and a `changes` map such as `{"A2":"35"}`. Each proposal can cover up to 500 cells. Accept or reject it in Tauris. A change to an unrelated cell can coexist with the proposal. A conflict in any target cell blocks the whole patch. Read the sheet again and prepare a fresh proposal.
+4. To include a range in a draft, insert `[[sheet:sheetId:revision:A1:B6:table]]` on a separate line in `propose_document_edit` text, replacing the sheet ID and sheet revision. The proposal itself still uses the current **document** revision. Choose `table`, `bar` or `line`, and specify both corners even for a single cell (`A1:A1`). Each figure can include at most 500 cells, 20 columns and 100 rows. Refresh the proposal if the source sheet changes before acceptance.
 
 ## Local integration test
 

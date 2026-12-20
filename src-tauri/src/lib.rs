@@ -3,6 +3,7 @@
 mod bridge;
 mod files;
 mod schedule;
+mod sheets;
 mod writing;
 
 use anyhow::{bail, ensure, Context, Result};
@@ -52,6 +53,10 @@ const READ: &[&str] = &[
     "get_deadline",
     "list_work_sessions",
     "list_reminders",
+    "list_sheets",
+    "get_sheet",
+    "read_sheet",
+    "list_sheet_suggestions",
     "read_document",
     "list_notes",
     "list_revisions",
@@ -75,6 +80,10 @@ const ASSISTANT: &[&str] = &[
     "schedule_work_session",
     "list_work_sessions",
     "list_reminders",
+    "list_sheets",
+    "read_sheet",
+    "create_sheet",
+    "propose_sheet_edit",
     "read_document",
     "propose_document_edit",
     "search_research",
@@ -106,6 +115,40 @@ fn configure(db: &Connection) -> Result<()> {
     Ok(())
 }
 
+const SCHEMA_VERSION: i64 = 2;
+
+fn schema_version(db: &Connection) -> Result<i64> {
+    Ok(db.query_row("PRAGMA user_version", [], |r| r.get(0))?)
+}
+
+// Also used for a staged copy of an older backup. Never migrate the snapshot
+// itself or publish a partially upgraded schema.
+fn migrate(db: &Connection, version: i64) -> Result<()> {
+    ensure!(
+        (0..=SCHEMA_VERSION).contains(&version),
+        "This database needs a newer version of Tauris"
+    );
+    if version == SCHEMA_VERSION {
+        return Ok(());
+    }
+    let t = db.unchecked_transaction()?;
+    if version == 0 {
+        t.execute_batch("CREATE TABLE IF NOT EXISTS activity_log(id INTEGER PRIMARY KEY,deadline_id TEXT,action TEXT NOT NULL,actor TEXT NOT NULL,created_at TEXT NOT NULL);
+        CREATE INDEX IF NOT EXISTS activity_by_deadline ON activity_log(deadline_id,id);
+        CREATE TABLE IF NOT EXISTS operation_receipts(id TEXT PRIMARY KEY,fingerprint TEXT NOT NULL,response TEXT NOT NULL,created_at TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY,value TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS attachments(id TEXT PRIMARY KEY,size INTEGER NOT NULL);")?;
+        schedule::init(&t)?;
+        writing::init(&t)?;
+    }
+    if version < 2 {
+        sheets::init(&t)?;
+    }
+    t.pragma_update(None, "user_version", SCHEMA_VERSION)?;
+    t.commit()?;
+    Ok(())
+}
+
 impl Store {
     pub fn open(dir: &Path) -> Result<Self> {
         fs::create_dir_all(dir)?;
@@ -125,20 +168,11 @@ impl Store {
         )?;
         let db = Connection::open(dir.join("tauris.db"))?;
         configure(&db)?;
-        let schema: i64 = db.query_row("PRAGMA user_version", [], |r| r.get(0))?;
-        ensure!(schema <= 1, "This database needs a newer version of Tauris");
-        if schema == 0 {
-            let t = db.unchecked_transaction()?;
-            t.execute_batch("CREATE TABLE IF NOT EXISTS activity_log(id INTEGER PRIMARY KEY,deadline_id TEXT,action TEXT NOT NULL,actor TEXT NOT NULL,created_at TEXT NOT NULL);
-            CREATE INDEX IF NOT EXISTS activity_by_deadline ON activity_log(deadline_id,id);
-            CREATE TABLE IF NOT EXISTS operation_receipts(id TEXT PRIMARY KEY,fingerprint TEXT NOT NULL,response TEXT NOT NULL,created_at TEXT NOT NULL);
-            CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY,value TEXT NOT NULL);
-            CREATE TABLE IF NOT EXISTS attachments(id TEXT PRIMARY KEY,size INTEGER NOT NULL);
-            PRAGMA user_version=1;")?;
-            schedule::init(&t)?;
-            writing::init(&t)?;
-            t.commit()?;
+        let version = schema_version(&db)?;
+        if (1..SCHEMA_VERSION).contains(&version) {
+            files::snapshot(dir, &db, "before-upgrade")?;
         }
+        migrate(&db, version)?;
         let enabled = setting(&db, "assistant")? == true;
         let reader = Connection::open_with_flags(
             dir.join("tauris.db"),
@@ -188,9 +222,11 @@ impl Store {
         let db = self.lock()?;
         let date = Utc::now().date_naive().to_string();
         if setting(&db, "last_maintenance")? != date {
-            if !db.query_row("SELECT EXISTS(SELECT 1 FROM deadlines)", [], |r| {
-                r.get::<_, bool>(0)
-            })? {
+            if !db.query_row(
+                "SELECT EXISTS(SELECT 1 FROM deadlines) OR EXISTS(SELECT 1 FROM sheets)",
+                [],
+                |r| r.get::<_, bool>(0),
+            )? {
                 return Ok(());
             }
             let warning = match files::daily(&self.dir, &db) {
@@ -305,6 +341,7 @@ impl Store {
             None
         };
         let now = Utc::now().to_rfc3339();
+        let changes_before = tx.total_changes();
         let result = match action {
             "get_context" => {
                 json!({"now":now,"timezone":iana_time_zone::get_timezone().unwrap_or_else(|_|"UTC".into()),"projects":schedule::projects(&tx)?})
@@ -346,9 +383,20 @@ impl Store {
             "search_workspace" => {
                 let q = text(&args, "query")?.trim();
                 let mut rows = schedule::search(&tx, q)?;
+                rows.extend(sheets::search(&tx, q)?);
                 rows.extend(writing::search(&tx, q)?);
                 json!(rows)
             }
+            "list_sheets"
+            | "get_sheet"
+            | "read_sheet"
+            | "create_sheet"
+            | "save_sheet"
+            | "delete_sheet"
+            | "cache_sheet_values"
+            | "propose_sheet_edit"
+            | "list_sheet_suggestions"
+            | "review_sheet_suggestion" => sheets::handle(&tx, action, &args, actor)?,
             "undo_deadline" => schedule::undo(
                 &tx,
                 text(&args, "id")?,
@@ -380,13 +428,33 @@ impl Store {
             _ => bail!("Unknown action {action}"),
         };
         if write {
+            // Cache refreshes and idempotent assistant retries must not
+            // invalidate the UI or recursively start another recalculation.
+            let notify = action != "cache_sheet_values"
+                && !(receipt.is_some()
+                    && matches!(
+                        action,
+                        "create_sheet" | "propose_sheet_edit" | "propose_document_edit"
+                    )
+                    && tx.total_changes() == changes_before);
+            let sheet = match action {
+                "create_sheet" => result["id"].as_str(),
+                "save_sheet"
+                | "delete_sheet"
+                | "review_sheet_suggestion"
+                | "propose_sheet_edit" => args["id"].as_str(),
+                _ => None,
+            };
             let deadline = args["deadline_id"]
                 .as_str()
-                .or_else(|| result["document_id"].as_str());
-            tx.execute(
-                "INSERT INTO activity_log(deadline_id,action,actor,created_at) VALUES(?,?,?,?)",
-                params![deadline, action, actor, now],
-            )?;
+                .or_else(|| result["document_id"].as_str())
+                .or_else(|| sheet.and_then(|_| result["deadline_id"].as_str()));
+            if notify {
+                tx.execute(
+                    "INSERT INTO activity_log(deadline_id,action,actor,created_at) VALUES(?,?,?,?)",
+                    params![deadline, action, actor, now],
+                )?;
+            }
             if let Some((id, fingerprint)) = receipt {
                 tx.execute(
                     "INSERT INTO operation_receipts VALUES(?,?,?,?)",
@@ -399,9 +467,13 @@ impl Store {
                     self.assistant_enabled.store(enabled, SeqCst);
                 }
             }
-            let _ = self
-                .changes
-                .send(json!({"actor":actor,"action":action,"deadline_id":deadline}));
+            if notify {
+                let mut event = json!({"actor":actor,"action":action,"deadline_id":deadline});
+                if let Some(id) = sheet {
+                    event["sheet_id"] = json!(id);
+                }
+                let _ = self.changes.send(event);
+            }
         }
         Ok(result)
     }

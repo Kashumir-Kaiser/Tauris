@@ -14,7 +14,7 @@ BIN = Path(os.environ.get("TAURIS_TEST_BIN", Path(__file__).resolve().parents[1]
 SUFFIX = ".exe" if os.name == "nt" else ""
 
 
-def ui(port, action, **args):
+def ui(port, action, *, fails=False, **args):
     connection = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
     try:
         connection.request("POST", "/api", json.dumps({"action": action, "args": args}), {
@@ -22,6 +22,9 @@ def ui(port, action, **args):
             "Origin": f"http://127.0.0.1:{port}",
         })
         reply = json.load(connection.getresponse())
+        if fails:
+            assert "error" in reply, reply
+            return
         assert "error" not in reply, reply
         return reply["result"]
     finally:
@@ -66,6 +69,78 @@ class Client:
         return result["result"]["structuredContent"]
 
 
+def sheets(call, port, deadline):
+    args = dict(operation_id="sheet", title="Revenue", deadline_id=deadline,
+                cells={"A1": {"raw": "Price", "bold": True},
+                       "B1": {"raw": "Total", "bold": True},
+                       "A2": {"raw": "30", "format": "currency"},
+                       "B2": {"raw": "=A2*2", "format": "currency"}})
+    saved = call("create_sheet", **args)
+    assert call("create_sheet", **args) == saved
+    assert call("create_sheet", **{**args, "operation_id": "recovered-sheet"})["id"] == saved["id"]
+    call("create_sheet", fails=True, **{**args, "title": "Different"})
+    call("create_sheet", fails=True, **{**args, "operation_id": "different", "cells": {}})
+    assert len(call("list_sheets", deadline_id=deadline)["items"]) == 1
+    sid, revision = saved["id"], saved["revision"]
+    assert any(row.get("sheet_id") == sid for row in call("search_workspace", query="Revenue")["items"])
+    initial = call("read_sheet", id=sid, range="B2")
+    assert list(initial["cells"]) == ["B2"] and not initial["values_available"]
+    assert initial["cells"]["B2"]["raw"] == "=A2*2"
+    assert "value" not in initial["cells"]["B2"]
+    call("read_sheet", id=sid, range="A1:ZZ99999", fails=True)
+    values = {"A1": "Price", "B1": "Total", "A2": 30, "B2": 60}
+    call("cache_sheet_values", fails=True, id=sid, revision=revision, values=values)
+    ui(port, "cache_sheet_values", operation_id="cache", id=sid, revision=revision, values=values)
+    cached = call("read_sheet", id=sid, range="A2:B2")
+    assert cached["values_available"] and cached["cells"]["B2"]["value"] == 60
+
+    edit = dict(id=sid, operation_id="edit-sheet", revision=revision,
+                changes={"A2": "35"}, reason="Update the price")
+    pending = call("propose_sheet_edit", **edit)
+    assert call("propose_sheet_edit", **edit) == pending
+    assert call("propose_sheet_edit", **{**edit, "operation_id": "recovered-edit"})["id"] == pending["id"]
+    call("propose_sheet_edit", fails=True, **{**edit, "changes": {"A2": "999"}})
+    call("propose_sheet_edit", fails=True, **{**edit, "operation_id": "too-many",
+                                               "changes": {f"A{i+1}": "1" for i in range(501)}})
+    assert call("read_sheet", id=sid)["cells"]["A2"]["value"] == 30
+    review = dict(id=sid, suggestion_id=pending["id"], revision=revision, accept=True)
+    call("review_sheet_suggestion", fails=True, **review)
+
+    # A document proposal and a second sheet proposal reference the pre-edit revision.
+    doc = call("read_document", deadline_id=deadline, outline_only=True)
+
+    def figure(op, rev):
+        return call("propose_document_edit", operation_id=op, deadline_id=deadline,
+                    revision=doc["revision"], mode="append",
+                    text=f"[[sheet:{sid}:{rev}:A1:B2:table]]")
+
+    old_figure = figure("old-figure", revision)
+    competing = call("propose_sheet_edit", **{**edit, "operation_id": "competing",
+                                                "changes": {"A2": "45"}})
+    ui(port, "review_sheet_suggestion", operation_id="accept-sheet", **review)
+    latest = call("read_sheet", id=sid)
+    assert latest["revision"] > revision and latest["cells"]["A2"]["raw"] == "35"
+    assert not latest["values_available"] and "value" not in latest["cells"]["B2"]
+    ui(port, "cache_sheet_values", fails=True, operation_id="stale-cache",
+       id=sid, revision=revision, values=values)
+    call("propose_sheet_edit", fails=True, **{**edit, "operation_id": "stale-sheet"})
+    ui(port, "review_sheet_suggestion", fails=True, operation_id="stale-review",
+       id=sid, suggestion_id=competing["id"], revision=latest["revision"], accept=True)
+    ui(port, "review_suggestion", fails=True, operation_id="stale-figure",
+       id=old_figure["id"], deadline_id=deadline, accept=True)
+    ui(port, "cache_sheet_values", operation_id="refresh", id=sid, revision=latest["revision"],
+       values={**values, "A2": 35, "B2": 70})
+    current = figure("new-figure", latest["revision"])
+    ui(port, "review_suggestion", operation_id="accept-figure", deadline_id=deadline,
+       id=current["id"], accept=True)
+    blocks = call("read_document", deadline_id=deadline)["content"]["content"]
+    figure_attrs = next(block["attrs"] for block in blocks if block["type"] == "figure")
+    assert figure_attrs["sheet_id"] == sid and figure_attrs["revision"] == latest["revision"]
+    assert figure_attrs["data"] == [["Price", "Total"], [35, 70]]
+    assert figure_attrs["formulas"][1] == ["35", "=A2*2"]
+    assert figure_attrs["formats"][1] == ["currency", "currency"]
+
+
 def exercise(proc, port):
     client = Client(proc)
     hello = client.send("initialize", {
@@ -76,10 +151,13 @@ def exercise(proc, port):
     client.send("notifications/initialized", {}, notification=True)
     tools = client.send("tools/list", {})["result"]["tools"]
     advertised = {tool["name"] for tool in tools}
+    assert len(tools) == len(advertised) == 19
     writes = {tool["name"] for tool in tools if not tool["annotations"]["readOnlyHint"]}
     assert writes == {"create_deadline", "update_deadline", "save_research_note",
-                      "propose_document_edit", "schedule_work_session"}, tools
-    assert not advertised.intersection({"save_document", "read_file", "set_preferences"})
+                      "propose_document_edit", "schedule_work_session", "create_sheet",
+                      "propose_sheet_edit"}, tools
+    assert not advertised.intersection({"save_document", "read_file", "set_preferences",
+                                        "save_sheet", "delete_sheet", "review_sheet_suggestion"})
     call = client.call
     call("get_context", fails=True)
     ui(port, "set_preferences", operation_id="enable", assistant=True)
@@ -133,9 +211,10 @@ def exercise(proc, port):
     assert page["next_offset"] == 1 and page["items"] == [ui(port, "get_deadline", id=key)]
     page = call("list_deadlines", limit=1, offset=page["next_offset"])
     assert page["next_offset"] is None and page["items"][0]["id"] == second["id"]
+    sheets(call, port, key)
     ui(port, "set_preferences", operation_id="disable", assistant=False)
     call("get_context", fails=True)
-    print(f"MCP smoke passed ({len(tools)} tools, private workspace, write replay, citation review, disconnect).")
+    print(f"MCP smoke passed ({len(tools)} tools, replay, citations, sheet values, proposals, disconnect).")
 
 
 def main():

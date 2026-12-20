@@ -19,6 +19,13 @@
     BookOpen,
     PenLine
   } from './icons'
+  import Sheet from '@lucide/svelte/icons/sheet'
+  import FileType from '@lucide/svelte/icons/file-type'
+  import FileCode from '@lucide/svelte/icons/file-code'
+  import FileSpreadsheet from '@lucide/svelte/icons/file-spreadsheet'
+  import FileDown from '@lucide/svelte/icons/file-down'
+  import LoaderCircle from '@lucide/svelte/icons/loader-circle'
+  import type { Format } from './editor/exports'
   import { call, notify, type Deadline } from './api'
   import { type Draft, type Suggestion, extensions, snapshot } from './editor/document'
   import { type Note, type Trail, exportTrail, bibliography, download, label, fail } from './editor/research'
@@ -27,11 +34,20 @@
   import Review from './editor/Review.svelte'
   import Toolbar from './editor/Toolbar.svelte'
   import Insert from './editor/Insert.svelte'
+  import type { Figure } from './sheets/figure'
+  import type { Sheet as Spreadsheet, SheetMeta } from './sheets/model'
+  import { findFigure, insertFigure, sameSnapshot } from './editor/figure'
+  import { figureTrail } from './editor/figure-media'
+  import FigureDialog from './editor/FigureDialog.svelte'
   import './editor/editor.css'
 
   let {
     deadline,
     onedit,
+    onsheets,
+    onopensheet,
+    pendingFigure,
+    onfigureinserted,
     onback,
     version,
     initialNote,
@@ -40,6 +56,10 @@
   }: {
     deadline: Deadline
     onedit: () => void
+    onopensheet: (id: string) => void
+    pendingFigure?: Figure
+    onfigureinserted?: () => void
+    onsheets: () => void
     onback: () => void
     version: number
     initialNote?: string
@@ -67,10 +87,26 @@
   let words = $state(0)
   let loadError = $state('')
   let saveError = $state('')
+  let showFigure = $state(false)
+  let linked = $state(false)
+  let sheets = $state.raw<SheetMeta[]>()
   let saving = $state(false)
   let dirty = $state(false)
   let busy = $state(false)
   let exporting = $state(false)
+  let preparing = $state(false)
+  let exportButton: HTMLButtonElement
+  let exportList = $state<HTMLDivElement>()
+  const formats = [
+    { kind: 'pdf', name: 'PDF', icon: FileDown },
+    { kind: 'docx', name: 'Word document', icon: FileType },
+    { kind: 'txt', name: 'Plain text', icon: FileText },
+    { kind: 'html', name: 'Web page', icon: FileCode },
+    { kind: 'csv', name: 'CSV', icon: FileSpreadsheet },
+    { kind: 'md', name: 'Markdown', icon: FileText },
+    { kind: 'trail', name: 'Research trail', icon: BookOpen },
+    { kind: 'print', name: 'Print…', icon: Printer }
+  ] as const
   let printing = $state.raw<Note[]>([])
   let disposed = false
   let saveTask: Promise<void> | undefined
@@ -103,13 +139,16 @@
   }
   function count(e: Editor) {
     let cites = 0
+    let hasSource = false
     const items: typeof headings = []
     e.state.doc.descendants((node) => {
       if (node.type.name === 'heading')
         items.push({ id: node.attrs.id, level: node.attrs.level, text: node.textContent })
       else if (node.type.name === 'citation') cites++
+      else if (node.type.name === 'figure' && node.attrs.sheet_id) hasSource = true
     })
     headings = items
+    linked = hasSource
     citationCount = cites
   }
   function inspectEvidence(id: string) {
@@ -127,7 +166,12 @@
         const instance = new Editor({
           element: container,
           content: draft.content,
-          extensions: extensions(),
+          extensions: extensions({
+            source: (id) => (sheets ? (sheets.find((sheet) => sheet.id === id) ?? null) : undefined),
+            open: (id) => onopensheet(id),
+            update: updateFigure,
+            remove: removeFigure
+          }),
           enableContentCheck: true,
           editorProps: {
             attributes: {
@@ -187,7 +231,7 @@
         revision = draft.revision
         count(instance)
         const cursor = Number(localStorage.getItem(cursorKey))
-        if (cursor > 0 && cursor < instance.state.doc.content.size) {
+        if (!pendingFigure && cursor > 0 && cursor < instance.state.doc.content.size) {
           instance.commands.setTextSelection(cursor)
           requestAnimationFrame(() => {
             if (!disposed) {
@@ -238,6 +282,74 @@
     return () => {
       active = false
     }
+  })
+
+  $effect(() => {
+    void version
+    if (!linked) return
+    let current = true
+    const refresh = () =>
+      call<SheetMeta[]>('list_sheets')
+        .then((data) => {
+          if (current) sheets = data
+        })
+        .catch(fail)
+    void refresh()
+    window.addEventListener('focus', refresh)
+    return () => {
+      current = false
+      window.removeEventListener('focus', refresh)
+    }
+  })
+
+  function removeFigure(id: string) {
+    if (!editor || busy) return
+    const pos = findFigure(editor, id)
+    editor
+      .chain()
+      .focus()
+      .deleteRange({ from: pos, to: pos + 1 })
+      .run()
+  }
+
+  async function updateFigure(id: string, f: Figure) {
+    if (!editor || busy || !f.sheet_id || !f.range) return
+    const sheet = await call<Spreadsheet>('get_sheet', { id: f.sheet_id })
+    const { buildFigure } = await import('./sheets/figure')
+    const next = await buildFigure(sheet, f.range, f.kind)
+    if (disposed || busy) return
+    const pos = findFigure(editor, id)
+    // A concurrent restore or undo must never silently overwrite another snapshot.
+    if (!sameSnapshot(editor.state.doc.nodeAt(pos)!.attrs as Figure, f))
+      throw new Error('This figure changed. Select it again to update.')
+    editor.view.dispatch(editor.state.tr.setNodeMarkup(pos, undefined, { ...next, id }))
+    await flush()
+    notify('Updated to sheet revision ' + next.revision)
+  }
+
+  async function placeFigure(f: Figure, append = false) {
+    if (!editor || busy) return
+    showFigure = false
+    let existing = -1
+    if (append)
+      editor.state.doc.forEach((node, pos) => {
+        if (node.type.name === 'figure' && sameSnapshot(node.attrs as Figure, f)) existing = pos
+      })
+    if (existing >= 0) editor.chain().focus().setNodeSelection(existing).scrollIntoView().run()
+    else insertFigure(editor, f, append)
+    await flush()
+    notify(existing >= 0 ? 'This snapshot is already in the document.' : 'Figure inserted')
+  }
+
+  $effect(() => {
+    if (!editor || !pendingFigure) return
+    const item = $state.snapshot(pendingFigure)
+    untrack(
+      () =>
+        void placeFigure(item, true)
+          .catch(fail)
+          .finally(() => onfigureinserted?.())
+    )
   })
 
   function clearTimers() {
@@ -388,9 +500,40 @@
     }
   }
 
-  async function exportDraft(kind: 'md' | 'print' | 'trail' | 'recovery') {
-    if (!editor) return
+  async function toggleExports() {
+    exporting = !exporting
+    if (exporting) {
+      await tick()
+      exportList?.querySelector('button')?.focus()
+    }
+  }
+
+  function navigateFormats(event: KeyboardEvent) {
+    if (!exportList) return
+    const keys = ['ArrowUp', 'ArrowDown', 'Home', 'End']
+    if (!keys.includes(event.key)) return
+    event.preventDefault()
+    const options = Array.from(exportList.querySelectorAll('button'))
+    const index = options.indexOf(event.target as HTMLButtonElement)
+    const offset = event.key === 'ArrowUp' ? -1 : 1
+    options[
+      event.key === 'Home'
+        ? 0
+        : event.key === 'End'
+          ? options.length - 1
+          : (index + offset + options.length) % options.length
+    ].focus()
+  }
+
+  function closeExports() {
     exporting = false
+    exportButton?.focus()
+  }
+
+  async function exportDraft(kind: Format | 'md' | 'print' | 'trail' | 'recovery') {
+    if (!editor || preparing) return
+    closeExports()
+    preparing = true
     try {
       if (kind === 'recovery') {
         await download(
@@ -400,21 +543,42 @@
         return
       }
       await flush()
-      const trail = await call<Trail>('get_research_trail', { deadline_id })
+      if (disposed) return
+      const title = deadline.title
+      const source = editor.state.doc
+      const trail =
+        citationCount || kind === 'trail'
+          ? await call<Trail>('get_research_trail', { deadline_id })
+          : { citations: [], notes: [], activity: [] }
+      if (disposed) return
+      if (source !== editor.state.doc) throw new Error('The draft changed while exporting. Please try again.')
       if (kind === 'print') {
         printing = [...new Map(trail.citations.map((c) => [c.evidence_id, c.evidence])).values()]
         await tick()
+        await Promise.all(
+          Array.from(container.querySelectorAll('figure img'), (img) => (img as HTMLImageElement).decode())
+        )
         window.print()
-      } else {
+      } else if (kind === 'md' || kind === 'trail') {
         const text =
           kind === 'trail'
-            ? exportTrail(deadline.title, trail)
-            : '# ' + deadline.title + '\n\n' + editor.getMarkdown() + bibliography(trail) + '\n'
-        const name = deadline.title + (kind === 'trail' ? ' — Research trail' : '') + '.md'
+            ? exportTrail(title, trail) + figureTrail(source.toJSON())
+            : '# ' +
+              title +
+              '\n\n' +
+              (await (await import('./editor/exports-figures')).markdownWithFigures(editor)) +
+              bibliography(trail) +
+              '\n'
+        const name = title + (kind === 'trail' ? ' — Research trail' : '') + '.md'
         await download(name, new Blob([text], { type: 'text/markdown' }))
+      } else {
+        const { documentBlob } = await import('./editor/exports')
+        await download(title + '.' + kind, await documentBlob(kind, title, source.toJSON(), trail))
       }
     } catch (e) {
       fail(e)
+    } finally {
+      preparing = false
     }
   }
 </script>
@@ -422,7 +586,7 @@
 <svelte:window
   onkeydown={(e) => {
     if (e.key === 'Escape' && !document.querySelector('dialog[open]')) {
-      if (exporting) exporting = false
+      if (exporting) closeExports()
       else if (focusMode) focus()
       else if (pane.clientWidth <= 825) {
         panel = null
@@ -484,22 +648,59 @@
         <NotebookText size={16} /><span>Research</span>
       </button>
     {/if}
+    <button
+      type="button"
+      class="icon"
+      aria-label="Sheets for this deadline"
+      title="Sheets for this deadline"
+      onclick={onsheets}
+    >
+      <Sheet size={17} />
+    </button>
     <div class="export">
       <button
+        bind:this={exportButton}
+        disabled={!editor || busy || preparing}
+        aria-busy={preparing}
         class="icon"
         aria-label="Export"
-        title="Export"
+        title={preparing ? 'Preparing download…' : 'Export'}
         aria-expanded={exporting}
-        onclick={() => (exporting = !exporting)}
+        onclick={toggleExports}
       >
-        <Download size={17} /><ChevronDown size={11} />
+        {#if preparing}<LoaderCircle class="preparing" size={17} />{:else}<Download size={17} /><ChevronDown
+            size={11}
+          />{/if}
       </button>
       {#if exporting}
-        <button class="draft-cover" aria-label="Close export" onclick={() => (exporting = false)}></button>
-        <div class="export-list">
-          <button onclick={() => exportDraft('md')}><FileText size={15} /> Markdown</button>
-          <button onclick={() => exportDraft('print')}><Printer size={15} /> Print or save PDF</button>
-          <button onclick={() => exportDraft('trail')}><BookOpen size={15} /> Research trail</button>
+        <button class="draft-cover" aria-label="Close export" tabindex="-1" onclick={closeExports}></button>
+        <div
+          class="export-list downloads"
+          bind:this={exportList}
+          role="group"
+          aria-label="Download options"
+          onfocusout={(event) => {
+            if (event.relatedTarget && !exportList?.contains(event.relatedTarget as Node)) exporting = false
+          }}
+        >
+          {#each formats as format}
+            <button
+              onkeydown={navigateFormats}
+              class={{ separated: format.kind === 'trail' }}
+              onclick={() => exportDraft(format.kind)}
+              title={format.kind === 'csv'
+                ? 'Export tables, or the document outline when there are no tables'
+                : undefined}
+            >
+              <format.icon size={16} />
+              <span>{format.name}</span>
+              {#if format.kind !== 'print' && format.kind !== 'pdf' && format.kind !== 'csv'}
+                <span class="extension" aria-hidden="true">
+                  {format.kind === 'trail' ? 'md' : format.kind}
+                </span>
+              {/if}
+            </button>
+          {/each}
         </div>
       {/if}
     </div>
@@ -507,7 +708,12 @@
       {#if focusMode}<Minimize2 size={17} />{:else}<Maximize2 size={17} />{/if}
     </button>
   </header>
-  {#if editor && !focusMode}<Toolbar {editor} {stateVersion} onmenu={menuOpen} />{/if}
+  {#if editor && !focusMode}<Toolbar
+      {editor}
+      {stateVersion}
+      onmenu={menuOpen}
+      onfigure={() => (showFigure = true)}
+    />{/if}
   {#if saveError}
     <div class="draft-alert" role="alert">
       <span>{saveError}</span>
@@ -607,10 +813,19 @@
   </footer>
 </div>
 
+{#if showFigure && editor}
+  <FigureDialog
+    deadlineId={deadline_id}
+    onclose={() => (showFigure = false)}
+    oninsert={(f) => void placeFigure(f).catch(fail)}
+  />
+{/if}
+
 {#if menu && editor}
   <Insert
     {editor}
     mode={menu}
+    onfigure={() => (showFigure = true)}
     deadlineId={deadline_id}
     onclose={() => (menu = undefined)}
     oncite={cite}
@@ -631,3 +846,63 @@
     onopen={followReference}
   />
 {/if}
+
+<style>
+  .draft .export-list.downloads {
+    width: min(224px, calc(100cqw - 62px));
+    padding: 6px;
+    max-height: calc(100dvh - 92px);
+    overflow: auto;
+  }
+  .draft .downloads button {
+    padding: 8px 10px;
+    gap: 10px;
+    justify-content: flex-start;
+    color: var(--ink);
+  }
+  .downloads button :global(svg) {
+    color: var(--accent);
+  }
+  .downloads button:focus-visible {
+    outline-offset: -2px;
+  }
+  .downloads .extension {
+    margin-left: auto;
+    text-transform: uppercase;
+    font-size: 10px;
+    letter-spacing: 0.05em;
+    font-weight: 600;
+    color: var(--muted);
+  }
+  .downloads .separated {
+    margin-top: 9px;
+    position: relative;
+  }
+  .downloads .separated::before {
+    content: '';
+    position: absolute;
+    inset: -5px 8px auto;
+    height: 1px;
+    background: var(--line);
+  }
+  @keyframes spin {
+    to {
+      transform: rotate(360deg);
+    }
+  }
+  .export :global(.preparing) {
+    animation: spin 0.9s linear infinite;
+  }
+  @container (max-width:370px) {
+    .draft .draft-top .save-state {
+      font-size: 10px;
+    }
+    .draft .draft-top .icon,
+    .draft .draft-top .research-toggle {
+      width: 27px;
+    }
+    .export :global(svg + svg) {
+      display: none;
+    }
+  }
+</style>

@@ -27,6 +27,30 @@ fn receive(stream: &mut TcpStream, secret: &str, store: &Store) -> Result<Value>
     ensure!(req["token"] == secret, "Unauthorized");
     let action = text(&req, "action")?;
     let mut result = store.call(action, req["args"].clone(), "assistant")?;
+    // A client can start after a sheet was created. Ask an open app for the
+    // same calculation it uses on screen, without holding either DB lock.
+    if action == "read_sheet"
+        && result["values_available"] == false
+        && result["cells"].as_object().is_some_and(|m| !m.is_empty())
+    {
+        let id = text(&result, "id")?;
+        let _ = store
+            .changes
+            .send(json!({"action":"calculate_sheet","sheet_id":id}));
+        for delay in [45, 110, 220, 400] {
+            std::thread::sleep(Duration::from_millis(delay));
+            let ready: bool = store.read_lock()?.query_row(
+                "SELECT EXISTS(SELECT 1 FROM sheet_values v JOIN sheets s
+                  ON v.sheet_id=s.id AND v.revision=s.revision WHERE s.id=?)",
+                [id],
+                |row| row.get(0),
+            )?;
+            if ready {
+                break;
+            }
+        }
+        result = store.call(action, req["args"].clone(), "assistant")?;
+    }
     if matches!(
         action,
         "create_deadline" | "get_deadline" | "update_deadline"

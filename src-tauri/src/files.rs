@@ -2,25 +2,24 @@ use super::*;
 use base64::{engine::general_purpose::STANDARD, Engine};
 use chrono::Datelike;
 use rusqlite::{backup::Progress, MAIN_DB};
-use std::io::Write;
+use std::io::{Read, Write};
 
 fn decode(args: &Value) -> Result<Vec<u8>> {
-    let bytes = STANDARD.decode(text(args, "data")?)?;
+    // An empty draft can legitimately export to a zero-byte text file.
+    let bytes = STANDARD.decode(args["data"].as_str().context("Missing data")?)?;
     ensure!(
         bytes.len() <= 32 * 1024 * 1024,
         "Files must be 32 MB or smaller"
     );
     Ok(bytes)
 }
-fn name(args: &Value) -> Result<String> {
+fn name(args: &Value) -> Result<&str> {
     let filename = text(args, "name")?;
     ensure!(
-        filename.len() <= 250
-            && !filename.contains(['/', '\\', ':', '\0'])
-            && !filename.starts_with('.'),
+        !filename.contains(['/', '\\', ':', '\0']) && !filename.starts_with('.'),
         "Unsafe file name"
     );
-    Ok(filename.to_owned())
+    Ok(filename)
 }
 fn file_path(dir: &Path, id: &str) -> Result<PathBuf> {
     ensure!(
@@ -28,6 +27,32 @@ fn file_path(dir: &Path, id: &str) -> Result<PathBuf> {
         "Invalid attachment ID"
     );
     Ok(dir.join("attachments").join(id))
+}
+pub fn validate_image(db: &Connection, image: &Value) -> Result<()> {
+    let id = text(image, "id")?;
+    ensure!(
+        image.as_object().is_some_and(|obj| obj.len() == 2) && name(image)?.len() <= 250,
+        "Invalid image attachment"
+    );
+    ensure!(
+        db.prepare_cached("SELECT 1 FROM attachments WHERE id=?")?
+            .exists([id])?,
+        "Image attachment not found"
+    );
+    let dir = db
+        .path()
+        .and_then(|path| Path::new(path).parent())
+        .context("Missing image attachment directory")?;
+    let mut header = [0; 8];
+    File::open(file_path(dir, id)?)
+        .context("Image attachment not found")?
+        .read_exact(&mut header)
+        .context("Image is too short")?;
+    ensure!(
+        header == *b"\x89PNG\r\n\x1a\n" || header.starts_with(b"\xff\xd8\xff"),
+        "Pictures must be PNG or JPEG files"
+    );
+    Ok(())
 }
 fn hash(bytes: &[u8]) -> String {
     format!("{:x}", Sha256::digest(bytes))
@@ -46,6 +71,7 @@ fn put(dir: &Path, id: &str, bytes: &[u8]) -> Result<()> {
 }
 pub fn attach(dir: &Path, db: &Connection, args: &Value) -> Result<Value> {
     let name = name(args)?;
+    ensure!(name.len() <= 250, "Attachment name is too long");
     let bytes = decode(args)?;
     let id = hash(&bytes);
     put(dir, &id, &bytes)?;
@@ -64,14 +90,29 @@ pub fn read(dir: &Path, args: &Value) -> Result<Value> {
 pub fn export(dir: &Path, args: &Value) -> Result<Value> {
     let path = dir.join("exports");
     fs::create_dir_all(&path)?;
+    let filename = name(args)?;
+    // Leave room for the timestamp and uniqueness suffix on filesystems
+    // with 255-byte components, preserving the requested file extension.
+    let (stem, ext) = match filename.rfind('.') {
+        Some(i) if filename.len() - i <= 24 => filename.split_at(i),
+        _ => (filename, ""),
+    };
+    let filename = format!(
+        "{}{}",
+        &stem[..stem.floor_char_boundary(220 - ext.len())],
+        ext
+    );
     let file = path.join(format!(
-        "{}-{}",
+        "{}-{}-{}",
         Utc::now().format("%Y%m%d-%H%M%S-%3f"),
-        name(args)?
+        &uuid::Uuid::new_v4().simple().to_string()[..8],
+        filename
     ));
     let bytes = decode(args)?;
-    let mut f = File::create_new(&file)?;
+    let mut f = tempfile::NamedTempFile::new_in(&path)?;
     f.write_all(&bytes)?;
+    f.as_file().sync_all()?;
+    f.persist_noclobber(&file)?;
     Ok(json!({"path":file}))
 }
 fn ids(db: &Connection) -> Result<Vec<String>> {
@@ -82,7 +123,19 @@ fn ids(db: &Connection) -> Result<Vec<String>> {
     Ok(ids)
 }
 pub fn prune_unreferenced(dir: &Path, db: &Connection) -> Result<Vec<PathBuf>> {
-    let mut q=db.prepare("SELECT id FROM attachments EXCEPT SELECT json_extract(snapshot,'$.attachment.id') FROM evidence_revisions")?;
+    if !db.prepare_cached("SELECT 1 FROM attachments")?.exists([])? {
+        return Ok(vec![]);
+    }
+    // Scan immutable blocks, not just the current document: restoring an
+    // older revision must also restore the pictures that appeared in it.
+    let mut q = db.prepare(
+        r#"SELECT id FROM attachments
+           EXCEPT SELECT json_extract(snapshot,'$.attachment.id') FROM evidence_revisions
+           EXCEPT SELECT json_extract(c.value,'$.image.id')
+              FROM sheets s, json_each(s.cells) c WHERE instr(s.cells,'"image"')>0
+           EXCEPT SELECT json_extract(body,'$.attrs.image.id')
+              FROM document_blocks WHERE json_extract(body,'$.type')='figure'"#,
+    )?;
     let unused = q
         .query_map([], |r| r.get::<_, String>(0))?
         .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -140,8 +193,7 @@ pub fn snapshot(dir: &Path, db: &Connection, kind: &str) -> Result<Value> {
         fs::copy(src, &dst)?;
         ensure!(file_hash(&dst)? == *id, "Damaged attachment {id}");
     }
-    let manifest =
-        json!({"schema":1,"sha256":file_hash(&path)?,"attachments":attachments,"kind":kind});
+    let manifest = json!({"schema":schema_version(db)?,"sha256":file_hash(&path)?,"attachments":attachments,"kind":kind});
     fs::write(
         archive.join("manifest.json"),
         serde_json::to_vec_pretty(&manifest)?,
@@ -151,7 +203,7 @@ pub fn snapshot(dir: &Path, db: &Connection, kind: &str) -> Result<Value> {
     let mut result = json!({"name":name,"path":published});
     // The second directory is explicitly chosen by the owner. External
     // copies are independent and excluded from local retention pruning.
-    if kind != "before-restore" {
+    if matches!(kind, "auto" | "manual") {
         if let Some(secondary) = std::env::var_os("TAURIS_BACKUP_DIR").filter(|v| !v.is_empty()) {
             if let Err(err) = replicate(&published, Path::new(&secondary), &name, &attachments) {
                 result["warning"] =
@@ -226,12 +278,12 @@ pub fn restore(dir: &Path, db: &mut Connection, name: &str) -> Result<Value> {
     ensure!(snapshots(dir)?.iter().any(|v| v == name), "Unknown backup");
     let folder = dir.join("backups").join(name);
     let manifest: Value = serde_json::from_slice(&fs::read(folder.join("manifest.json"))?)?;
-    let path = folder.join("tauris.db");
+    let mut path = folder.join("tauris.db");
     ensure!(
-        manifest["schema"] == 1 && file_hash(&path)? == manifest["sha256"],
+        file_hash(&path)? == manifest["sha256"],
         "Backup checksum mismatch"
     );
-    let src = Connection::open_with_flags(&path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    let mut src = Connection::open_with_flags(&path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
     ensure!(
         src.query_row("PRAGMA integrity_check", [], |r| r.get::<_, String>(0))? == "ok",
         "Corrupted snapshot"
@@ -240,10 +292,21 @@ pub fn restore(dir: &Path, db: &mut Connection, name: &str) -> Result<Value> {
         !src.prepare("PRAGMA foreign_key_check")?.exists([])?,
         "Broken database references"
     );
+    let version = schema_version(&src)?;
     ensure!(
-        src.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))? == 1,
+        (1..=SCHEMA_VERSION).contains(&version) && manifest["schema"] == version,
         "Unsupported backup schema"
     );
+    // Upgrade a disposable copy before comparing schema and replacing the
+    // live database. Failure leaves the backup and live database unchanged.
+    let staging;
+    if version < SCHEMA_VERSION {
+        staging = tempfile::tempdir_in(dir)?;
+        path = staging.path().join("upgraded.db");
+        src.backup(MAIN_DB, &path, None)?;
+        src = Connection::open(&path)?;
+        migrate(&src, version)?;
+    }
     // A valid SQLite database could still be a backup of a different app.
     let mut tables=db.prepare("SELECT type,name,sql FROM sqlite_master WHERE sql IS NOT NULL AND name NOT LIKE 'sqlite_%'")?;
     let mut schema = tables.query([])?;
@@ -278,6 +341,7 @@ pub fn restore(dir: &Path, db: &mut Connection, name: &str) -> Result<Value> {
         put(dir, id, &fs::read(file_path(&folder, id)?)?)?;
     }
     let safety = snapshot(dir, db, "before-restore")?;
+    drop(src);
     db.restore(MAIN_DB, &path, None::<fn(Progress)>)?;
     Ok(json!({"previous":safety}))
 }

@@ -37,6 +37,8 @@
     type Theme,
     type Toast
   } from './api'
+  import type { Figure } from './sheets/figure'
+  import SheetIcon from '@lucide/svelte/icons/sheet'
   import mark from './mark.svg'
   import Dashboard from './Dashboard.svelte'
   import Library from './Library.svelte'
@@ -46,10 +48,28 @@
     { label: 'Today', icon: Sun },
     { label: 'Calendar', icon: CalendarDays },
     { label: 'Documents', icon: Files },
+    { label: 'Sheets', icon: SheetIcon },
     { label: 'Research', icon: BookOpen }
   ]
-  type Page = 'Today' | 'Calendar' | 'Documents' | 'Research' | 'Archive' | 'Settings' | 'Project' | 'Editor'
-  type Hit = { note_id?: string; deadline_id: string; title: string; snippet: string; kind: string }
+  type Page =
+    | 'Today'
+    | 'Calendar'
+    | 'Documents'
+    | 'Research'
+    | 'Archive'
+    | 'Settings'
+    | 'Project'
+    | 'Editor'
+    | 'Sheets'
+    | 'Sheet'
+  type Hit = {
+    sheet_id?: string
+    note_id?: string
+    deadline_id: string
+    title: string
+    snippet: string
+    kind: string
+  }
   type Alarm = { id: string; title: string; deadline_id: string; at: string; status: string }
   type Activity = { action: string; actor: string; created_at: string; deadline_id?: string }
   let page = $state<Page>('Today'),
@@ -61,6 +81,10 @@
   let deadline = $state<Deadline>(),
     editor = $state<{ flush: () => Promise<void> }>(),
     initialNote = $state<string>()
+  let pendingFigure = $state.raw<Figure>()
+  let sheetId = $state(''),
+    sheetDeadline = $state<Deadline>(),
+    sheetView = $state<{ flush: () => Promise<void> }>()
   let modal = $state<{ date: string; deadline?: Deadline }>()
   let popup = $state<'search' | 'activity' | 'project' | null>(null)
   let theme = $state<Theme>()
@@ -136,31 +160,47 @@
         ? (await call('native_status').catch(() => null))?.initial_id
         : location.hash.match(/^#deadline\/([a-f0-9-]+)$/)?.[1]
       if (initial) await open(initial)
+      else if (!native) await followSheetHash()
     } catch (e) {
       error = String(e)
     }
   }
   async function flush() {
     if (editor) await editor.flush()
+    if (sheetView) await sheetView.flush()
   }
-  async function go(target: Page, project?: string) {
+  async function go(target: Page, project?: string, link?: Deadline, id?: string) {
     try {
       await flush()
       if (project !== undefined) selectedProject = project
+      if (target === 'Sheets') sheetDeadline = link
+      if (target === 'Sheet' && id) sheetId = id
       focus = false
       mobile = false
       popup = null
       page = target
       if (target !== 'Editor') {
         deadline = undefined
-        if (!native && location.hash) history.replaceState(null, '', location.pathname)
+        if (!native && (location.hash || target === 'Sheet'))
+          history.replaceState(null, '', location.pathname + (target === 'Sheet' ? '#sheet/' + sheetId : ''))
       }
       if (panel) panel.scrollTop = 0
     } catch (e) {
       fail(e)
     }
   }
-  async function open(id: string, noteId?: string) {
+  async function followSheetHash() {
+    const id = location.hash.match(/^#sheet\/([a-f0-9-]+)$/)?.[1]
+    if (id) await openSheet(id)
+  }
+  function openSheet(id: string) {
+    return go('Sheet', undefined, undefined, id)
+  }
+  function openHit(hit: Hit) {
+    if (hit.sheet_id) return openSheet(hit.sheet_id)
+    return open(hit.deadline_id, hit.note_id)
+  }
+  async function open(id: string, noteId?: string, figure?: Figure) {
     try {
       await flush()
       const d = await call<Deadline>('get_deadline', { id })
@@ -168,6 +208,7 @@
       if (page !== 'Editor') last = page
       deadline = d
       initialNote = noteId
+      pendingFigure = figure
       await go('Editor')
       if (d.status === 'open') localStorage.setItem('last-open', d.id)
       if (!native) history.replaceState(null, '', '#deadline/' + id)
@@ -310,7 +351,7 @@
       (e.target as Element)?.closest('input,textarea,select,[contenteditable]')
     )
       return
-    if (e.key.toLowerCase() === 'n') {
+    if (page !== 'Sheet' && e.key.toLowerCase() === 'n') {
       e.preventDefault()
       create()
     }
@@ -337,6 +378,22 @@
       if ('Notification' in window && Notification.permission === 'granted')
         new Notification(event.title || 'Tauris', { body: event.body })
       notify([event.title, event.body].join(' · '))
+      return
+    }
+    if (event.sheet_id) {
+      if (
+        event.action === 'calculate_sheet' ||
+        (event.actor === 'assistant' && event.action === 'create_sheet')
+      ) {
+        const { cacheSheet } = await import('./sheets/results')
+        void cacheSheet(event.sheet_id).catch((e) => {
+          if (!String(e).includes('Revision conflict')) fail(e)
+        })
+        if (event.action === 'calculate_sheet') return
+        notify('ChatGPT created a sheet')
+      }
+      if (event.action === 'propose_sheet_edit') notify('New spreadsheet suggestion')
+      if (page === 'Sheets' || page === 'Editor' || event.actor === 'assistant') version++
       return
     }
     if (event.actor === 'user' && event.action === 'save_document') return
@@ -381,6 +438,7 @@
     const hash = () => {
       const id = location.hash.split('deadline/')[1]
       if (id) void open(id)
+      else void followSheetHash()
     }
     window.addEventListener('hashchange', hash)
     void init()
@@ -412,7 +470,10 @@
     </button>
     <nav>
       {#each navigation as item}
-        <button class={{ active: page === item.label }} onclick={() => go(item.label as Page)}>
+        <button
+          class={{ active: page === item.label || (page === 'Sheet' && item.label === 'Sheets') }}
+          onclick={() => go(item.label as Page)}
+        >
           <item.icon size={18} />{item.label}
         </button>
       {/each}
@@ -451,7 +512,7 @@
     <div class="local"><HardDrive size={15} /> Stored locally <span class="led"></span></div>
   </aside>
   <main>
-    {#if page !== 'Editor'}
+    {#if page !== 'Editor' && page !== 'Sheet'}
       <header class="topbar">
         <button
           class="icon desktop-toggle"
@@ -491,7 +552,7 @@
         </button>
       </header>
     {/if}
-    <div class={['pane', { writing: page === 'Editor' }]} bind:this={panel}>
+    <div class={['pane', { writing: page === 'Editor' || page === 'Sheet' }]} bind:this={panel}>
       {#if error}
         <div class="loader">
           <CircleAlert />{error}<button class="primary" onclick={() => location.reload()}>Retry</button>
@@ -537,8 +598,42 @@
               {version}
               {initialNote}
               onback={() => go(last)}
+              onsheets={() => go('Sheets', undefined, deadline)}
+              onopensheet={openSheet}
+              {pendingFigure}
+              onfigureinserted={() => (pendingFigure = undefined)}
               onedit={() => edit(deadline!)}
               onfocus={(value) => (focus = value)}
+            />
+          {/key}
+        {/await}
+      {:else if page === 'Sheets'}
+        {#await import('./sheets/Library.svelte') then { default: SheetLibrary }}
+          <SheetLibrary
+            {version}
+            linked={sheetDeadline}
+            onall={() => go('Sheets')}
+            onopen={openSheet}
+            ondoc={open}
+          />
+        {/await}
+      {:else if page === 'Sheet'}
+        {#await import('./sheets/Workspace.svelte') then { default: SheetWorkspace }}
+          {#key sheetId}
+            <SheetWorkspace
+              bind:this={sheetView}
+              id={sheetId}
+              onback={() => go('Sheets')}
+              ondoc={open}
+              onopen={openSheet}
+              onsend={(doc, fig) => open(doc, undefined, fig)}
+              {version}
+              onmenu={() => {
+                if (window.matchMedia('(max-width:850px)').matches) mobile = true
+                else collapsed = !collapsed
+              }}
+              {dark}
+              ontheme={() => setTheme(dark ? 'light' : 'dark')}
             />
           {/key}
         {/await}
@@ -614,13 +709,13 @@
     <form
       onsubmit={(e) => {
         e.preventDefault()
-        if (hits[0] && !finding) void open(hits[0].deadline_id, hits[0].note_id)
+        if (hits[0] && !finding) void openHit(hits[0])
       }}
     >
       <input
         class="palette-query"
         type="search"
-        placeholder="Search deadlines, writing and research…"
+        placeholder="Search deadlines, drafts, sheets and research…"
         bind:value={query}
       />
     </form>
@@ -629,8 +724,10 @@
         {query ? 'No matches found.' : 'Your latest drafts will appear here.'}
       </p>{/if}
     {#each hits as hit}
-      <button class="result" onclick={() => open(hit.deadline_id, hit.note_id)}>
-        <Files size={17} /><span><strong>{hit.title}</strong><small>{hit.snippet}</small></span><small>
+      <button class="result" onclick={() => openHit(hit)}>
+        {#if hit.sheet_id}<SheetIcon size={17} />{:else}<Files size={17} />{/if}<span>
+          <strong>{hit.title}</strong><small>{hit.snippet}</small>
+        </span><small>
           {hit.kind}
         </small>
       </button>

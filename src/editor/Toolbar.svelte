@@ -1,6 +1,7 @@
 <script lang="ts">
   import type { Editor } from '@tiptap/core'
   import {
+    Plus,
     Undo2,
     Redo2,
     ChevronDown,
@@ -22,10 +23,12 @@
   let {
     editor,
     stateVersion,
+    onfigure,
     onmenu
   }: {
     editor: Editor
     stateVersion: number
+    onfigure: () => void
     onmenu: (menu: 'link' | 'cite') => void
   } = $props()
 
@@ -96,6 +99,10 @@
 </script>
 
 <div class="toolbar">
+  <button aria-haspopup="dialog" title="Insert from Sheets or upload an image" onclick={onfigure}>
+    <Plus size={16} />Insert
+  </button>
+  <span></span>
   <button title="Undo" aria-label="Undo" onclick={() => editor.chain().focus().undo().run()}>
     <Undo2 size={16} />
   </button>

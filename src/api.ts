@@ -30,7 +30,14 @@ export type Settings = {
   path: string
   backup_error?: string
 }
-export type Change = { actor?: string; action: string; deadline_id?: string; title?: string; body?: string }
+export type Change = {
+  sheet_id?: string
+  actor?: string
+  action: string
+  deadline_id?: string
+  title?: string
+  body?: string
+}
 export const native = isTauri()
 
 export async function call<T = any>(action: string, args: Record<string, unknown> = {}): Promise<T> {
