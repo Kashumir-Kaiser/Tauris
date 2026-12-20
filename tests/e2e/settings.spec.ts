@@ -1,0 +1,43 @@
+import { test, expect } from '@playwright/test'
+
+// Playwright runs against a private, disposable Tauris workspace.
+test('preferences persist and restoring a snapshot always disables assistant access', async ({ page }) => {
+  await page.goto('/')
+  const settings = page.locator('nav').getByRole('button', { name: 'Settings', exact: true })
+  await settings.click()
+  const mcp = page.getByRole('switch', { name: 'MCP access' })
+  const dark = page.getByRole('button', { name: 'Dark', exact: true })
+  const light = page.getByRole('button', { name: 'Light', exact: true })
+  await dark.click()
+  await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark')
+  if (!(await mcp.isChecked())) await mcp.click()
+  await expect(mcp).toBeChecked()
+  await page.reload()
+  await settings.click()
+  await expect(mcp).toBeChecked()
+  await expect(dark).toHaveAttribute('aria-pressed', 'true')
+
+  await page.getByRole('button', { name: 'Back up now' }).click()
+  await expect(page.getByText(/^Saved to /)).toBeVisible()
+  await light.click()
+  await expect(page.locator('html')).toHaveAttribute('data-theme', 'light')
+  await page.locator('summary').filter({ hasText: 'Restore points' }).click()
+  const latest = page.getByRole('button', { name: 'Restore', exact: true }).first()
+  const dialog = page.getByRole('dialog', { name: 'Restore this workspace?' })
+  await latest.click()
+  await dialog.getByRole('button', { name: 'Cancel' }).click()
+  await expect(dialog).toBeHidden()
+  await expect(mcp).toBeChecked()
+  await latest.click()
+  await Promise.all([
+    page.waitForEvent('load'),
+    dialog.getByRole('button', { name: 'Restore backup' }).click()
+  ])
+  await settings.click()
+  await expect(mcp).not.toBeChecked()
+  await expect(dark).toHaveAttribute('aria-pressed', 'true')
+  await page.locator('summary').filter({ hasText: 'Restore points' }).click()
+  await expect(page.getByText(/· Before restore/).first()).toBeVisible()
+  await light.click()
+  await expect(page.locator('html')).toHaveAttribute('data-theme', 'light')
+})

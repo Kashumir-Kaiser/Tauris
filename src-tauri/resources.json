@@ -1,0 +1,9 @@
+{
+  "bundle": {
+    "resources": {
+      "../dist/": "dist/",
+      "../docs/MCP.md": "docs/MCP.md",
+      "../README.md": "README.md"
+    }
+  }
+}

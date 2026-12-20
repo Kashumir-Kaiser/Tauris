@@ -1,0 +1,478 @@
+<script lang="ts">
+  import { onMount, untrack } from 'svelte'
+  import { X, FileText, Paperclip, Download, NotebookPen, Quote, Clipboard } from '../icons'
+  import { call, notify, type Deadline } from '../api'
+  import { type Note, upload, downloadAttachment, timestamp, detail, fail } from './research'
+
+  let {
+    note,
+    deadlineId,
+    readonly = false,
+    onclose,
+    onsaved,
+    oncite,
+    onopen
+  }: {
+    note?: Note
+    deadlineId?: string
+    readonly?: boolean
+    onclose: () => void
+    onsaved: (n: Note) => void
+    oncite?: (n: Note) => void
+    onopen?: (id: string, block?: string) => void
+  } = $props()
+  const initial = untrack(() => note)
+  let dialog: HTMLDialogElement
+  let deadlines = $state<Deadline[]>([])
+  let deadline_id = $state(untrack(() => initial?.deadline_id ?? deadlineId ?? ''))
+  let title = $state(initial?.title ?? '')
+  let url = $state(initial?.url ?? '')
+  let author = $state(initial?.author ?? '')
+  let published = $state(initial?.published ?? '')
+  let quote = $state(initial?.quote ?? '')
+  let locator = $state(initial?.locator ?? '')
+  let body = $state(initial?.body ?? '')
+  let summary = $state(initial?.summary ?? '')
+  let tags = $state(initial?.tags.join(', ') ?? '')
+  let attachment = $state<Note['attachment']>(initial?.attachment ?? null)
+  let selectedFile = $state<File>()
+  let editing = $state(!initial)
+  let saving = $state(false)
+  let error = $state('')
+  let current = $state.raw<Note | undefined>(initial)
+  let historical = $derived(!!current && current.evidence_id !== note?.evidence_id)
+  async function readRevision(evidence_id: string) {
+    try {
+      current = await call<Note>('get_evidence', { evidence_id })
+    } catch (e) {
+      error = String(e)
+    }
+  }
+  let query = $state('')
+  let loaded = $state(false)
+
+  onMount(() => {
+    dialog.showModal()
+    if (initial && !initial.backlinks) {
+      call<Note>('get_evidence', { evidence_id: initial.evidence_id })
+        .then((n) => (current = n))
+        .catch(fail)
+    }
+  })
+  $effect(() => {
+    if (deadlineId || note) return
+    const search = query
+    let active = true
+    const timer = setTimeout(async () => {
+      try {
+        const list = await call<Deadline[]>('list_deadlines', {
+          status: 'all',
+          query: search,
+          sort: 'recent',
+          limit: 100
+        })
+        if (active) {
+          deadlines = list
+          deadline_id = list[0]?.id ?? ''
+          loaded = true
+        }
+      } catch (e) {
+        error = String(e)
+      }
+    }, 150)
+    return () => {
+      active = false
+      clearTimeout(timer)
+    }
+  })
+
+  async function save(event: SubmitEvent) {
+    event.preventDefault()
+    if (saving || !title.trim() || !deadline_id) return
+    error = ''
+    saving = true
+    try {
+      if (selectedFile) attachment = await upload(selectedFile)
+      const saved = await call<Note>('save_research_note', {
+        deadline_id,
+        id: note?.id,
+        revision: note?.revision,
+        title: title.trim(),
+        url: url.trim(),
+        author,
+        published,
+        quote,
+        locator,
+        body,
+        summary,
+        attachment,
+        tags: tags
+          .split(',')
+          .map((t) => t.trim())
+          .filter(Boolean)
+      })
+      onsaved(saved)
+      notify('Research note saved')
+    } catch (e) {
+      error = String(e)
+    } finally {
+      saving = false
+    }
+  }
+</script>
+
+<dialog
+  bind:this={dialog}
+  aria-labelledby="note-dialog-label"
+  oncancel={(event) => (saving ? event.preventDefault() : onclose())}
+>
+  <form onsubmit={save}>
+    <header>
+      <NotebookPen size={17} />
+      <strong id="note-dialog-label">
+        {editing
+          ? note
+            ? 'Edit research note'
+            : 'New research note'
+          : readonly
+            ? 'Cited evidence'
+            : 'Research note'}
+      </strong>
+      <button class="icon" type="button" aria-label="Close note" disabled={saving} onclick={onclose}>
+        <X size={18} />
+      </button>
+    </header>
+    <section>
+      {#if !editing && current}
+        <article>
+          <h2>{current.title}</h2>
+          {#if detail(current)}<p>{detail(current)}</p>{/if}
+          {#if current.url}
+            <button
+              type="button"
+              class="plain source"
+              title="Copy source link"
+              onclick={() =>
+                navigator.clipboard
+                  .writeText(current!.url)
+                  .then(() => notify('Link copied'))
+                  .catch(fail)}
+            >
+              <Clipboard size={14} />
+              {current.url}
+            </button>
+          {/if}
+          {#if current.quote}<blockquote>{current.quote}</blockquote>{/if}
+          {#if current.body}<h3>Personal notes</h3>
+            <p>{current.body}</p>{/if}
+          {#if current.summary}<h3>AI summary</h3>
+            <p>{current.summary}</p>{/if}
+          {#if current.attachment}
+            <button
+              type="button"
+              class="plain"
+              onclick={() => downloadAttachment(current!.attachment!).catch(fail)}
+            >
+              <Download size={15} />
+              {current.attachment.name}
+            </button>
+          {/if}
+          {#if current.tags.length}<p class="tags">{current.tags.map((t) => '#' + t).join('  ')}</p>{/if}
+          {#if current.backlinks?.length}
+            <h3>Referenced in</h3>
+            {#each current.backlinks as link}
+              <button
+                type="button"
+                class="plain"
+                disabled={!onopen}
+                onclick={() => onopen?.(link.deadline_id, link.block_id)}
+              >
+                <FileText size={14} />{link.title}
+              </button>
+            {/each}
+          {/if}
+          {#if current.history && current.history.length > 1}
+            <label>
+              Revision history
+              <select value={current.evidence_id} onchange={(e) => readRevision(e.currentTarget.value)}>
+                {#each current.history as row}
+                  <option value={row.evidence_id}>
+                    #{row.revision} · {timestamp(row.updated_at)} · {row.actor === 'assistant'
+                      ? 'ChatGPT'
+                      : 'You'}
+                  </option>
+                {/each}
+              </select>
+            </label>
+          {/if}
+          <small>
+            Revision {current.revision} · {current.actor === 'assistant' ? 'ChatGPT' : 'You'} · {timestamp(
+              current.updated_at
+            )}
+          </small>
+          {#if readonly || historical}<small>This snapshot is preserved even if the note changes.</small>{/if}
+        </article>
+      {:else}
+        {#if !note && !deadlineId}
+          <label>
+            Attach to a deadline
+            <input type="search" placeholder="Find a deadline…" bind:value={query} />
+            {#if deadlines.length}
+              <select bind:value={deadline_id} required>
+                {#each deadlines as d}<option value={d.id}>
+                    {d.title} · {d.due_local.slice(0, 10)}
+                  </option>{/each}
+              </select>
+            {:else if loaded}
+              <small>
+                {query ? 'No matching deadlines.' : 'Create a deadline first to start collecting research.'}
+              </small>
+            {/if}
+          </label>
+        {/if}
+        <label>
+          Title<input required maxlength="500" bind:value={title} placeholder="Source or note title" />
+        </label>
+        <label>
+          Source URL<input type="url" maxlength="2000" bind:value={url} placeholder="https://…" />
+        </label>
+        <div class="row">
+          <label>
+            Author<input maxlength="2000" bind:value={author} placeholder="Name or organization" />
+          </label>
+          <label>Published<input maxlength="2000" bind:value={published} placeholder="Date or year" /></label>
+        </div>
+        <label>
+          Exact quotation<textarea
+            rows="3"
+            bind:value={quote}
+            placeholder="Paste a passage exactly as it appears…"></textarea>
+        </label>
+        <label>
+          Page or section<input maxlength="2000" bind:value={locator} placeholder="Page 42, chapter 3…" />
+        </label>
+        <label>
+          Personal notes<textarea rows="4" bind:value={body} placeholder="What does this tell you?"
+          ></textarea>
+        </label>
+        {#if summary}<label>AI summary<textarea rows="4" bind:value={summary}></textarea></label>{/if}
+        <label>Tags<input bind:value={tags} placeholder="Separate tags with commas" /></label>
+        {#if selectedFile || attachment}
+          <div class="plain">
+            <Paperclip size={14} />
+            {selectedFile?.name ?? attachment?.name}
+            <button
+              class="icon"
+              type="button"
+              aria-label="Remove attachment"
+              onclick={() => {
+                selectedFile = undefined
+                attachment = null
+              }}
+            >
+              <X size={15} />
+            </button>
+          </div>
+        {:else}
+          <label class="file">
+            <Paperclip size={15} /> Attach a file<input
+              type="file"
+              onchange={(e) => (selectedFile = e.currentTarget.files?.[0])}
+            />
+          </label>
+        {/if}
+      {/if}
+    </section>
+    {#if error}<p class="error" role="alert">{error}</p>{/if}
+    <footer>
+      {#if editing}
+        <button type="button" class="secondary" disabled={saving} onclick={onclose}>Cancel</button>
+        <button class="primary" disabled={saving || !title.trim() || !deadline_id}>
+          {saving ? 'Saving…' : 'Save note'}
+        </button>
+      {:else if note}
+        {#if onopen && !deadlineId}
+          <button type="button" class="plain" onclick={() => onopen?.(note!.deadline_id)}>
+            <FileText size={15} /> Open draft
+          </button>
+        {/if}
+        {#if !readonly && !historical}
+          <button type="button" class="secondary" onclick={() => (editing = true)}>Edit note</button>
+        {/if}
+        {#if oncite}
+          <button type="button" class="primary" onclick={() => oncite?.(current!)}>
+            <Quote size={14} /> Insert citation
+          </button>
+        {:else}
+          <button type="button" class="primary" onclick={onclose}>Done</button>
+        {/if}
+      {/if}
+    </footer>
+  </form>
+</dialog>
+
+<style>
+  input::placeholder,
+  textarea::placeholder {
+    color: var(--muted);
+    opacity: 1;
+  }
+  dialog {
+    padding: 0;
+    width: min(570px, 94vw);
+    max-height: 94dvh;
+    margin: auto;
+    color: var(--ink);
+    background: var(--surface);
+    border: 1px solid var(--control-border);
+    border-radius: 16px;
+    box-shadow: 0 16px 60px rgb(0 0 0 / 20%);
+  }
+  dialog::backdrop {
+    background: var(--backdrop);
+  }
+  form,
+  section,
+  label {
+    display: flex;
+    flex-direction: column;
+  }
+  form {
+    max-height: 90dvh;
+  }
+  header,
+  footer,
+  .row,
+  .plain,
+  .file {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+  }
+  header,
+  footer {
+    padding: 15px 22px;
+  }
+  header {
+    border-bottom: 1px solid var(--line);
+    color: var(--accent);
+  }
+  header button {
+    margin-left: auto;
+  }
+  footer {
+    border-top: 1px solid var(--line);
+    justify-content: flex-end;
+    flex-wrap: wrap;
+  }
+  footer .plain {
+    margin-right: auto;
+  }
+  section {
+    padding: 20px 24px;
+    overflow: auto;
+    gap: 15px;
+  }
+  label {
+    gap: 6px;
+    flex: 1;
+    min-width: 0;
+    font-size: 12px;
+    font-weight: 600;
+  }
+  input,
+  textarea,
+  select {
+    font-family: inherit;
+    font-weight: 400;
+    font-size: 14px;
+    line-height: 1.5;
+    width: 100%;
+    padding: 9px 11px;
+    border: 1px solid var(--control-border);
+    border-radius: 7px;
+    background: var(--bg);
+    color: var(--ink);
+  }
+  option {
+    background: var(--surface);
+    color: var(--ink);
+  }
+  textarea {
+    resize: vertical;
+  }
+  .file {
+    cursor: pointer;
+    position: relative;
+    flex-direction: row;
+    color: var(--accent);
+    align-self: start;
+    font-size: 13px;
+    padding: 7px;
+  }
+  .file input {
+    position: absolute;
+    inset: 0;
+    opacity: 0;
+    cursor: pointer;
+  }
+  .file:focus-within {
+    outline: 2px solid var(--accent);
+  }
+  .plain {
+    font-size: 13px;
+    color: var(--accent);
+    padding: 6px 0;
+    text-align: left;
+    overflow-wrap: anywhere;
+  }
+  .plain :global(svg) {
+    flex: none;
+  }
+  .plain:not(:disabled):hover {
+    text-decoration: underline;
+  }
+  article {
+    overflow-wrap: anywhere;
+    line-height: 1.6;
+  }
+  article h2 {
+    font: 600 27px/1.2 var(--serif);
+    margin: 0 0 10px;
+  }
+  article h3 {
+    font-size: 12px;
+    margin: 20px 0 8px;
+    color: var(--muted);
+    letter-spacing: 0.04em;
+  }
+  article p {
+    white-space: pre-wrap;
+    margin: 6px 0 10px;
+  }
+  article .tags {
+    color: var(--accent);
+    font-size: 13px;
+  }
+  blockquote {
+    margin: 15px 0;
+    padding: 12px 16px;
+    border-left: 3px solid var(--accent);
+    background: var(--tint);
+    white-space: pre-wrap;
+    font: 400 17px/1.55 var(--serif);
+  }
+  small {
+    display: block;
+    color: var(--muted);
+    font-size: 12px;
+    font-weight: 400;
+    margin-top: 12px;
+  }
+  .error {
+    margin: 0;
+    padding: 10px 20px;
+    color: var(--danger);
+    font-size: 13px;
+  }
+</style>

@@ -2,3 +2,8 @@
 /src-tauri/target/
 /src-tauri/gen/
 .env
+
+/dist/
+/test-results/
+/playwright-report/
+__pycache__/

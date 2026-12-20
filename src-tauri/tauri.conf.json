@@ -3,13 +3,45 @@
   "productName": "Tauris",
   "version": "0.1.0",
   "identifier": "com.kashumirkaiser.tauris",
-  "build": { "frontendDist": "../src" },
+  "build": {
+    "beforeDevCommand": "npm run dev",
+    "devUrl": "http://127.0.0.1:1420",
+    "beforeBuildCommand": "npm run build",
+    "frontendDist": "../dist"
+  },
   "app": {
-    "withGlobalTauri": true,
-    "windows": [{ "title": "Tauris", "width": 840, "height": 560, "minWidth": 360, "minHeight": 420 }],
+    "windows": [
+      {
+        "label": "main",
+        "title": "Tauris",
+        "width": 1360,
+        "height": 890,
+        "minWidth": 400,
+        "minHeight": 520,
+        "visible": false,
+        "center": true,
+        "dragDropEnabled": false
+      }
+    ],
     "security": {
-      "csp": "default-src 'self'; connect-src ipc: http://ipc.localhost"
+      "capabilities": [
+        {
+          "identifier": "workspace",
+          "windows": ["main"],
+          "permissions": ["core:event:allow-listen", "core:event:allow-unlisten"]
+        }
+      ],
+      "csp": "default-src 'self'; connect-src 'self' ipc: http://ipc.localhost; style-src 'self' 'unsafe-inline'; font-src 'self' data:; img-src 'self' data: blob:; object-src 'none'; base-uri 'none'; form-action 'none'",
+      "devCsp": "default-src 'self'; connect-src 'self' ipc: http://ipc.localhost ws://127.0.0.1:1420; style-src 'self' 'unsafe-inline'; font-src 'self' data:; img-src 'self' data: blob:; object-src 'none'; base-uri 'none'; form-action 'none'",
+      "dangerousDisableAssetCspModification": ["style-src"]
     }
   },
-  "bundle": { "icon": ["icons/icon.png"] }
+  "plugins": {
+    "deep-link": { "desktop": { "schemes": ["tauris"] } }
+  },
+  "bundle": {
+    "active": true,
+    "icon": ["icons/icon.png", "icons/icon.ico"],
+    "shortDescription": "Personal deadlines, writing and research"
+  }
 }

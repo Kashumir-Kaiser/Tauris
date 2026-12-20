@@ -1,0 +1,112 @@
+import { invoke, isTauri } from '@tauri-apps/api/core'
+import { listen } from '@tauri-apps/api/event'
+
+export type Project = { id: string; name: string; color: string }
+export type Reminder = { before_minutes: number } | { at: string }
+export type Deadline = {
+  id: string
+  title: string
+  description: string
+  project: string
+  color: string
+  due_local: string
+  due_utc: string | null
+  timezone: string
+  updated_at: string
+  revision: number
+  document_id: string
+  word_target: number
+  word_count: number
+  reminders: Reminder[]
+  status: 'open' | 'completed' | 'archived' | 'trashed'
+  priority: 'normal' | 'high' | 'low'
+}
+export type Session = { id: string; deadline_id: string; title: string; start: string; end: string }
+export type Theme = 'light' | 'dark' | 'system'
+export type Settings = {
+  assistant: boolean
+  last_call: number
+  theme: Theme | null
+  path: string
+  backup_error?: string
+}
+export type Change = { actor?: string; action: string; deadline_id?: string; title?: string; body?: string }
+export const native = isTauri()
+
+export async function call<T = any>(action: string, args: Record<string, unknown> = {}): Promise<T> {
+  const payload = { operation_id: crypto.randomUUID(), ...args }
+  if (native) {
+    try {
+      return await invoke<T>('request', { action, args: payload })
+    } catch (e) {
+      throw new Error(String(e))
+    }
+  }
+  const response = await fetch('/api', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'X-Tauris': '1' },
+    body: JSON.stringify({ action, args: payload })
+  })
+  if (!response.ok) throw new Error('Tauris could not reach the local workspace (' + response.status + ').')
+  const { error, result } = await response.json()
+  if (error) throw new Error(error)
+  return result as T
+}
+
+export function watch(onchange: (change: Change) => void) {
+  if (native) {
+    const unlisten = listen<Change>('changed', (event) => onchange(event.payload))
+    return () => {
+      void unlisten.then((stop) => stop())
+    }
+  }
+  const stream = new EventSource('/changes')
+  stream.onmessage = (e) => onchange(JSON.parse(e.data))
+  stream.onopen = () => onchange({ action: 'refresh' })
+  return () => stream.close()
+}
+
+export type Toast = { message: string; error: boolean; undo?: () => void }
+export function notify(message: string, error = false, undo?: () => void) {
+  window.dispatchEvent(new CustomEvent<Toast>('tauris-toast', { detail: { message, error, undo } }))
+}
+export function fail(e: unknown) {
+  notify(e instanceof Error ? e.message : String(e), true)
+}
+
+export function dateKey(date: Date) {
+  const pad = (n: number) => String(n).padStart(2, '0')
+  return [date.getFullYear(), pad(date.getMonth() + 1), pad(date.getDate())].join('-')
+}
+export const dayOf = (day: string) => new Date(day.slice(0, 10) + 'T12:00:00')
+export function addDays(d: Date, n: number) {
+  const result = new Date(d)
+  result.setDate(d.getDate() + n)
+  return result
+}
+export function when(d: Deadline, today: string) {
+  const date = d.due_local.slice(0, 10),
+    t = dayOf(today)
+  let label =
+    date === today
+      ? 'Today'
+      : date === dateKey(addDays(t, 1))
+        ? 'Tomorrow'
+        : date === dateKey(addDays(t, -1))
+          ? 'Yesterday'
+          : dayOf(date).toLocaleDateString('en-US', {
+              month: 'short',
+              day: 'numeric',
+              year: date.slice(0, 4) !== today.slice(0, 4) ? 'numeric' : undefined
+            })
+  if (d.due_utc)
+    label +=
+      ' · ' +
+      new Date(d.due_utc).toLocaleTimeString('en-US', {
+        timeZone: d.timezone,
+        hour: 'numeric',
+        minute: '2-digit',
+        timeZoneName: d.timezone !== Intl.DateTimeFormat().resolvedOptions().timeZone ? 'short' : undefined
+      })
+  return label
+}

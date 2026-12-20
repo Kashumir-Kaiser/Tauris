@@ -1,0 +1,87 @@
+//! A loopback channel between the stdio child and the single local writer.
+//! A random capability in a private per-user directory rotates on every launch.
+use super::*;
+use std::{
+    io::{BufRead, BufReader, Read, Write},
+    net::{Ipv4Addr, TcpListener, TcpStream},
+    sync::Arc,
+    time::Duration,
+};
+
+fn socket(stream: &TcpStream) -> Result<()> {
+    stream.set_read_timeout(Some(Duration::from_secs(12)))?;
+    stream.set_write_timeout(Some(Duration::from_secs(12)))?;
+    Ok(())
+}
+fn decode(stream: &mut TcpStream, limit: u64) -> Result<Value> {
+    let mut line = String::new();
+    BufReader::new(stream.take(limit)).read_line(&mut line)?;
+    ensure!(
+        line.ends_with('\n'),
+        "Local connection interrupted or message too large"
+    );
+    Ok(serde_json::from_str(&line)?)
+}
+fn receive(stream: &mut TcpStream, secret: &str, store: &Store) -> Result<Value> {
+    let req = decode(stream, 1024 * 1024)?;
+    ensure!(req["token"] == secret, "Unauthorized");
+    let action = text(&req, "action")?;
+    let mut result = store.call(action, req["args"].clone(), "assistant")?;
+    if matches!(
+        action,
+        "create_deadline" | "get_deadline" | "update_deadline"
+    ) {
+        let id = text(&result, "id")?;
+        let url = match std::env::var("TAURIS_WEB_ORIGIN") {
+            Ok(origin) => format!("{origin}/#deadline/{id}"),
+            _ => format!("tauris://deadline/{id}"),
+        };
+        result["workspace_url"] = json!(url);
+    }
+    Ok(result)
+}
+
+pub fn start_bridge(store: Arc<Store>) -> Result<()> {
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
+    let port = listener.local_addr()?.port();
+    let token = uuid::Uuid::new_v4().to_string();
+    let mut info = tempfile::NamedTempFile::new_in(&store.dir)?;
+    serde_json::to_writer(&mut info, &json!({"port":port,"token":token}))?;
+    info.persist(store.dir.join("bridge.json"))?;
+    std::thread::Builder::new()
+        .name("mcp-bridge".into())
+        .spawn(move || {
+            for mut stream in listener.incoming().flatten() {
+                if socket(&stream).is_err() {
+                    continue;
+                }
+                let reply = match receive(&mut stream, &token, &store) {
+                    Ok(result) => json!({"result":result}),
+                    Err(e) => json!({"error":e.to_string()}),
+                };
+                let _ = writeln!(stream, "{reply}");
+            }
+        })?;
+    Ok(())
+}
+
+pub fn remote_call(action: &str, args: Value) -> Result<Value> {
+    let info: Value = serde_json::from_slice(
+        &fs::read(data_dir().join("bridge.json"))
+            .context("Start Tauris first and enable MCP access in Settings")?,
+    )?;
+    let port = u16::try_from(info["port"].as_u64().context("Invalid bridge port")?)?;
+    let mut stream =
+        TcpStream::connect((Ipv4Addr::LOCALHOST, port)).context("Tauris is not running")?;
+    socket(&stream)?;
+    writeln!(
+        stream,
+        "{}",
+        json!({"token":info["token"],"action":action,"args":args})
+    )?;
+    let mut response = decode(&mut stream, 32 * 1024 * 1024)?;
+    if let Some(err) = response["error"].as_str() {
+        bail!("{err}")
+    }
+    Ok(response["result"].take())
+}
