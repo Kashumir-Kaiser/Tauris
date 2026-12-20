@@ -6,8 +6,8 @@ The local app owns scheduling, writing and storage. A separate `tauris-mcp` exec
 
 1. The Debian package includes `/usr/bin/tauris-mcp`. The standalone browser archive includes `tauris-mcp` beside `tauris-web`. If you are working from source, build the adapter from the project root using the Rust and compiler prerequisites in the [README](../README.md).
 
-   ```sh
-   cargo build --release --no-default-features --locked --manifest-path src-tauri/Cargo.toml --bin tauris-mcp
+   ```bash
+   ./tauris.sh build mcp
    ```
 
 2. Use the absolute path to the packaged adapter or your compiled binary. Source builds place it at `src-tauri/target/release/tauris-mcp` on Linux or macOS and `src-tauri\target\release\tauris-mcp.exe` on Windows. Keep the binary in a location only trusted users can modify.
@@ -75,9 +75,8 @@ For long documents use `read_document` with `outline_only` set to true first, th
 
 ## Local integration test
 
-These commands build debug binaries and exercise the full stdio protocol against an isolated temporary workspace. The test never connects to ChatGPT and does not require an API key.
+With Rust and Python 3 installed, run the command below to build the test binaries and exercise the stdio protocol in a temporary workspace. This test runs locally without a ChatGPT connection or API key.
 
-```sh
-cargo build --locked --manifest-path src-tauri/Cargo.toml --bin tauris-web --bin tauris-mcp
-python3 tests/mcp_smoke.py
+```bash
+./tauris.sh test mcp
 ```

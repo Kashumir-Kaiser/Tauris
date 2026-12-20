@@ -10,7 +10,7 @@ export default defineConfig({
   timeout: 60_000,
   use: { baseURL, launchOptions: { executablePath: process.env.CHROMIUM_PATH }, trace: 'retain-on-failure' },
   webServer: {
-    command: 'cargo run --offline --locked --manifest-path src-tauri/Cargo.toml --bin tauris-web',
+    command: 'cargo run --locked --no-default-features --manifest-path src-tauri/Cargo.toml --bin tauris-web',
     url: baseURL,
     timeout: 240_000,
     env: {

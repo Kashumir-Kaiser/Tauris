@@ -1,7 +1,10 @@
 {
   "bundle": {
+    "licenseFile": "../LICENSE",
     "resources": {
       "../dist/": "dist/",
+      "../LICENSE": "LICENSE",
+      "../docs/guide.md": "docs/guide.md",
       "../docs/MCP.md": "docs/MCP.md",
       "../README.md": "README.md"
     }

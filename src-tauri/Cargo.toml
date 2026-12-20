@@ -5,6 +5,7 @@ edition = "2021"
 default-run = "tauris"
 description = "A local calendar, writing desk and research notebook"
 authors = ["Tauris"]
+license = "MIT"
 
 [features]
 default = ["desktop"]
