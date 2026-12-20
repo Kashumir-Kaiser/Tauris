@@ -13,7 +13,7 @@ fn decode(args: &Value) -> Result<Vec<u8>> {
     );
     Ok(bytes)
 }
-fn name(args: &Value) -> Result<&str> {
+pub(crate) fn name(args: &Value) -> Result<&str> {
     let filename = text(args, "name")?;
     ensure!(
         !filename.contains(['/', '\\', ':', '\0']) && !filename.starts_with('.'),
@@ -21,12 +21,14 @@ fn name(args: &Value) -> Result<&str> {
     );
     Ok(filename)
 }
-fn file_path(dir: &Path, id: &str) -> Result<PathBuf> {
+pub(crate) fn file_path(dir: &Path, id: &str) -> Result<PathBuf> {
     ensure!(
         id.len() == 64 && id.bytes().all(|b| b.is_ascii_hexdigit()),
         "Invalid attachment ID"
     );
-    Ok(dir.join("attachments").join(id))
+    let path = dir.join("attachments").join(id);
+    ensure!(!path.is_symlink(), "Invalid attachment path");
+    Ok(path)
 }
 pub fn validate_image(db: &Connection, image: &Value) -> Result<()> {
     let id = text(image, "id")?;
@@ -59,7 +61,7 @@ fn hash(bytes: &[u8]) -> String {
 }
 fn put(dir: &Path, id: &str, bytes: &[u8]) -> Result<()> {
     let target = file_path(dir, id)?;
-    if target.exists() && hash(&fs::read(&target)?) == id {
+    if target.exists() && file_hash(&target)? == id {
         return Ok(());
     }
     fs::create_dir_all(dir.join("attachments"))?;
@@ -83,14 +85,22 @@ pub fn attach(dir: &Path, db: &Connection, args: &Value) -> Result<Value> {
 }
 pub fn read(dir: &Path, args: &Value) -> Result<Value> {
     let id = text(args, "id")?;
-    let bytes = fs::read(file_path(dir, id)?)?;
+    let file = file_path(dir, id)?;
+    ensure!(
+        fs::metadata(&file)?.len() <= 32 * 1024 * 1024,
+        "Open large files from the source library"
+    );
+    let bytes = fs::read(file)?;
     ensure!(hash(&bytes) == id, "Attachment is damaged");
     Ok(json!({"data":STANDARD.encode(bytes)}))
 }
 pub fn export(dir: &Path, args: &Value) -> Result<Value> {
+    export_data(dir, name(args)?, &decode(args)?[..])
+}
+
+pub(crate) fn export_data(dir: &Path, filename: &str, mut input: impl Read) -> Result<Value> {
     let path = dir.join("exports");
     fs::create_dir_all(&path)?;
-    let filename = name(args)?;
     // Leave room for the timestamp and uniqueness suffix on filesystems
     // with 255-byte components, preserving the requested file extension.
     let (stem, ext) = match filename.rfind('.') {
@@ -108,9 +118,8 @@ pub fn export(dir: &Path, args: &Value) -> Result<Value> {
         &uuid::Uuid::new_v4().simple().to_string()[..8],
         filename
     ));
-    let bytes = decode(args)?;
     let mut f = tempfile::NamedTempFile::new_in(&path)?;
-    f.write_all(&bytes)?;
+    std::io::copy(&mut input, &mut f)?;
     f.as_file().sync_all()?;
     f.persist_noclobber(&file)?;
     Ok(json!({"path":file}))
@@ -131,6 +140,7 @@ pub fn prune_unreferenced(dir: &Path, db: &Connection) -> Result<Vec<PathBuf>> {
     let mut q = db.prepare(
         r#"SELECT id FROM attachments
            EXCEPT SELECT json_extract(snapshot,'$.attachment.id') FROM evidence_revisions
+           EXCEPT SELECT attachment_id FROM sources
            EXCEPT SELECT json_extract(c.value,'$.image.id')
               FROM sheets s, json_each(s.cells) c WHERE instr(s.cells,'"image"')>0
            EXCEPT SELECT json_extract(body,'$.attrs.image.id')
@@ -338,7 +348,18 @@ pub fn restore(dir: &Path, db: &mut Connection, name: &str) -> Result<Value> {
         );
     }
     for id in &files {
-        put(dir, id, &fs::read(file_path(&folder, id)?)?)?;
+        let target = file_path(dir, id)?;
+        if target.is_file() && file_hash(&target)? == *id {
+            continue;
+        }
+        // A book may be hundreds of MiB. Restore it with bounded memory.
+        let attachments = dir.join("attachments");
+        fs::create_dir_all(&attachments)?;
+        let mut staged = tempfile::NamedTempFile::new_in(attachments)?;
+        std::io::copy(&mut File::open(file_path(&folder, id)?)?, &mut staged)?;
+        staged.as_file().sync_all()?;
+        ensure!(file_hash(staged.path())? == *id, "Damaged backup file");
+        staged.persist(target)?;
     }
     let safety = snapshot(dir, db, "before-restore")?;
     drop(src);

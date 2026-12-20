@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onDestroy } from 'svelte'
-  import { call, type Deadline } from '../api'
+  import { call } from '../api'
+  import type { Item } from '../project'
   import Dialog from '../Dialog.svelte'
   import { ArrowLeft, ArrowRight, FileText, Search, Trash2 } from '../icons'
   import Upload from '@lucide/svelte/icons/upload'
@@ -28,8 +29,8 @@
     issue = $state('')
   let browse = $state(false),
     query = $state(''),
-    selected = $state<Deadline>()
-  let drafts = $state.raw<Deadline[]>([]),
+    selected = $state<Item>()
+  let drafts = $state.raw<Item[]>([]),
     pictures = $state.raw<PictureRef[]>([])
   const pageSize = 6
   let page = $state(0)
@@ -78,9 +79,8 @@
             }
             if (current) pictures = Array.from(found.values())
           } else {
-            const list = await call<Deadline[]>('list_deadlines', {
-              status: 'all',
-              sort: 'recent',
+            const list = await call<Item[]>('list_items', {
+              kind: 'document',
               query: term,
               limit: 40
             })

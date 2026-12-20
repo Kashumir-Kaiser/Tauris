@@ -39,10 +39,19 @@
   import { findFigure, insertFigure, sameSnapshot } from './editor/figure'
   import { figureTrail } from './editor/figure-media'
   import FigureDialog from './editor/FigureDialog.svelte'
+  import { connections, navigate } from './project'
+  import { highlight, selectionSegments } from './issues/anchors'
+  import type { Issue, Reference } from './issues/model'
+  import IssuePanel from './issues/IssuePanel.svelte'
+  import LinkPicker from './issues/LinkPicker.svelte'
+  import { MessageSquareText } from './icons'
   import './editor/editor.css'
 
   let {
     deadline,
+    issueId,
+    projectId,
+    locator,
     onedit,
     onsheets,
     onopensheet,
@@ -55,6 +64,9 @@
     onopen
   }: {
     deadline: Deadline
+    issueId?: string
+    projectId?: string
+    locator?: string
     onedit: () => void
     onopensheet: (id: string) => void
     pendingFigure?: Figure
@@ -67,7 +79,7 @@
     onopen?: (id: string) => void
   } = $props()
   type Menu = 'link' | 'block' | 'cite'
-  type Panel = 'notes' | 'suggestions' | 'history'
+  type Panel = 'notes' | 'suggestions' | 'history' | 'issues'
   const deadline_id = untrack(() => deadline.id)
   const cursorKey = 'tauris-cursor-' + deadline_id
   let container: HTMLDivElement
@@ -75,6 +87,10 @@
   let pane: HTMLDivElement
   let editor = $state.raw<Editor>()
   let stateVersion = $state(0)
+  let issuePanel = $state<IssuePanel>()
+  let issueRows = $state.raw<Issue[]>([])
+  let issueActive = $state<string>()
+  let linkPicker = $state(false)
   let showOutline = $state(false)
   let panel = $state<Panel | null>(null)
   let focusMode = $state(false)
@@ -116,11 +132,76 @@
   let refetch = $state(0)
 
   let due = $derived(
-    new Date(deadline.due_local.slice(0, 10) + 'T12:00').toLocaleDateString(undefined, {
-      month: 'short',
-      day: 'numeric'
-    }) + (deadline.due_local.length > 10 ? ' · ' + deadline.due_local.slice(11, 16) : '')
+    !deadline.due_local
+      ? ''
+      : new Date(deadline.due_local.slice(0, 10) + 'T12:00').toLocaleDateString(undefined, {
+          month: 'short',
+          day: 'numeric'
+        }) + (deadline.due_local.length > 10 ? ' · ' + deadline.due_local.slice(11, 16) : '')
   )
+
+  function openIssues() {
+    if (focusMode) focus()
+    if (pane.clientWidth < 1050) showOutline = false
+    panel = 'issues'
+  }
+
+  function openPicker() {
+    if (editor?.isActive('codeBlock'))
+      return notify('Move outside the code block to insert a workspace link.', true)
+    linkPicker = true
+  }
+  function linkItem(ref: Reference) {
+    linkPicker = false
+    editor?.chain().focus().insertContent({ type: 'internalLink', attrs: ref }).run()
+  }
+  function followItem(target: HTMLElement) {
+    const { kind, target: id, locator: where } = target.dataset
+    if (!kind || !id) return
+    if (kind === 'document' && id === deadline_id) {
+      if (where) jump(where)
+      else paper.scrollTop = 0
+    } else navigate(kind, id, where, projectId)
+  }
+  async function capture() {
+    if (!editor || busy) throw new Error('Wait for the document to load.')
+    const { doc, selection } = editor.state
+    const segments = selectionSegments(doc, selection)
+    await flush()
+    if (doc !== editor.state.doc) throw new Error('The document changed. Select the passage again.')
+    return { file_revision: revision, segments }
+  }
+  async function revealIssue(issue: Issue, explicit: boolean) {
+    if (explicit && pane.clientWidth <= 825) panel = null
+    await tick()
+    const target = container.querySelector('[data-issue="' + CSS.escape(issue.id) + '"]')
+    if (target) target.scrollIntoView({ block: 'center' })
+    else if (explicit) {
+      if (issue.stale) notify('Selection changed. Reattach the issue to the intended passage.')
+      else paper.scrollTop = 0
+    }
+  }
+  $effect(() => {
+    const instance = editor,
+      rows = issueRows,
+      current = issueActive
+    if (instance)
+      untrack(() =>
+        highlight(
+          instance,
+          rows.filter((i) => !i.stale),
+          current
+        )
+      )
+  })
+  $effect(() => {
+    const id = issueId
+    if (editor && issuePanel && id) untrack(() => issuePanel?.thread(id))
+  })
+  $effect(() => {
+    const block = locator
+    if (editor && block) untrack(() => jump(block))
+  })
 
   function toggle(p: Panel) {
     panel = panel === p ? null : p
@@ -180,9 +261,25 @@
               'aria-multiline': 'true',
               spellcheck: 'true'
             },
+            handleTextInput(view, from, to, text) {
+              if (text !== '[' && text !== '[[') return false
+              const cursor = view.state.doc.resolve(from)
+              if (from !== to || cursor.parent.type.spec.code) return false
+              if (text === '[') {
+                if (!cursor.nodeBefore?.text?.endsWith('[')) return false
+                view.dispatch(view.state.tr.delete(from - 1, from))
+              }
+              openPicker()
+              return true
+            },
             handleKeyDown(view, e) {
               if (e.isComposing) return false
-              const target = (e.target as HTMLElement).dataset.evidence
+              const element = e.target as HTMLElement
+              if (element.dataset.target && ['Enter', ' '].includes(e.key)) {
+                followItem(element)
+                return true
+              }
+              const target = element.dataset.evidence
               if (target && ['Enter', ' '].includes(e.key)) {
                 inspectEvidence(target)
                 return true
@@ -209,7 +306,18 @@
               return false
             },
             handleClick(_v, _p, e) {
-              const target = (e.target as HTMLElement).closest<HTMLElement>('[data-evidence]')
+              const element = e.target as HTMLElement
+              const linked = element.closest<HTMLElement>('[data-target]')
+              if (linked) {
+                followItem(linked)
+                return true
+              }
+              const issue = element.closest<HTMLElement>('[data-issue]')?.dataset.issue
+              if (issue) {
+                issuePanel?.thread(issue)
+                return true
+              }
+              const target = element.closest<HTMLElement>('[data-evidence]')
               if (!target?.dataset.evidence) return false
               inspectEvidence(target.dataset.evidence)
               return true
@@ -231,7 +339,13 @@
         revision = draft.revision
         count(instance)
         const cursor = Number(localStorage.getItem(cursorKey))
-        if (!pendingFigure && cursor > 0 && cursor < instance.state.doc.content.size) {
+        if (
+          !issueId &&
+          !locator &&
+          !pendingFigure &&
+          cursor > 0 &&
+          cursor < instance.state.doc.content.size
+        ) {
           instance.commands.setTextSelection(cursor)
           requestAnimationFrame(() => {
             if (!disposed) {
@@ -442,14 +556,28 @@
   }
   function followReference(id: string, block?: string) {
     evidence = undefined
-    if (id !== deadline_id) onopen?.(id)
-    else if (block) jump(block)
+    if (id !== deadline_id) {
+      if (block) navigate('document', id, block, projectId)
+      else onopen?.(id)
+    } else if (block) jump(block)
   }
-  function jump(id: string) {
+  function jump(id: string, from?: number, to?: number) {
     evidence = undefined
     if (pane.clientWidth <= 825) {
       panel = null
       showOutline = false
+    }
+    if (editor && from != null && to != null) {
+      const current = editor
+      current.state.doc.forEach((node, pos) => {
+        if (node.attrs.id === id && node.isTextblock && from >= 0 && from < to && to <= node.content.size)
+          current
+            .chain()
+            .focus()
+            .setTextSelection({ from: pos + 1 + from, to: pos + 1 + to })
+            .scrollIntoView()
+            .run()
+      })
     }
     container
       .querySelector<HTMLElement>('[data-id="' + CSS.escape(id) + '"]')
@@ -585,6 +713,15 @@
 
 <svelte:window
   onkeydown={(e) => {
+    if (
+      (e.ctrlKey || e.metaKey) &&
+      e.altKey &&
+      e.key.toLowerCase() === 'm' &&
+      !document.querySelector('dialog[open]')
+    ) {
+      e.preventDefault()
+      void issuePanel?.create()
+    }
     if (e.key === 'Escape' && !document.querySelector('dialog[open]')) {
       if (exporting) closeExports()
       else if (focusMode) focus()
@@ -599,9 +736,14 @@
 <div class="draft" bind:this={pane}>
   <header class="draft-top">
     <button class="icon" aria-label="Back" title="Back" onclick={onback}><ArrowLeft size={18} /></button>
-    <button class="draft-title" title="Edit deadline" onclick={onedit}>
+    <button
+      class="draft-title"
+      aria-label={deadline.due_local ? undefined : 'Edit document'}
+      title={deadline.due_local ? 'Edit deadline' : 'Edit document'}
+      onclick={onedit}
+    >
       <strong>{deadline.title}</strong>
-      <span><CalendarDays size={13} /> Due {due}</span>
+      {#if deadline.due_local}<span><CalendarDays size={13} /> Due {due}</span>{/if}
     </button>
     <span class={['save-state', { failed: !!saveError }]} aria-live="polite">
       {#if saveError}Save failed{:else if saving || dirty}Saving…{:else if editor}<CheckCheck size={15} /> Saved{:else}Loading…{/if}
@@ -639,6 +781,17 @@
         <Sparkles size={17} />{#if suggestions.length}<span>{suggestions.length}</span>{/if}
       </button>
       <button
+        class="icon suggest"
+        title="Issues"
+        aria-label="Issues"
+        aria-pressed={panel === 'issues'}
+        onclick={() => toggle('issues')}
+      >
+        <MessageSquareText size={17} />{#if issueRows.filter((i) => i.status !== 'resolved').length}<span>
+            {issueRows.filter((i) => i.status !== 'resolved').length}
+          </span>{/if}
+      </button>
+      <button
         class="research-toggle"
         title="Research"
         aria-label="Research"
@@ -651,8 +804,8 @@
     <button
       type="button"
       class="icon"
-      aria-label="Sheets for this deadline"
-      title="Sheets for this deadline"
+      aria-label={deadline.due_local ? 'Sheets for this deadline' : 'Sheets'}
+      title={deadline.due_local ? 'Sheets for this deadline' : 'Sheets'}
       onclick={onsheets}
     >
       <Sheet size={17} />
@@ -712,6 +865,12 @@
       {editor}
       {stateVersion}
       onmenu={menuOpen}
+      onissue={() => void issuePanel?.create()}
+      onlink={openPicker}
+      onconnections={() =>
+        void flush()
+          .then(() => connections('document', deadline_id, projectId))
+          .catch(fail)}
       onfigure={() => (showFigure = true)}
     />{/if}
   {#if saveError}
@@ -725,7 +884,7 @@
     </div>
   {/if}
   <div class="draft-layout">
-    {#if (showOutline || panel) && !focusMode}
+    {#if (showOutline || (panel && panel !== 'issues')) && !focusMode}
       <button
         class="draft-overlay"
         aria-label="Close panel"
@@ -750,7 +909,9 @@
     <div class="paper-scroll" bind:this={paper}>
       <div class="paper">
         <button class="edit-due" onclick={onedit}>
-          <CalendarDays size={13} /> Due {due}<PenLine size={13} />
+          {#if deadline.due_local}<CalendarDays size={13} /> Due {due}{:else}Edit document{/if}<PenLine
+            size={13}
+          />
         </button>
         <h1>{deadline.title}</h1>
         {#if loadError}<p role="alert">{loadError}</p>{/if}
@@ -767,13 +928,40 @@
         {/if}
       </div>
     </div>
-    {#if panel && !focusMode}
+    {#if editor}
+      <IssuePanel
+        bind:this={issuePanel}
+        kind="document"
+        fileId={deadline_id}
+        {projectId}
+        {version}
+        {revision}
+        open={panel === 'issues' && !focusMode}
+        onopen={openIssues}
+        onclose={() => (panel = null)}
+        {capture}
+        {flush}
+        jump={revealIssue}
+        onhighlights={(rows, active) => {
+          issueRows = rows
+          issueActive = active
+        }}
+      />
+    {/if}
+    {#if panel && panel !== 'issues' && !focusMode}
       <aside class="draft-panel">
         <button class="icon close-draft-panel" aria-label="Close sidebar" onclick={() => (panel = null)}>
           <X size={16} />
         </button>
         {#if panel === 'notes'}
-          <NoteList deadlineId={deadline_id} {version} {initialNote} oncite={cite} onopen={followReference} />
+          <NoteList
+            {projectId}
+            deadlineId={deadline_id}
+            {version}
+            {initialNote}
+            oncite={cite}
+            onopen={followReference}
+          />
         {:else}
           <Review
             deadlineId={deadline_id}
@@ -813,6 +1001,16 @@
   </footer>
 </div>
 
+{#if linkPicker}
+  <LinkPicker
+    {projectId}
+    onclose={() => {
+      linkPicker = false
+      editor?.commands.focus()
+    }}
+    onpick={linkItem}
+  />
+{/if}
 {#if showFigure && editor}
   <FigureDialog
     deadlineId={deadline_id}
@@ -825,6 +1023,8 @@
   <Insert
     {editor}
     mode={menu}
+    onlink={openPicker}
+    onissue={() => void issuePanel?.create()}
     onfigure={() => (showFigure = true)}
     deadlineId={deadline_id}
     onclose={() => (menu = undefined)}

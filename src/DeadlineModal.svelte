@@ -7,6 +7,7 @@
 
   let {
     deadline,
+    draft,
     date,
     project,
     projects,
@@ -14,6 +15,7 @@
     onsaved
   }: {
     deadline?: Deadline
+    draft?: Deadline
     date: string
     project?: string
     projects: Project[]
@@ -23,22 +25,28 @@
 
   const initial = untrack(() => ({
     old: deadline,
+    draft,
     due: deadline?.due_local ?? date,
-    project: deadline?.project || project || projects.find((p) => p.id === 'personal')?.name || 'Personal'
+    project:
+      deadline?.project ||
+      draft?.project ||
+      project ||
+      projects.find((p) => p.id === 'personal')?.name ||
+      'Personal'
   }))
   const localZone = Intl.DateTimeFormat().resolvedOptions().timeZone
   const zones: string[] = Intl.supportedValuesOf?.('timeZone') || []
   const presets = [0, 15, 30, 60, 120, 180, 360, 720, 1440, 2880, 4320, 10080]
   let dialog: HTMLDialogElement
   let name: HTMLInputElement
-  let title = $state(initial.old?.title || '')
+  let title = $state(initial.old?.title || initial.draft?.title || '')
   let due = $state(initial.due.slice(0, 10))
   let time = $state(initial.due.slice(11, 16))
   let timezone = $state(initial.old?.timezone || localZone)
   let chosen = $state(initial.project)
   let priority = $state(initial.old?.priority || 'normal')
   let description = $state(initial.old?.description || '')
-  let target = $state<number | undefined>(initial.old?.word_target || undefined)
+  let target = $state<number | undefined>(initial.old?.word_target || initial.draft?.word_target || undefined)
   let reminders = $state<Reminder[]>(initial.old?.reminders || defaults(!!initial.due.slice(11)))
   let custom = $state(!!initial.old)
   let adding = $state('')
@@ -132,6 +140,7 @@
     }
     if (adding && !addReminder()) return
     const args = {
+      document_id: initial.draft?.id,
       title: title.trim(),
       due_local: due + (time ? 'T' + time : ''),
       timezone: timezone.trim(),
@@ -173,12 +182,15 @@
     }}
   >
     <header>
-      <h2 id="deadline-form-title">{initial.old ? 'Edit deadline' : 'New deadline'}</h2>
+      <h2 id="deadline-form-title">
+        {initial.old ? 'Edit deadline' : initial.draft ? 'Add deadline to document' : 'New deadline'}
+      </h2>
       <button type="button" class="icon" aria-label="Close" onclick={close}><X size={17} /></button>
     </header>
     <div class="fields">
       <input
         class="title"
+        readonly={!!initial.draft}
         aria-label="Deadline title"
         placeholder="Deadline title"
         required
@@ -222,7 +234,7 @@
       <div class="pair">
         <label>
           Project
-          <select bind:value={chosen}>
+          <select disabled={!!initial.draft} bind:value={chosen}>
             {#if !projects.some((p) => p.name === initial.project)}<option>{initial.project}</option>{/if}
             {#each projects as p (p.id)}<option value={p.name}>{p.name}</option>{/each}
           </select>
@@ -246,7 +258,14 @@
           </select>
         </label>
         <label>
-          Word target<input type="number" min="0" step="1" placeholder="No target" bind:value={target} />
+          Word target<input
+            readonly={!!initial.draft}
+            type="number"
+            min="0"
+            step="1"
+            placeholder="No target"
+            bind:value={target}
+          />
         </label>
       </div>
       <fieldset>

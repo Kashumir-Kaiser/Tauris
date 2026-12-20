@@ -2,7 +2,11 @@ import { call, notify, native } from '../api'
 
 export interface Note {
   id: string
-  deadline_id: string
+  source_id?: string | null
+  source_page?: number | null
+  document_id?: string | null
+  project_id?: string | null
+  deadline_id: string | null
   title: string
   author: string
   published: string
@@ -20,7 +24,7 @@ export interface Note {
   history?: { revision: number; updated_at: string; actor: string; evidence_id: string }[]
   updated_at: string
   attachment: { id: string; name: string } | null
-  backlinks?: { deadline_id: string; title: string; block_id: string }[]
+  backlinks?: { document_id?: string | null; deadline_id: string | null; title: string; block_id: string }[]
 }
 export interface Trail {
   notes: Note[]

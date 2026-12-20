@@ -1,4 +1,7 @@
 <script lang="ts">
+  import MessageSquarePlus from '@lucide/svelte/icons/message-square-plus'
+  import Brackets from '@lucide/svelte/icons/brackets'
+  import Network from '@lucide/svelte/icons/network'
   import type { Editor } from '@tiptap/core'
   import {
     Plus,
@@ -24,11 +27,17 @@
     editor,
     stateVersion,
     onfigure,
+    onissue,
+    onlink,
+    onconnections,
     onmenu
   }: {
     editor: Editor
     stateVersion: number
     onfigure: () => void
+    onissue: () => void
+    onlink: () => void
+    onconnections: () => void
     onmenu: (menu: 'link' | 'cite') => void
   } = $props()
 
@@ -101,6 +110,15 @@
 <div class="toolbar">
   <button aria-haspopup="dialog" title="Insert from Sheets or upload an image" onclick={onfigure}>
     <Plus size={16} />Insert
+  </button>
+  <button title="Add issue (Ctrl + Alt + M)" aria-label="Add issue" onclick={onissue}>
+    <MessageSquarePlus size={16} />
+  </button>
+  <button title="Insert workspace link (&#91;&#91;)" aria-label="Insert workspace link" onclick={onlink}>
+    <Brackets size={16} />
+  </button>
+  <button title="Connections and backlinks" aria-label="Connections" onclick={onconnections}>
+    <Network size={16} />
   </button>
   <span></span>
   <button title="Undo" aria-label="Undo" onclick={() => editor.chain().focus().undo().run()}>

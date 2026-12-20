@@ -1,12 +1,15 @@
 <script lang="ts">
   import { onMount, untrack } from 'svelte'
   import { X, FileText, Paperclip, Download, NotebookPen, Quote, Clipboard } from '../icons'
-  import { call, notify, type Deadline } from '../api'
+  import { call, notify } from '../api'
+  import { connections, navigate, type Item } from '../project'
   import { type Note, upload, downloadAttachment, timestamp, detail, fail } from './research'
 
   let {
     note,
     deadlineId,
+    projectId,
+    prefill,
     readonly = false,
     onclose,
     onsaved,
@@ -15,6 +18,15 @@
   }: {
     note?: Note
     deadlineId?: string
+    projectId?: string
+    prefill?: {
+      source_id?: string
+      source_page?: number
+      title?: string
+      quote?: string
+      url?: string
+      locator?: string
+    }
     readonly?: boolean
     onclose: () => void
     onsaved: (n: Note) => void
@@ -22,15 +34,19 @@
     onopen?: (id: string, block?: string) => void
   } = $props()
   const initial = untrack(() => note)
+  const defaults = untrack(() => prefill)
   let dialog: HTMLDialogElement
-  let deadlines = $state<Deadline[]>([])
-  let deadline_id = $state(untrack(() => initial?.deadline_id ?? deadlineId ?? ''))
-  let title = $state(initial?.title ?? '')
-  let url = $state(initial?.url ?? '')
+  let documents = $state.raw<Item[]>([])
+  let document_id = $state(
+    untrack(() => (initial ? (initial.document_id ?? initial.deadline_id ?? '') : (deadlineId ?? '')))
+  )
+  const project_id = untrack(() => (initial ? (initial.project_id ?? undefined) : projectId || undefined))
+  let title = $state(initial?.title ?? defaults?.title ?? '')
+  let url = $state(initial?.url ?? defaults?.url ?? '')
   let author = $state(initial?.author ?? '')
   let published = $state(initial?.published ?? '')
-  let quote = $state(initial?.quote ?? '')
-  let locator = $state(initial?.locator ?? '')
+  let quote = $state(initial?.quote ?? defaults?.quote ?? '')
+  let locator = $state(initial?.locator ?? defaults?.locator ?? '')
   let body = $state(initial?.body ?? '')
   let summary = $state(initial?.summary ?? '')
   let tags = $state(initial?.tags.join(', ') ?? '')
@@ -60,20 +76,19 @@
     }
   })
   $effect(() => {
-    if (deadlineId || note) return
+    if (deadlineId || projectId || note) return
     const search = query
     let active = true
     const timer = setTimeout(async () => {
       try {
-        const list = await call<Deadline[]>('list_deadlines', {
-          status: 'all',
+        const list = await call<Item[]>('list_items', {
+          kind: 'document',
           query: search,
-          sort: 'recent',
           limit: 100
         })
         if (active) {
-          deadlines = list
-          deadline_id = list[0]?.id ?? ''
+          documents = list
+          document_id = list[0]?.id ?? ''
           loaded = true
         }
       } catch (e) {
@@ -88,13 +103,16 @@
 
   async function save(event: SubmitEvent) {
     event.preventDefault()
-    if (saving || !title.trim() || !deadline_id) return
+    if (saving || !title.trim() || (!document_id && !project_id)) return
     error = ''
     saving = true
     try {
       if (selectedFile) attachment = await upload(selectedFile)
       const saved = await call<Note>('save_research_note', {
-        deadline_id,
+        document_id: document_id || undefined,
+        source_id: note ? undefined : defaults?.source_id,
+        source_page: note ? undefined : defaults?.source_page,
+        project_id,
         id: note?.id,
         revision: note?.revision,
         title: title.trim(),
@@ -162,6 +180,23 @@
               {current.url}
             </button>
           {/if}
+          {#if current.source_id}
+            <button
+              type="button"
+              class="plain"
+              onclick={() => {
+                onclose()
+                navigate(
+                  'source',
+                  current!.source_id!,
+                  current!.locator || (current?.source_page ? 'Page ' + current.source_page : undefined),
+                  project_id
+                )
+              }}
+            >
+              <FileText size={14} />Open source
+            </button>
+          {/if}
           {#if current.quote}<blockquote>{current.quote}</blockquote>{/if}
           {#if current.body}<h3>Personal notes</h3>
             <p>{current.body}</p>{/if}
@@ -184,8 +219,14 @@
               <button
                 type="button"
                 class="plain"
-                disabled={!onopen}
-                onclick={() => onopen?.(link.deadline_id, link.block_id)}
+                onclick={() => {
+                  const target = link.document_id ?? link.deadline_id!
+                  if (onopen && deadlineId) onopen(target, link.block_id)
+                  else {
+                    onclose()
+                    navigate('document', target, link.block_id, project_id)
+                  }
+                }}
               >
                 <FileText size={14} />{link.title}
               </button>
@@ -213,19 +254,19 @@
           {#if readonly || historical}<small>This snapshot is preserved even if the note changes.</small>{/if}
         </article>
       {:else}
-        {#if !note && !deadlineId}
+        {#if !note && !deadlineId && !projectId}
           <label>
-            Attach to a deadline
-            <input type="search" placeholder="Find a deadline…" bind:value={query} />
-            {#if deadlines.length}
-              <select bind:value={deadline_id} required>
-                {#each deadlines as d}<option value={d.id}>
-                    {d.title} · {d.due_local.slice(0, 10)}
+            Attach to a document
+            <input type="search" placeholder="Find a document…" bind:value={query} />
+            {#if documents.length}
+              <select bind:value={document_id} required>
+                {#each documents as d}<option value={d.id}>
+                    {d.title}{d.due_local ? ' · ' + d.due_local.slice(0, 10) : ''}
                   </option>{/each}
               </select>
             {:else if loaded}
               <small>
-                {query ? 'No matching deadlines.' : 'Create a deadline first to start collecting research.'}
+                {query ? 'No matching documents.' : 'Create a document first to start collecting research.'}
               </small>
             {/if}
           </label>
@@ -287,13 +328,36 @@
     <footer>
       {#if editing}
         <button type="button" class="secondary" disabled={saving} onclick={onclose}>Cancel</button>
-        <button class="primary" disabled={saving || !title.trim() || !deadline_id}>
+        <button class="primary" disabled={saving || !title.trim() || (!document_id && !project_id)}>
           {saving ? 'Saving…' : 'Save note'}
         </button>
       {:else if note}
-        {#if onopen && !deadlineId}
-          <button type="button" class="plain" onclick={() => onopen?.(note!.deadline_id)}>
+        {#if !deadlineId && (note.document_id || note.deadline_id)}
+          <button
+            type="button"
+            class="plain"
+            onclick={() => {
+              const target = (note!.document_id ?? note!.deadline_id)!
+              if (onopen) onopen(target)
+              else {
+                onclose()
+                navigate('document', target, undefined, project_id)
+              }
+            }}
+          >
             <FileText size={15} /> Open draft
+          </button>
+        {/if}
+        {#if !historical && !readonly}
+          <button
+            type="button"
+            class="plain"
+            onclick={() => {
+              onclose()
+              connections('note', note!.id, project_id)
+            }}
+          >
+            Connections
           </button>
         {/if}
         {#if !readonly && !historical}

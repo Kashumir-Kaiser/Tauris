@@ -1,4 +1,5 @@
 """Run an isolated JSON-RPC round trip using the built Tauris host and MCP binaries."""
+import base64
 import http.client
 import json
 import os
@@ -141,6 +142,59 @@ def sheets(call, port, deadline):
     assert figure_attrs["formats"][1] == ["currency", "currency"]
 
 
+def projects(client, port):
+    call = client.call
+    project = ui(port, "save_project", name="Finance", color="#30846f")["id"]
+    doc = ui(port, "create_document", title="Valuation", project_id=project)["id"]
+    data = b"Annual sales total 125."
+    upload = ui(port, "begin_source_upload", name="Lecture.txt", size=len(data))["upload_id"]
+    ui(port, "append_source_chunk", upload_id=upload, offset=0, data=base64.b64encode(data).decode())
+    source = ui(port, "finish_source_upload", upload_id=upload, project_id=project)["id"]
+    ui(port, "index_source", id=source, pages=[dict(page=1, text=data.decode(), locator="Page 1")], done=True)
+    assert call("list_sources", project_id=project)["items"][0]["id"] == source
+    assert call("search_sources", query="annual sales", project_id=project)["items"][0]["page"] == 1
+    assert call("read_source", id=source, page=1)["pages"][0]["text"] == data.decode()
+    call("import_source", fails=True, project_id=project, operation_id="bad-import",
+         file={"file_id": "bad", "download_url": "file:///local.txt"})
+    note = call("save_research_note", operation_id="finance-note", project_id=project,
+                source_id=source, source_page=1, title="Lecture note", quote=data.decode())
+    assert call("search_research", project_id=project)["items"][0]["id"] == note["id"]
+    current = call("read_document", document_id=doc)
+    paragraph = {"type": "paragraph", "attrs": {"id": "sales"},
+                 "content": [{"type": "text", "text": "Sales are 150."}]}
+    saved = ui(port, "save_document", document_id=doc, revision=current["revision"],
+               content={"type": "doc", "content": [paragraph]})
+    issue = call("create_issue", operation_id="sales-issue", kind="document", file_id=doc,
+                 file_revision=saved["revision"], body="Check sales", links=[{"kind":"source","id":source,"locator":"Page 1"}],
+                 segments=[{"block_id":"sales","start":10,"end":13,"quote":"150"}])
+    iid = issue["id"]
+    ui(port, "set_focus", kind="issue", id=iid)
+    assert call("get_context")["focus"]["id"] == iid
+    assert call("list_issues",project_id=project)["items"][0]["id"] == iid
+    page = call("read_project", project_id=project)
+    assert {item["id"] for item in page["items"]} == {source,doc,note["id"],iid}
+    link = dict(operation_id="link-source",from_kind="document",from_id=doc,
+                to_kind="source",to_id=source,label="Checks",locator="Page 1")
+    assert call("link_items", **link) == call("link_items", **link)
+    assert doc in {item["id"] for item in call("get_connections",kind="source",id=source)["items"]}
+    context = call("get_issue_context",id=iid)
+    assert context["segments"][0]["quote"] == "150" and not context["stale"]
+    assert context["evidence"][0]["excerpt"] == data.decode()
+    assert context["workspace_url"].endswith(iid)
+    reply = dict(operation_id="answer-sales",id=iid,revision=issue["revision"],body="The lecture gives 125.")
+    assert call("reply_to_issue", **reply) == call("reply_to_issue", **reply)
+    assert len(call("get_issue_context",id=iid)["replies"]) == 1
+    call("update_issue", fails=True, id=iid, status="resolved", revision=2)
+    patch = call("propose_document_edit", operation_id="fix-sales", document_id=doc, issue_id=iid,
+                 revision=saved["revision"],mode="replace_selection",block_id="sales",
+                 original="150",text="125", **{"from":10,"to":13})
+    assert call("read_document",document_id=doc)["revision"] == saved["revision"]
+    ui(port,"review_suggestion",document_id=doc,id=patch["id"],accept=True)
+    edited = call("read_document",document_id=doc)["content"]["content"][0]["content"]
+    assert "".join(n["text"] for n in edited) == "Sales are 125."
+    assert call("get_issue_context",id=iid)["status"] != "resolved"
+
+
 def exercise(proc, port):
     client = Client(proc)
     hello = client.send("initialize", {
@@ -151,11 +205,19 @@ def exercise(proc, port):
     client.send("notifications/initialized", {}, notification=True)
     tools = client.send("tools/list", {})["result"]["tools"]
     advertised = {tool["name"] for tool in tools}
-    assert len(tools) == len(advertised) == 19
+    assert len(tools) == len(advertised) == 31
     writes = {tool["name"] for tool in tools if not tool["annotations"]["readOnlyHint"]}
     assert writes == {"create_deadline", "update_deadline", "save_research_note",
                       "propose_document_edit", "schedule_work_session", "create_sheet",
-                      "propose_sheet_edit"}, tools
+                      "propose_sheet_edit", "create_issue", "reply_to_issue", "import_source", "link_items"}, tools
+    file_tool = next(t for t in tools if t["name"] == "import_source")
+    assert file_tool["_meta"]["openai/fileParams"] == ["file"]
+    schema = file_tool["inputSchema"]
+    file = schema["properties"]["file"]
+    assert file["type"] == "object", file
+    assert set(file["required"]) == {"file_id", "download_url"}, file
+    assert set(file["properties"]) == {"file_id", "download_url", "mime_type", "file_name"}
+    assert all(value["type"] == "string" for value in file["properties"].values()), file
     assert not advertised.intersection({"save_document", "read_file", "set_preferences",
                                         "save_sheet", "delete_sheet", "review_sheet_suggestion"})
     call = client.call
@@ -212,9 +274,10 @@ def exercise(proc, port):
     page = call("list_deadlines", limit=1, offset=page["next_offset"])
     assert page["next_offset"] is None and page["items"][0]["id"] == second["id"]
     sheets(call, port, key)
+    projects(client, port)
     ui(port, "set_preferences", operation_id="disable", assistant=False)
     call("get_context", fails=True)
-    print(f"MCP smoke passed ({len(tools)} tools, replay, citations, sheet values, proposals, disconnect).")
+    print(f"MCP smoke passed ({len(tools)} tools, projects, highlights, evidence, sheet values, proposals, replay, disconnect).")
 
 
 def main():

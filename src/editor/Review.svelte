@@ -1,5 +1,6 @@
 <script lang="ts">
   import { Sparkles, History, Check, ArrowDown, RotateCcw } from '../icons'
+  import { navigate } from '../project'
   import { call } from '../api'
   import { type Suggestion, type Revision, type Draft, preview } from './document'
   import { timestamp, fail } from './research'
@@ -21,7 +22,7 @@
     busy: boolean
     onreview: (id: string, accept: boolean) => void
     onrestore: (draft: Draft) => void
-    onjump: (block: string) => void
+    onjump: (block: string, from?: number, to?: number) => void
   } = $props()
   let revisions = $state.raw<Revision[]>([])
   let selected = $state.raw<Draft>()
@@ -98,12 +99,27 @@
   {#each suggestions as s (s.id)}
     <article>
       <small>ChatGPT · {timestamp(s.created_at)}</small>
+      {#if s.issue_id}<button class="jump" onclick={() => navigate('issue', s.issue_id!)}>
+          Open linked issue
+        </button>{/if}
       {#if s.reason}<p>{s.reason}</p>{/if}
       {#if s.block_id}
-        <button class="jump" onclick={() => onjump(s.block_id!)}>
-          {s.mode === 'replace' ? 'Replace passage' : 'Insert after passage'}
+        <button
+          class="jump"
+          onclick={() =>
+            onjump(
+              s.block_id!,
+              s.revision === revision ? s.from : undefined,
+              s.revision === revision ? s.to : undefined
+            )}
+        >
+          {s.mode === 'replace_selection'
+            ? 'Replace selection'
+            : s.mode === 'replace'
+              ? 'Replace passage'
+              : 'Insert after passage'}
         </button>
-        <p class={{ old: s.mode === 'replace' }}>{s.original}</p>
+        <p class={{ old: s.mode.startsWith('replace') }}>{s.original}</p>
         <ArrowDown size={14} />
       {:else}
         <p>Append to the end of the draft</p>

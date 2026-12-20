@@ -24,11 +24,20 @@ fn show_window(app: &AppHandle) {
     }
 }
 
-fn deadline_link(url: &tauri::Url) -> Option<String> {
+fn workspace_link(url: &tauri::Url) -> Option<String> {
     // Links have exactly one behavior. Never route URL components to a command.
-    let raw = url.as_str().strip_prefix("tauris://deadline/")?;
+    let (kind, raw) = url.as_str().strip_prefix("tauris://")?.split_once('/')?;
+    if !matches!(
+        kind,
+        "deadline" | "document" | "sheet" | "source" | "project" | "issue" | "note"
+    ) {
+        return None;
+    }
+    if kind == "project" && raw == "personal" {
+        return Some("project/personal".into());
+    }
     let id = uuid::Uuid::parse_str(raw).ok()?.to_string();
-    (raw == id).then_some(id)
+    (raw == id).then(|| format!("{kind}/{id}"))
 }
 
 struct InitialLink(Mutex<Option<String>>);
@@ -39,13 +48,13 @@ fn install_links(app: &AppHandle) -> anyhow::Result<()> {
         .get_current()?
         .iter()
         .flatten()
-        .find_map(deadline_link);
+        .find_map(workspace_link);
     app.manage(InitialLink(Mutex::new(id)));
     let handle = app.clone();
     app.deep_link().on_open_url(move |event| {
-        if let Some(id) = event.urls().iter().find_map(deadline_link) {
+        if let Some(id) = event.urls().iter().find_map(workspace_link) {
             show_window(&handle);
-            let _ = handle.emit("open-deadline", id);
+            let _ = handle.emit("open-item", id);
         }
     });
     Ok(())
@@ -59,7 +68,7 @@ fn desktop_status(app: &AppHandle) -> anyhow::Result<Value> {
     Ok(json!({
         "notifications": notifications,
         "autostart": app.autolaunch().is_enabled()?,
-        "initial_id":app.state::<InitialLink>().0.lock().unwrap_or_else(|e|e.into_inner()).take()
+        "initial_target":app.state::<InitialLink>().0.lock().unwrap_or_else(|e|e.into_inner()).take()
     }))
 }
 
@@ -286,18 +295,32 @@ mod tests {
     use super::*;
 
     #[test]
-    fn accepts_only_direct_canonical_deadline_links() {
+    fn accepts_only_direct_canonical_workspace_links() {
         let id = uuid::Uuid::new_v4().to_string();
         let link = format!("tauris://deadline/{id}");
-        assert_eq!(deadline_link(&link.parse().unwrap()), Some(id.clone()));
+        for kind in [
+            "deadline", "document", "sheet", "source", "project", "issue", "note",
+        ] {
+            let route = format!("{kind}/{id}");
+            assert_eq!(
+                workspace_link(&format!("tauris://{route}").parse().unwrap()),
+                Some(route)
+            );
+        }
+        assert_eq!(
+            workspace_link(&"tauris://project/personal".parse().unwrap()),
+            Some("project/personal".to_string())
+        );
         for invalid in [
             format!("{link}?action=delete"),
             format!("tauris://files/{id}"),
             format!("https://deadline/{id}"),
             format!("{link}/edit"),
             "tauris://deadline/foo".into(),
+            "tauris://source/personal".into(),
+            format!("tauris://issue/{id}#resolve"),
         ] {
-            assert!(deadline_link(&invalid.parse().unwrap()).is_none());
+            assert!(workspace_link(&invalid.parse().unwrap()).is_none());
         }
     }
 

@@ -1,6 +1,10 @@
 <script lang="ts">
-  import { onMount, tick } from 'svelte'
+  import { onMount, tick, untrack } from 'svelte'
   import { call, fail, notify, type Deadline } from '../api'
+  import { connections, type Item } from '../project'
+  import { MessageSquareText } from '../icons'
+  import IssuePanel from '../issues/IssuePanel.svelte'
+  import type { Issue } from '../issues/model'
   import { download } from '../editor/research'
   import {
     ArrowLeft,
@@ -26,6 +30,9 @@
 
   let {
     id,
+    issueId,
+    projectId,
+    locator,
     version,
     onback,
     onopen,
@@ -36,6 +43,9 @@
     onmenu
   }: {
     id: string
+    issueId?: string
+    projectId?: string
+    locator?: string
     version: number
     onback: () => void
     onopen: (id: string) => void
@@ -45,10 +55,16 @@
     ontheme: () => void
     onmenu: () => void
   } = $props()
-  type Suggestion = { id: string; revision: number; changes: Record<string, string>; reason: string }
+  type Suggestion = {
+    id: string
+    issue_id?: string | null
+    revision: number
+    changes: Record<string, string>
+    reason: string
+  }
   let sheet = $state.raw<Sheet>(),
     base: Sheet,
-    grid = $state<{ commit: () => void; resetHistory: () => void; isEditing: () => boolean }>()
+    grid = $state<Grid>()
   let persisted = $state(''),
     loadError = $state(''),
     err = $state(''),
@@ -60,10 +76,37 @@
     inFlight: Promise<void> | undefined,
     timer: number
   let suggestions = $state.raw<Suggestion[]>([]),
-    deadlines = $state.raw<Deadline[]>([]),
+    deadlines = $state.raw<(Deadline | Item)[]>([]),
     query = $state('')
   let issue = $state(''),
     sending = $state.raw<Figure>()
+  let issuePanel = $state<IssuePanel>()
+  let issueRows = $state.raw<Issue[]>([])
+  let issueActive = $state<string>()
+  let showIssues = $state(false)
+  let workspace = $state<HTMLDivElement>()
+  function openIssue(id?: string) {
+    if (id) issuePanel?.thread(id)
+    else void issuePanel?.create()
+  }
+  async function capture() {
+    if (!grid || !sheet) throw new Error('Wait for the sheet to load.')
+    const range = grid.selectedRange()
+    await flush()
+    return { file_revision: sheet.revision, range }
+  }
+  function jump(row: Issue, explicit: boolean) {
+    if (explicit && workspace && workspace.clientWidth <= 825) showIssues = false
+    if (row.range) grid?.goTo(row.range)
+  }
+  $effect(() => {
+    const target = issueId
+    if (issuePanel && target) untrack(() => issuePanel?.thread(target))
+  })
+  $effect(() => {
+    const range = locator
+    if (grid && range) untrack(() => grid?.goTo(range))
+  })
   const downloads: [SheetFormat, string, string][] = [
     ['xlsx', 'Excel workbook', 'Formulas, results and formatting'],
     ['pdf', 'PDF document', 'Printable table'],
@@ -166,6 +209,7 @@
       const { cells, widths, deadline_id } = sheet
       const s = await call<Sheet>('create_sheet', {
         title: sheet.title + ' copy',
+        project_id: projectId || undefined,
         deadline_id,
         cells,
         widths,
@@ -192,15 +236,18 @@
     if (dialog !== 'link' && dialog !== 'send') return
     let active = true
     const term = query
+    const toDraft = dialog === 'send'
     const handle = setTimeout(
       async () => {
         try {
-          const docs = await call<Deadline[]>('list_deadlines', {
-            query: term,
-            status: 'all',
-            sort: 'recent',
-            limit: 60
-          })
+          const docs = toDraft
+            ? await call<Item[]>('list_items', { kind: 'document', query: term, limit: 60 })
+            : await call<Deadline[]>('list_deadlines', {
+                query: term,
+                status: 'all',
+                sort: 'recent',
+                limit: 60
+              })
           if (active) deadlines = docs
         } catch (e) {
           if (active) issue = String(e)
@@ -254,7 +301,7 @@
       fail(e)
     }
   }
-  function choose(d: Deadline | null) {
+  function choose(d: Deadline | Item | null) {
     if (dialog === 'send' && d && sending) onsend(d.id, sending)
     else change({ deadline_id: d?.id ?? null, deadline_title: d?.title ?? null })
     dialog = null
@@ -297,6 +344,15 @@
   })
 </script>
 
+<svelte:window
+  onkeydown={(e) => {
+    if (document.querySelector('dialog[open]')) return
+    if ((e.ctrlKey || e.metaKey) && e.altKey && e.key.toLowerCase() === 'm') {
+      e.preventDefault()
+      openIssue()
+    } else if (e.key === 'Escape' && showIssues) showIssues = false
+  }}
+/>
 <svelte:head><title>{sheet?.title ?? 'Sheet'} · Tauris</title></svelte:head>
 {#if !sheet}
   <div class="loader">
@@ -305,7 +361,7 @@
       </button>{/if}
   </div>
 {:else}
-  <div class="workspace">
+  <div class="workspace" bind:this={workspace}>
     <header>
       <button class="icon menu" title="Toggle navigation" aria-label="Toggle navigation" onclick={onmenu}>
         <PanelLeft size={18} />
@@ -353,6 +409,17 @@
       </button>
       <button
         class="icon"
+        title="Issues"
+        aria-label="Issues"
+        aria-pressed={showIssues}
+        onclick={() => (showIssues = !showIssues)}
+      >
+        <MessageSquareText size={17} />{#if issueRows.some((i) => i.status !== 'resolved')}<b>
+            {issueRows.filter((i) => i.status !== 'resolved').length}
+          </b>{/if}
+      </button>
+      <button
+        class="icon"
         title="Suggested edits"
         aria-label="Suggested edits"
         onclick={() => show('review')}
@@ -373,7 +440,42 @@
         </button>
       </div>
     {/if}
-    <Grid {sheet} onedit={change} bind:this={grid} onsave={flush} onsend={send} />
+    <div class="body">
+      <div class="grid">
+        <Grid
+          {sheet}
+          onedit={change}
+          bind:this={grid}
+          onsave={flush}
+          onsend={send}
+          {issueRows}
+          {issueActive}
+          onissue={openIssue}
+          onconnections={() =>
+            void flush()
+              .then(() => connections('sheet', id, projectId))
+              .catch(fail)}
+        />
+      </div>
+      <IssuePanel
+        bind:this={issuePanel}
+        kind="sheet"
+        fileId={id}
+        {projectId}
+        {version}
+        revision={sheet.revision}
+        open={showIssues}
+        onopen={() => (showIssues = true)}
+        onclose={() => (showIssues = false)}
+        {capture}
+        {flush}
+        {jump}
+        onhighlights={(rows, active) => {
+          issueRows = rows
+          issueActive = active
+        }}
+      />
+    </div>
   </div>
 {/if}
 {#if dialog}
@@ -400,6 +502,15 @@
       {#each suggestions as s}
         <div class="proposal">
           <h3>ChatGPT · Revision {s.revision}</h3>
+          {#if s.issue_id}<button
+              class="secondary"
+              onclick={() => {
+                dialog = null
+                openIssue(s.issue_id!)
+              }}
+            >
+              Open linked issue
+            </button>{/if}
           <p>{s.reason || 'Review these proposed cell changes.'}</p>
           {#each Object.entries(s.changes) as [key, raw]}
             <div class="diff">
@@ -437,22 +548,45 @@
       {/if}
       <label class="search">
         <Search size={16} /><input
-          placeholder="Find a deadline"
-          aria-label="Find a deadline"
+          placeholder={dialog === 'send' ? 'Find a document' : 'Find a deadline'}
+          aria-label={dialog === 'send' ? 'Find a document' : 'Find a deadline'}
           bind:value={query}
         />
       </label>
       {#each deadlines.filter((d) => d.id !== sheet?.deadline_id) as d}
         <button class="result" onclick={() => choose(d)}>
-          <FileText size={16} /><span>{d.title}<small>{d.project} · {d.due_local.slice(0, 10)}</small></span>
+          <FileText size={16} /><span>
+            {d.title}<small>
+              {'project' in d ? d.project + ' · ' : ''}{d.due_local?.slice(0, 10) || 'Document'}
+            </small>
+          </span>
         </button>
-      {:else}<p class="muted">No other deadlines found.</p>{/each}
+      {:else}<p class="muted">No other {dialog === 'send' ? 'documents' : 'deadlines'} found.</p>{/each}
     {/if}
     {#if issue}<p class="error" role="alert">{issue}</p>{/if}
   </Dialog>
 {/if}
 
 <style>
+  .body {
+    position: relative;
+    display: flex;
+    flex: 1;
+    min-height: 0;
+    min-width: 0;
+    container-type: inline-size;
+  }
+  .grid {
+    display: flex;
+    flex-direction: column;
+    flex: 1;
+    min-height: 0;
+    min-width: 0;
+  }
+  .icon[aria-pressed='true'] {
+    background: var(--tint);
+    color: var(--accent);
+  }
   .workspace {
     height: 100%;
     display: flex;
@@ -572,6 +706,17 @@
   }
   .error {
     margin-top: 12px;
+  }
+  @media (max-width: 445px) {
+    header .icon {
+      width: 27px;
+    }
+    header .theme {
+      display: none;
+    }
+    header > :global(svg) {
+      display: none;
+    }
   }
   @media (max-width: 720px) {
     .doc span,

@@ -12,6 +12,8 @@
     onclose,
     oncite,
     onfigure,
+    onlink,
+    onissue,
     onresearch
   }: {
     editor: Editor
@@ -20,6 +22,8 @@
     onclose: () => void
     oncite: (note: Note) => void
     onfigure: () => void
+    onlink: () => void
+    onissue: () => void
     onresearch: () => void
   } = $props()
   let dialog: HTMLDialogElement
@@ -41,6 +45,8 @@
       label: 'Table',
       run: () => editor.chain().focus().insertTable({ rows: 3, cols: 3, withHeaderRow: true }).run()
     },
+    { label: 'Add issue', run: () => onissue() },
+    { label: 'Workspace link', run: () => onlink() },
     { label: 'Figure · Chart, table or image', run: () => onfigure() },
     { label: 'Code block', run: () => editor.chain().focus().toggleCodeBlock().run() },
     { label: 'Horizontal rule', run: () => editor.chain().focus().setHorizontalRule().run() },

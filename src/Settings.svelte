@@ -233,8 +233,9 @@
         <div class="description">
           <h2><Cable size={18} /> <label for="assistant">MCP access</label></h2>
           <p>
-            Let connected assistants read drafts and sheets, create sheets, update deadlines and save
-            research. You review changes to existing sheets and drafts. Responses may include private content.
+            Connected assistants can search all projects, read saved pages and pictures, import ChatGPT files,
+            update deadlines, add research and discuss issues. Requested content can enter chat. Only you
+            approve changes to existing documents and sheets or resolve issues.
           </p>
         </div>
         <button

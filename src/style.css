@@ -329,14 +329,19 @@ kbd {
   background: var(--line);
 }
 .project-nav {
+  position: relative;
   display: flex;
   align-items: center;
   border-radius: 8px;
 }
 .project-nav > button:first-child {
   flex: 1;
-  padding: 9px 13px;
+  padding: 9px 10px 9px 13px;
   gap: 16px;
+}
+.project-nav:hover > button:first-child,
+.project-nav:focus-within > button:first-child {
+  padding-right: 38px;
 }
 .project-dot {
   background: var(--project-color);
@@ -348,6 +353,8 @@ kbd {
   margin-left: 4px;
 }
 .project-edit {
+  position: absolute;
+  right: 0;
   opacity: 0;
   margin-right: 4px;
 }
@@ -633,4 +640,28 @@ kbd {
     overflow: visible;
     height: auto;
   }
+}
+
+.chat-focus {
+  display: flex;
+  align-items: center;
+  background: var(--tint);
+  border-radius: 9px;
+  padding: 8px 4px 8px 12px;
+  margin-top: 14px;
+  color: var(--accent);
+  gap: 5px;
+}
+.chat-focus > button:first-child {
+  flex: 1;
+  justify-content: flex-start;
+  gap: 8px;
+  text-align: left;
+  font-size: 13px;
+}
+.chat-focus small {
+  display: block;
+  font-size: 11px;
+  font-weight: 600;
+  margin-bottom: 2px;
 }

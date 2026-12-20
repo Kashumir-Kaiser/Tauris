@@ -152,7 +152,7 @@ async fn main() -> Result<()> {
         .layer(DefaultBodyLimit::max(48*1024*1024)).fallback_service(ServeDir::new(assets)).with_state(state)
         .layer(axum::middleware::map_response(|mut response:axum::response::Response| async {
             let headers=response.headers_mut();
-            headers.insert("content-security-policy",axum::http::HeaderValue::from_static("default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; frame-ancestors 'none'; object-src 'none'; base-uri 'none'; form-action 'none'"));
+            headers.insert("content-security-policy",axum::http::HeaderValue::from_static("default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; frame-ancestors 'none'; object-src 'none'; base-uri 'none'; form-action 'none'"));
             headers.insert("x-content-type-options",axum::http::HeaderValue::from_static("nosniff"));
             headers.insert("cache-control",axum::http::HeaderValue::from_static("no-store"));
             response

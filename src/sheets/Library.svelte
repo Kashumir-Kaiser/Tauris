@@ -8,6 +8,7 @@
   import { address, type Sheet, type SheetMeta, type SheetData } from './model'
   let {
     linked,
+    projectId,
     onall,
     onopen,
     ondoc,
@@ -15,6 +16,7 @@
   }: {
     version: number
     linked?: Deadline
+    projectId?: string
     onall: () => void
     onopen: (id: string) => void
     ondoc: (id: string) => void
@@ -30,10 +32,10 @@
   const dates = new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric', year: 'numeric' })
   $effect(() => {
     void version
-    const deadline_id = linked?.id
+    const deadline_id = linked?.due_local ? linked.id : undefined
     let active = true
     loading = true
-    call<SheetMeta[]>('list_sheets', { deadline_id })
+    call<SheetMeta[]>('list_sheets', { deadline_id, project_id: !deadline_id ? projectId : undefined })
       .then((rows) => {
         if (active) sheets = rows
       })
@@ -45,7 +47,11 @@
       active = false
     }
   })
-  async function create(title: string, data?: SheetData, deadline_id = linked?.id) {
+  async function create(
+    title: string,
+    data?: SheetData,
+    deadline_id = linked?.due_local ? linked.id : undefined
+  ) {
     const existing = new Set(sheets.map((s) => s.title))
     let name = title,
       n = 2
@@ -53,11 +59,20 @@
     const { calculate } = await import('./engine')
     const sheet = await call<Sheet>('create_sheet', {
       title: name,
+      project_id: projectId,
       deadline_id,
       cells: data?.cells,
       widths: data?.widths,
       values: calculate(data?.cells ?? {})
     })
+    if (linked && !linked.due_local)
+      await call('link_items', {
+        from_kind: 'document',
+        from_id: linked.id,
+        to_kind: 'sheet',
+        to_id: sheet.id,
+        label: 'Uses'
+      })
     onopen(sheet.id)
   }
   async function run(action: () => Promise<void>) {
@@ -139,7 +154,7 @@
       <button onclick={() => ondoc(linked!.id)}>
         <CalendarDays size={16} /><span class="clip">{linked.title}</span>
       </button>
-      <span>New sheets will link to this deadline.</span>
+      <span>New sheets will link to this {linked.due_local ? 'deadline' : 'document'}.</span>
       <button class="icon" title="Show all sheets" aria-label="Show all sheets" onclick={onall}>
         <X size={16} />
       </button>

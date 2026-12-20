@@ -310,7 +310,10 @@ fn save(db: &Connection, args: &Value, create: bool) -> Result<Value> {
         }
         merged
     };
-    let id = if create {
+    let conversion = create && !args["document_id"].is_null();
+    let id = if conversion {
+        required(args, "document_id")?.to_owned()
+    } else if create {
         uuid()
     } else {
         required(&input, "id")?.to_owned()
@@ -351,7 +354,24 @@ fn save(db: &Connection, args: &Value, create: bool) -> Result<Value> {
         .iter()
         .map(|r| r.time(anchor))
         .collect::<Result<Vec<_>>>()?;
-    let project = project_id(db, item.project.as_deref())?;
+    let project = if conversion {
+        // Treat the dialog's saved metadata as a precondition. A stale
+        // dialog cannot change the document or create a new project.
+        let mut draft = db.prepare_cached(
+            "SELECT p.id FROM documents d JOIN projects p ON p.id=coalesce(d.project_id,'personal')
+             WHERE d.id=?1 AND d.deadline_id IS NULL AND d.title=?2 AND d.word_target=?3
+             AND p.name COLLATE BINARY=?4",
+        )?;
+        draft
+            .query_row(
+                params![id, item.title, item.word_target, item.project],
+                |r| r.get(0),
+            )
+            .optional()?
+            .context("Document changed or already scheduled. Reopen it and try again.")?
+    } else {
+        project_id(db, item.project.as_deref())?
+    };
     let now = Utc::now().timestamp_millis();
     let rows = db.execute(
         "INSERT INTO deadlines(id,title,description,project_id,due_local,timezone,due_utc,
@@ -379,7 +399,26 @@ fn save(db: &Connection, args: &Value, create: bool) -> Result<Value> {
         ],
     )?;
     ensure!(rows == 1, "Revision conflict");
-    if create {
+    if conversion {
+        // Only the live associations change. Immutable blocks, revisions,
+        // evidence and pending suggestions keep their original identities.
+        let linked = db.execute(
+            "UPDATE documents SET deadline_id=id,project_id=coalesce(project_id,?2)
+             WHERE id=?1 AND deadline_id IS NULL",
+            params![id, project],
+        )?;
+        ensure!(linked == 1, "This document already has a deadline");
+        db.execute(
+            "UPDATE research_notes SET deadline_id=?1,project_id=coalesce(project_id,?2)
+             WHERE document_id=?1 AND deadline_id IS NULL",
+            params![id, project],
+        )?;
+        // Revision zero records that the draft predates the first schedule.
+        db.execute(
+            "INSERT INTO deadline_history(deadline_id,revision,project_id,snapshot) VALUES(?,0,?,?)",
+            params![id, project, json!({"document_id":id}).to_string()],
+        )?;
+    } else if create {
         crate::writing::create(db, &id)?;
     }
     reconcile(db, &id, status == "open", &times, now)?;
@@ -390,6 +429,13 @@ fn save(db: &Connection, args: &Value, create: bool) -> Result<Value> {
 pub fn undo(db: &Connection, id: &str, revision: i64) -> Result<Value> {
     ensure!(revision >= 1, "Invalid revision");
     let mut input = if revision == 1 {
+        ensure!(
+            !db.prepare_cached(
+                "SELECT 1 FROM deadline_history WHERE deadline_id=? AND revision=0"
+            )?
+            .exists([id])?,
+            "Undo would put an existing draft in the trash. Its deadline has been kept."
+        );
         json!({"id":id,"status":"trashed"})
     } else {
         let (snapshot,project): (String,String) = db.query_row(

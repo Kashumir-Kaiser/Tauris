@@ -2,8 +2,11 @@
 //! adapter is a client of the running service and never opens the database.
 mod bridge;
 mod files;
+mod issues;
+mod projects;
 mod schedule;
 mod sheets;
+pub mod sources;
 mod writing;
 
 use anyhow::{bail, ensure, Context, Result};
@@ -48,6 +51,18 @@ pub struct Store {
 }
 
 const READ: &[&str] = &[
+    "read_project",
+    "list_items",
+    "get_connections",
+    "get_document",
+    "list_issues",
+    "get_issue_context",
+    "list_sources",
+    "read_source",
+    "read_source_image",
+    "search_sources",
+    "read_source_chunk",
+    "export_source",
     "get_context",
     "list_deadlines",
     "get_deadline",
@@ -72,6 +87,18 @@ const READ: &[&str] = &[
     "get_changes",
 ];
 const ASSISTANT: &[&str] = &[
+    "read_project",
+    "get_connections",
+    "list_issues",
+    "get_issue_context",
+    "list_sources",
+    "read_source",
+    "read_source_image",
+    "search_sources",
+    "link_items",
+    "create_issue",
+    "reply_to_issue",
+    "import_source",
     "get_context",
     "list_deadlines",
     "get_deadline",
@@ -115,7 +142,7 @@ fn configure(db: &Connection) -> Result<()> {
     Ok(())
 }
 
-const SCHEMA_VERSION: i64 = 2;
+const SCHEMA_VERSION: i64 = 3;
 
 fn schema_version(db: &Connection) -> Result<i64> {
     Ok(db.query_row("PRAGMA user_version", [], |r| r.get(0))?)
@@ -143,6 +170,12 @@ fn migrate(db: &Connection, version: i64) -> Result<()> {
     }
     if version < 2 {
         sheets::init(&t)?;
+    }
+    if version < 3 {
+        writing::migrate_v3(&t)?;
+        sources::init(&t)?;
+        issues::init(&t)?;
+        projects::init(&t)?;
     }
     t.pragma_update(None, "user_version", SCHEMA_VERSION)?;
     t.commit()?;
@@ -223,7 +256,7 @@ impl Store {
         let date = Utc::now().date_naive().to_string();
         if setting(&db, "last_maintenance")? != date {
             if !db.query_row(
-                "SELECT EXISTS(SELECT 1 FROM deadlines) OR EXISTS(SELECT 1 FROM sheets)",
+                "SELECT EXISTS(SELECT 1 FROM project_items) OR EXISTS(SELECT 1 FROM sheets) OR EXISTS(SELECT 1 FROM projects WHERE id!='personal') OR EXISTS(SELECT 1 FROM documents)",
                 [],
                 |r| r.get::<_, bool>(0),
             )? {
@@ -289,6 +322,10 @@ impl Store {
                 "Tool not available to the assistant"
             );
             ensure!(
+                action != "create_deadline" || args["document_id"].is_null(),
+                "Schedule an existing draft in Tauris"
+            );
+            ensure!(
                 READ.contains(&action)
                     || (args["status"] != "trashed" && args["status"] != "archived"),
                 "This action requires the desktop app"
@@ -344,7 +381,17 @@ impl Store {
         let changes_before = tx.total_changes();
         let result = match action {
             "get_context" => {
-                json!({"now":now,"timezone":iana_time_zone::get_timezone().unwrap_or_else(|_|"UTC".into()),"projects":schedule::projects(&tx)?})
+                let mut projects = schedule::projects(&tx)?;
+                if actor == "user" {
+                    let mut q = tx.prepare_cached(
+                        "SELECT count(*) FROM project_catalog WHERE project_id=?",
+                    )?;
+                    for p in projects.as_array_mut().unwrap() {
+                        p["item_count"] =
+                            json!(q.query_row([text(p, "id")?], |r| r.get::<_, i64>(0))?);
+                    }
+                }
+                json!({"now":now,"timezone":iana_time_zone::get_timezone().unwrap_or_else(|_|"UTC".into()),"projects":projects,"focus":projects::focus(&tx)?})
             }
             "get_settings" => {
                 json!({"assistant":self.assistant_enabled.load(SeqCst),"last_call":self.last_call.load(SeqCst),"theme":setting(&tx,"theme")?,"path":self.dir,"backup_error":setting(&tx,"backup_error")?})
@@ -385,6 +432,27 @@ impl Store {
                 let mut rows = schedule::search(&tx, q)?;
                 rows.extend(sheets::search(&tx, q)?);
                 rows.extend(writing::search(&tx, q)?);
+                rows.extend(projects::search(&tx, q)?);
+                if (3..=2000).contains(&q.chars().count()) {
+                    let passages = sources::handle(
+                        &self.dir,
+                        &tx,
+                        "search_sources",
+                        &json!({"query":q,"limit":10}),
+                        actor,
+                    )?;
+                    if let Value::Array(items) = passages {
+                        for mut hit in items {
+                            hit["kind"] = json!("source");
+                            hit["snippet"] = json!(format!(
+                                "{} · {}",
+                                hit["locator"].as_str().unwrap_or(""),
+                                hit["snippet"].as_str().unwrap_or("")
+                            ));
+                            rows.push(hit)
+                        }
+                    }
+                }
                 json!(rows)
             }
             "list_sheets"
@@ -411,7 +479,35 @@ impl Store {
             | "list_work_sessions"
             | "schedule_work_session"
             | "delete_work_session" => schedule::handle(&tx, action, &args, actor)?,
-            "save_document"
+            "update_document_info"
+            | "read_project"
+            | "get_connections"
+            | "list_items"
+            | "link_items"
+            | "unlink_items"
+            | "add_project_item"
+            | "remove_project_item"
+            | "save_position"
+            | "set_focus" => projects::handle(&tx, action, &args, actor)?,
+            "create_issue" | "update_issue" | "delete_issue" | "list_issues"
+            | "get_issue_context" | "reply_to_issue" => issues::handle(&tx, action, &args, actor)?,
+            "list_sources"
+            | "read_source"
+            | "read_source_chunk"
+            | "read_source_image"
+            | "export_source"
+            | "search_sources"
+            | "index_source"
+            | "create_source"
+            | "begin_source_upload"
+            | "append_source_chunk"
+            | "cancel_source_upload"
+            | "finish_source_upload"
+            | "import_source"
+            | "save_source_image" => sources::handle(&self.dir, &tx, action, &args, actor)?,
+            "create_document"
+            | "get_document"
+            | "save_document"
             | "save_research_note"
             | "propose_document_edit"
             | "review_suggestion"
@@ -428,17 +524,47 @@ impl Store {
             _ => bail!("Unknown action {action}"),
         };
         if write {
+            if let Some(project_id) = args["project_id"].as_str() {
+                let kind = match action {
+                    "create_sheet" => Some("sheet"),
+                    "create_document" => Some("document"),
+                    "save_research_note" => Some("note"),
+                    "finish_source_upload" | "import_source" | "create_source" => Some("source"),
+                    _ => None,
+                };
+                if let Some(k) = kind {
+                    projects::add(&tx, project_id, k, text(&result, "id")?)?;
+                }
+            }
             // Cache refreshes and idempotent assistant retries must not
             // invalidate the UI or recursively start another recalculation.
-            let notify = action != "cache_sheet_values"
+            let notify = !matches!(
+                action,
+                "cache_sheet_values"
+                    | "begin_source_upload"
+                    | "append_source_chunk"
+                    | "cancel_source_upload"
+                    | "save_source_image"
+                    | "save_position"
+            ) && (action != "index_source"
+                || args["done"] == true
+                || args["error"].is_string())
                 && !(receipt.is_some()
                     && matches!(
                         action,
-                        "create_sheet" | "propose_sheet_edit" | "propose_document_edit"
+                        "create_sheet"
+                            | "propose_sheet_edit"
+                            | "propose_document_edit"
+                            | "link_items"
+                            | "create_issue"
+                            | "reply_to_issue"
                     )
                     && tx.total_changes() == changes_before);
             let sheet = match action {
                 "create_sheet" => result["id"].as_str(),
+                _ if action.ends_with("_issue") && result["kind"] == "sheet" => {
+                    result["file_id"].as_str()
+                }
                 "save_sheet"
                 | "delete_sheet"
                 | "review_sheet_suggestion"
@@ -447,6 +573,14 @@ impl Store {
             };
             let deadline = args["deadline_id"]
                 .as_str()
+                .or_else(|| {
+                    if result["kind"] == "document" {
+                        result["file_id"].as_str()
+                    } else {
+                        None
+                    }
+                })
+                .or_else(|| args["document_id"].as_str())
                 .or_else(|| result["document_id"].as_str())
                 .or_else(|| sheet.and_then(|_| result["deadline_id"].as_str()));
             if notify {
@@ -469,6 +603,8 @@ impl Store {
             }
             if notify {
                 let mut event = json!({"actor":actor,"action":action,"deadline_id":deadline});
+                event["id"] = result["id"].clone();
+                event["project_id"] = args["project_id"].clone();
                 if let Some(id) = sheet {
                     event["sheet_id"] = json!(id);
                 }

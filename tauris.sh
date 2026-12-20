@@ -150,7 +150,8 @@ case "$action" in
     cargo clippy "${portable[@]}" --all-targets -- -D warnings
     unit_tests
     mcp_test
-    browser_test ;;
+    browser_test
+    TAURIS_TEST_BIN="$(debug_dir "$(find_python)")" node tests/mcp_images.mjs ;;
   test/mcp) mcp_test ;;
   test/browser) browser_test ;;
   test/desktop)
@@ -165,5 +166,5 @@ case "$action" in
     bin=$(debug_dir python3)
     xvfb-run -a -s '-screen 0 1600x1000x24' dbus-run-session -- bash tests/native-smoke.sh "$bin/tauris" ;;
   test/perf)
-    cargo test "${portable[@]}" --test performance -- --ignored --nocapture ;;
+    cargo test "${portable[@]}" --release --test performance --test knowledge_latency -- --ignored --nocapture ;;
 esac

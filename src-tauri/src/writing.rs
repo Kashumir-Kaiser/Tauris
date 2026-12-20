@@ -12,10 +12,14 @@ pub fn init(db: &Connection) -> Result<()> {
         r#"
         CREATE TABLE IF NOT EXISTS documents (
             id TEXT PRIMARY KEY,
-            deadline_id TEXT NOT NULL UNIQUE REFERENCES deadlines(id) ON DELETE CASCADE,
+            deadline_id TEXT UNIQUE REFERENCES deadlines(id) ON DELETE CASCADE,
             revision INTEGER NOT NULL DEFAULT 0,
-            updated_at TEXT NOT NULL, word_count INTEGER NOT NULL DEFAULT 0
+            updated_at TEXT NOT NULL, word_count INTEGER NOT NULL DEFAULT 0,
+            title TEXT NOT NULL, project_id TEXT REFERENCES projects(id),
+            word_target INTEGER NOT NULL DEFAULT 0 CHECK(word_target >= 0)
         );
+        CREATE INDEX IF NOT EXISTS standalone_documents ON documents(updated_at DESC,title)
+            WHERE deadline_id IS NULL;
         -- Revisions contain an ordered list of immutable block version keys.
         -- Unchanged blocks are shared between revisions, including their citations.
         CREATE TABLE IF NOT EXISTS document_revisions (
@@ -33,9 +37,26 @@ pub fn init(db: &Connection) -> Result<()> {
 
         CREATE TABLE IF NOT EXISTS research_notes (
             seq INTEGER PRIMARY KEY, id TEXT UNIQUE NOT NULL,
-            deadline_id TEXT NOT NULL REFERENCES deadlines(id) ON DELETE CASCADE,
-            revision INTEGER NOT NULL, evidence_id TEXT NOT NULL, updated_at TEXT NOT NULL
+            deadline_id TEXT REFERENCES deadlines(id) ON DELETE CASCADE,
+            revision INTEGER NOT NULL, evidence_id TEXT NOT NULL, updated_at TEXT NOT NULL,
+            document_id TEXT REFERENCES documents(id) ON DELETE CASCADE,
+            project_id TEXT REFERENCES projects(id)
         );
+        CREATE INDEX IF NOT EXISTS notes_document ON research_notes(document_id,updated_at DESC, seq DESC);
+        CREATE INDEX IF NOT EXISTS notes_project ON research_notes(project_id,updated_at DESC, seq DESC);
+        CREATE TRIGGER IF NOT EXISTS sync_deadline_document
+        AFTER UPDATE OF title,project_id,word_target ON deadlines BEGIN
+            UPDATE documents SET title=new.title,project_id=new.project_id,word_target=new.word_target
+            WHERE deadline_id=new.id;
+            UPDATE research_notes SET project_id=new.project_id
+            WHERE deadline_id=new.id AND project_id=old.project_id AND old.project_id!=new.project_id;
+        END;
+        CREATE TABLE IF NOT EXISTS document_links (
+            block_version INTEGER NOT NULL REFERENCES document_blocks(version) ON DELETE CASCADE,
+            kind TEXT NOT NULL, target_id TEXT NOT NULL, locator TEXT NOT NULL DEFAULT '',
+            PRIMARY KEY(block_version,kind,target_id,locator)
+        );
+        CREATE INDEX IF NOT EXISTS linked_items ON document_links(kind,target_id);
         CREATE INDEX IF NOT EXISTS notes_deadline ON research_notes(deadline_id, updated_at DESC, seq DESC);
         CREATE INDEX IF NOT EXISTS notes_recent ON research_notes(updated_at DESC, seq DESC);
         CREATE VIRTUAL TABLE IF NOT EXISTS research_fts USING fts5(title, details);
@@ -65,13 +86,65 @@ pub fn init(db: &Connection) -> Result<()> {
             DELETE FROM draft_fts WHERE rowid = old.version;
         END;
         CREATE TABLE IF NOT EXISTS edit_suggestions (
-            id TEXT PRIMARY KEY, deadline_id TEXT NOT NULL REFERENCES deadlines(id) ON DELETE CASCADE,
+            id TEXT PRIMARY KEY, document_id TEXT NOT NULL REFERENCES documents(id) ON DELETE CASCADE,
             revision INTEGER NOT NULL, block_id TEXT, mode TEXT NOT NULL,
             text TEXT NOT NULL, original TEXT NOT NULL, reason TEXT NOT NULL,
-            status TEXT NOT NULL DEFAULT 'pending', created_at TEXT NOT NULL
+            status TEXT NOT NULL DEFAULT 'pending', created_at TEXT NOT NULL,
+            issue_id TEXT, start INTEGER, end INTEGER
         );
-        CREATE INDEX IF NOT EXISTS suggestions_pending ON edit_suggestions(deadline_id,status,created_at);
+        CREATE INDEX IF NOT EXISTS suggestions_pending ON edit_suggestions(document_id,status,created_at);
+        CREATE INDEX IF NOT EXISTS suggestions_issue ON edit_suggestions(issue_id) WHERE issue_id IS NOT NULL;
         "#,
+    )?;
+    Ok(())
+}
+
+/// The caller owns the schema transaction. Rebuild the FK chain with foreign
+/// keys enabled. Keeping block versions and note rowids preserves both FTS
+/// indexes and all references in old revisions, even when rowids have gaps.
+pub fn migrate_v3(db: &Connection) -> Result<()> {
+    if db
+        .prepare("SELECT 1 FROM pragma_table_info('documents') WHERE name='title'")?
+        .exists([])?
+    {
+        return Ok(());
+    }
+    db.execute_batch(
+        "DROP TRIGGER IF EXISTS purge_note;
+         DROP TRIGGER IF EXISTS purge_citation;
+         DROP TRIGGER IF EXISTS purge_block;
+         DROP INDEX IF EXISTS blocks_document;
+         DROP INDEX IF EXISTS notes_deadline;
+         DROP INDEX IF EXISTS notes_recent;
+         DROP INDEX IF EXISTS referenced_evidence;
+         DROP INDEX IF EXISTS suggestions_pending;
+         ALTER TABLE documents RENAME TO v2_documents;
+         ALTER TABLE document_revisions RENAME TO v2_document_revisions;
+         ALTER TABLE document_blocks RENAME TO v2_document_blocks;
+         ALTER TABLE citations RENAME TO v2_citations;
+         ALTER TABLE research_notes RENAME TO v2_research_notes;
+         ALTER TABLE edit_suggestions RENAME TO v2_edit_suggestions;",
+    )?;
+    init(db)?;
+    db.execute_batch(
+        "INSERT INTO documents(id,deadline_id,revision,updated_at,word_count,title,project_id,word_target)
+         SELECT v.id,v.deadline_id,v.revision,v.updated_at,v.word_count,d.title,d.project_id,d.word_target
+         FROM v2_documents v LEFT JOIN deadlines d ON d.id=v.deadline_id;
+         INSERT INTO document_revisions SELECT * FROM v2_document_revisions;
+         INSERT INTO document_blocks SELECT * FROM v2_document_blocks;
+         INSERT INTO citations SELECT * FROM v2_citations;
+         INSERT INTO research_notes(seq,id,deadline_id,revision,evidence_id,updated_at,document_id,project_id)
+         SELECT n.seq,n.id,n.deadline_id,n.revision,n.evidence_id,n.updated_at,d.id,d.project_id
+         FROM v2_research_notes n LEFT JOIN documents d ON d.deadline_id=n.deadline_id;
+         INSERT INTO edit_suggestions(id,document_id,revision,block_id,mode,text,original,reason,status,created_at)
+         SELECT s.id,d.id,s.revision,s.block_id,s.mode,s.text,s.original,s.reason,s.status,s.created_at
+         FROM v2_edit_suggestions s LEFT JOIN documents d ON d.deadline_id=s.deadline_id;
+         DROP TABLE v2_citations;
+         DROP TABLE v2_document_blocks;
+         DROP TABLE v2_document_revisions;
+         DROP TABLE v2_documents;
+         DROP TABLE v2_research_notes;
+         DROP TABLE v2_edit_suggestions;"
     )?;
     Ok(())
 }
@@ -125,18 +198,65 @@ fn terms(query: &str) -> String {
 
 pub fn create(db: &Connection, deadline_id: &str) -> Result<()> {
     db.execute(
-        "INSERT INTO documents(id,deadline_id,updated_at) VALUES (?1,?1,?2)",
+        "INSERT INTO documents(id,deadline_id,updated_at,title,project_id,word_target)
+         SELECT id,id,?2,title,project_id,word_target FROM deadlines WHERE id=?1",
         params![deadline_id, now()],
     )?;
+    initialize_draft(db, deadline_id)
+}
+
+fn initialize_draft(db: &Connection, id: &str) -> Result<()> {
     save_document(
         db,
-        deadline_id,
+        id,
         &json!({
             "revision":0, "content":{"type":"doc","content":[{"type":"paragraph","attrs":{"id":uid()}}]}
         }),
         "system",
     )?;
     Ok(())
+}
+
+// The original client sends the document UUID under deadline_id.
+fn document_id(args: &Value) -> Result<Option<&str>> {
+    let id = args["document_id"].as_str();
+    let legacy = args["deadline_id"].as_str();
+    if let (Some(a), Some(b)) = (id, legacy) {
+        ensure!(a == b, "Document and deadline do not match");
+    }
+    Ok(id.or(legacy))
+}
+
+fn create_document(db: &Connection, args: &Value) -> Result<Value> {
+    let id = uid();
+    let title = required(args, "title")?.trim();
+    ensure!(title.chars().count() <= 500, "Use a shorter document title");
+    let target = match args.get("word_target") {
+        None | Some(Value::Null) => 0,
+        Some(value) => value
+            .as_i64()
+            .filter(|n| *n >= 0)
+            .context("Use a nonnegative integer word goal")?,
+    };
+    db.execute(
+        "INSERT INTO documents(id,title,project_id,word_target,updated_at) VALUES(?,?,?,?,?)",
+        params![id, title, args["project_id"].as_str(), target, now()],
+    )?;
+    initialize_draft(db, &id)?;
+    get_document(db, &id)
+}
+
+fn get_document(db: &Connection, id: &str) -> Result<Value> {
+    db.prepare_cached(
+        "SELECT d.title,d.deadline_id,d.project_id,d.revision,d.word_count,d.word_target,d.updated_at
+         FROM documents d LEFT JOIN deadlines t ON d.deadline_id=t.id
+         WHERE d.id=? AND t.status IS NOT 'trashed'"
+    )?.query_row([id],|r|Ok(json!({
+        "id":id,"document_id":id,"title":r.get::<_,String>(0)?,
+        "deadline_id":r.get::<_,Option<String>>(1)?,"project_id":r.get::<_,Option<String>>(2)?,
+        "revision":r.get::<_,i64>(3)?,"word_count":r.get::<_,i64>(4)?,
+        "word_target":r.get::<_,i64>(5)?,"updated_at":r.get::<_,String>(6)?
+    }))).context("Document not found. Restore its deadline from trash before editing.")
 }
 
 fn read_document(db: &Connection, id: &str, args: &Value) -> Result<Value> {
@@ -189,8 +309,11 @@ fn read_document(db: &Connection, id: &str, args: &Value) -> Result<Value> {
         wanted.is_empty(),
         "Unknown block. Reload the document to obtain current IDs."
     );
-    let mut result = json!({"id":id,"deadline_id":id,"revision":revision,"word_count":word_count,
-        "actor":actor,"updated_at":updated_at});
+    let mut result = get_document(db, id)?;
+    result["revision"] = json!(revision);
+    result["word_count"] = json!(word_count);
+    result["updated_at"] = json!(updated_at);
+    result["actor"] = json!(actor);
     if outline {
         result["outline"] = Value::Array(content);
     } else {
@@ -386,6 +509,7 @@ fn inspect_node(
     node: &Value,
     plain: &mut String,
     evidence: &mut HashSet<String>,
+    links: &mut HashSet<(String, String, String)>,
     depth: usize,
 ) -> Result<()> {
     ensure!(depth <= 48, "Nesting too deep");
@@ -417,6 +541,32 @@ fn inspect_node(
             plain.push_str(required(&node["attrs"], "title")?);
         }
         "text" => plain.push_str(node["text"].as_str().context("Text node missing text")?),
+        "internalLink" => {
+            let attrs = &node["attrs"];
+            let kind = required(attrs, "kind")?;
+            let target = required(attrs, "id")?;
+            let label = required(attrs, "label")?;
+            let locator = if attrs["locator"].is_null() {
+                ""
+            } else {
+                attrs["locator"]
+                    .as_str()
+                    .context("Expected a link location")?
+            };
+            ensure!(
+                matches!(
+                    kind,
+                    "document" | "sheet" | "deadline" | "note" | "source" | "issue"
+                ),
+                "Unknown link type"
+            );
+            ensure!(
+                node["content"].is_null() || node["content"].as_array().is_some_and(Vec::is_empty),
+                "Internal links cannot contain nested text"
+            );
+            plain.push_str(label);
+            links.insert((kind.to_owned(), target.to_owned(), locator.to_owned()));
+        }
         "citation" => {
             evidence.insert(required(&node["attrs"], "evidence_id")?.to_owned());
         }
@@ -447,7 +597,7 @@ fn inspect_node(
     }
     if let Some(children) = node["content"].as_array() {
         for child in children {
-            inspect_node(child, plain, evidence, depth + 1)?;
+            inspect_node(child, plain, evidence, links, depth + 1)?;
         }
     }
     Ok(())
@@ -462,7 +612,8 @@ fn store_block(
 ) -> Result<(i64, i64)> {
     let mut plain = String::new();
     let mut refs = HashSet::new();
-    inspect_node(block, &mut plain, &mut refs, 0)?;
+    let mut links = HashSet::new();
+    inspect_node(block, &mut plain, &mut refs, &mut links, 0)?;
     let words = if block["type"] == "figure" {
         validate_figure(db, id, key, &block["attrs"])?;
         0
@@ -481,6 +632,20 @@ fn store_block(
         db.prepare_cached("INSERT INTO citations(block_version,evidence_id) VALUES (?1,?2)")?
             .execute(params![version, evidence])
             .context("Unknown evidence. Remove or replace the unresolved citation.")?;
+    }
+    for (kind, target, locator) in links {
+        // A link saved in an older version must still round-trip when its
+        // destination has been removed. New references must be real items.
+        if !crate::projects::exists(db, &kind, &target)? {
+            ensure!(db.prepare_cached(
+                "SELECT 1 FROM document_links l JOIN document_blocks b ON b.version=l.block_version
+                 WHERE b.document_id=? AND l.kind=? AND l.target_id=? AND l.locator=? LIMIT 1"
+            )?.exists(params![id,kind,target,locator])?, "Unknown internal link target");
+        }
+        db.prepare_cached(
+            "INSERT INTO document_links(block_version,kind,target_id,locator) VALUES(?,?,?,?)",
+        )?
+        .execute(params![version, kind, target, locator])?;
     }
     Ok((version, words))
 }
@@ -592,34 +757,89 @@ fn snapshot(db: &Connection, evidence_id: &str) -> Result<Value> {
     Ok(serde_json::from_str(&body)?)
 }
 
-fn save_note(db: &Connection, id: &str, args: &Value, actor: &str) -> Result<Value> {
+// A page-bound quotation must occur verbatim in the indexed passage. Keep
+// source-only references possible for images or handwritten transcripts.
+fn note_source(db: &Connection, args: &Value, note: &mut Value) -> Result<()> {
+    for field in ["source_id", "source_page"] {
+        if let Some(value) = args.get(field) {
+            note[field] = value.clone();
+        }
+    }
+    if note["source_page"].is_null() {
+        if !note["source_id"].is_null() {
+            required(note, "source_id")?;
+        }
+        return Ok(());
+    }
+    let id = required(note, "source_id")?;
+    let page = note["source_page"]
+        .as_i64()
+        .filter(|n| *n >= 1)
+        .context("Choose a source page starting at 1")?;
+    let quote = note["quote"].as_str().unwrap_or_default();
+    let (locator, found): (String, bool) = db
+        .prepare_cached(
+            "SELECT locator, instr(text,?3)>0 FROM source_pages WHERE id=?1 AND page=?2",
+        )?
+        .query_row(params![id, page, quote], |r| Ok((r.get(0)?, r.get(1)?)))
+        .context("Open and index this source page before citing it")?;
+    ensure!(
+        quote.is_empty() || found,
+        "Quote must match the source page exactly"
+    );
+    if note["locator"].as_str().is_none_or(|s| s.trim().is_empty()) {
+        note["locator"] = json!(locator);
+    }
+    Ok(())
+}
+
+fn save_note(db: &Connection, args: &Value, actor: &str) -> Result<Value> {
     let title = required(args, "title")?.trim();
     ensure!(title.chars().count() <= 500, "Use a shorter note title");
     let timestamp = now();
-    let mut note =
-        if let Some(note_id) = args["id"].as_str() {
-            ensure!(actor == "user", "Only you can edit existing notes");
-            let rev = requested_revision(args)?;
-            let (current, previous): (i64, String) = db.query_row(
-            "SELECT revision,evidence_id FROM research_notes WHERE id=?1 AND deadline_id=?2",
-            params![note_id, id], |r| Ok((r.get(0)?, r.get(1)?)),
-        ).context("Note not found")?;
-            ensure!(
-                rev == current,
-                "Note revision conflict. Reload the current note."
-            );
-            snapshot(db, &previous)?
-        } else {
-            json!({"id":uid(), "deadline_id":id,"created_at":timestamp,"created_by":actor,
-               "revision":0,"tags":[],"attachment":null})
-        };
+    let id = document_id(args)?;
+    let mut note = if let Some(note_id) = args["id"].as_str() {
+        ensure!(actor == "user", "Only you can edit existing notes");
+        let rev = requested_revision(args)?;
+        let current = db
+            .prepare_cached(
+                "SELECT e.snapshot,n.document_id,n.deadline_id,n.project_id
+             FROM research_notes n JOIN evidence_revisions e ON e.id=n.evidence_id
+             LEFT JOIN deadlines d ON d.id=n.deadline_id
+             WHERE n.id=? AND d.status IS NOT 'trashed'",
+            )?
+            .query_row([note_id], note_row)
+            .context("Note not found")?;
+        ensure!(
+            id.is_none() || id == current["document_id"].as_str(),
+            "Note belongs to another document"
+        );
+        ensure!(
+            rev == current["revision"],
+            "Note revision conflict. Reload the current note."
+        );
+        current
+    } else {
+        let doc = id
+            .map(|id| get_document(db, id))
+            .transpose()?
+            .unwrap_or(Value::Null);
+        let project = args["project_id"]
+            .as_str()
+            .or_else(|| doc["project_id"].as_str());
+        ensure!(
+            id.is_some() || project.is_some(),
+            "Choose a document or project for this note"
+        );
+        json!({"id":uid(), "deadline_id":doc["deadline_id"],"document_id":id,"project_id":project,
+            "created_at":timestamp,"created_by":actor,"revision":0,"tags":[],"attachment":null})
+    };
     note["title"] = json!(title);
     note["actor"] = json!(actor);
     note["revision"] = json!(requested_revision(&note)? + 1);
     note["evidence_id"] = json!(uid());
     note["updated_at"] = json!(timestamp);
-    let mut details = String::new();
-    for key in [
+    let fields = [
         "author",
         "url",
         "published",
@@ -627,7 +847,8 @@ fn save_note(db: &Connection, id: &str, args: &Value, actor: &str) -> Result<Val
         "quote",
         "body",
         "summary",
-    ] {
+    ];
+    for key in fields {
         let value = args.get(key).unwrap_or(&note[key]);
         let value = if value.is_null() {
             ""
@@ -649,9 +870,13 @@ fn save_note(db: &Connection, id: &str, args: &Value, actor: &str) -> Result<Val
         if key == "body" && actor == "assistant" {
             ensure!(value.is_empty(), "Use summary for AI-generated notes");
         }
-        details.push_str(value);
-        details.push('\n');
         note[key] = json!(value);
+    }
+    note_source(db, args, &mut note)?;
+    let mut details = String::new();
+    for key in fields {
+        details.push_str(note[key].as_str().unwrap_or_default());
+        details.push('\n');
     }
     if let Some(tags) = args.get("tags") {
         let tags = tags.as_array().context("Expected tags as a list")?;
@@ -688,14 +913,39 @@ fn save_note(db: &Connection, id: &str, args: &Value, actor: &str) -> Result<Val
     db.prepare_cached("INSERT INTO evidence_revisions(id,note_id,snapshot) VALUES (?1,?2,?3)")?
         .execute(params![evidence_id, note_id, note.to_string()])?;
     let seq:i64 = db.prepare_cached(
-        "INSERT INTO research_notes(id,deadline_id,revision,evidence_id,updated_at) VALUES (?1,?2,?3,?4,?5)
+        "INSERT INTO research_notes(id,deadline_id,revision,evidence_id,updated_at,document_id,project_id)
+         VALUES (?1,?2,?3,?4,?5,?6,?7)
          ON CONFLICT(id) DO UPDATE SET revision=excluded.revision,evidence_id=excluded.evidence_id,
          updated_at=excluded.updated_at RETURNING seq")?
-        .query_row(params![note_id,id,requested_revision(&note)?,evidence_id,timestamp], |r|r.get(0))?;
+        .query_row(params![note_id,note["deadline_id"].as_str(),requested_revision(&note)?,evidence_id,timestamp,
+            note["document_id"].as_str(),note["project_id"].as_str()], |r|r.get(0))?;
     db.prepare_cached(
         "INSERT OR REPLACE INTO research_fts(rowid,title,details) VALUES (?1,?2,?3)",
     )?
     .execute(params![seq, title, details])?;
+    if let Some(source) = note["source_id"].as_str() {
+        crate::projects::link(
+            db,
+            "note",
+            note_id,
+            "source",
+            source,
+            "Source",
+            note["locator"].as_str().unwrap_or_default(),
+        )?;
+    }
+    Ok(note)
+}
+
+// Association metadata can change on project moves and deadline purge.
+// Overlay it for live notebooks only, keeping old evidence snapshots immutable.
+fn note_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Value> {
+    let mut note: Value = serde_json::from_str(row.get_ref(0)?.as_str()?).map_err(|e| {
+        rusqlite::Error::FromSqlConversionFailure(0, rusqlite::types::Type::Text, Box::new(e))
+    })?;
+    note["document_id"] = json!(row.get::<_, Option<String>>(1)?);
+    note["deadline_id"] = json!(row.get::<_, Option<String>>(2)?);
+    note["project_id"] = json!(row.get::<_, Option<String>>(3)?);
     Ok(note)
 }
 
@@ -709,7 +959,7 @@ fn notes(db: &Connection, id: Option<&str>, args: &Value, unbounded: bool) -> Re
     // Omit unused predicates so SQLite can seek straight to this notebook's
     // index or iterate the FTS matches without scanning all notes.
     let scope = if id.is_some() {
-        "AND n.deadline_id=?1"
+        "AND n.document_id=?1"
     } else {
         ""
     };
@@ -718,30 +968,42 @@ fn notes(db: &Connection, id: Option<&str>, args: &Value, unbounded: bool) -> Re
     } else {
         "AND n.seq IN (SELECT rowid FROM research_fts WHERE research_fts MATCH ?2)"
     };
+    let project = args["project_id"].as_str();
+    let note_id = args["id"].as_str();
+    let selected = if note_id.is_some() { "AND n.id=?4" } else { "" };
+    let membership = if project.is_some() {
+        "AND n.id IN (SELECT item_id FROM project_items WHERE project_id=?3 AND kind='note')"
+    } else {
+        ""
+    };
     let mut stmt = db.prepare_cached(&format!(
-        "SELECT e.snapshot FROM research_notes n JOIN evidence_revisions e ON e.id=n.evidence_id
-          JOIN deadlines d ON d.id=n.deadline_id
-         WHERE d.status!='trashed' {scope} {matching}
-         ORDER BY n.updated_at DESC, n.seq DESC LIMIT ?3 OFFSET ?4"
+        "SELECT e.snapshot,n.document_id,n.deadline_id,n.project_id
+         FROM research_notes n JOIN evidence_revisions e ON e.id=n.evidence_id
+         LEFT JOIN deadlines d ON d.id=n.deadline_id
+         WHERE d.status IS NOT 'trashed' {scope} {matching} {membership} {selected}
+         ORDER BY n.updated_at DESC, n.seq DESC LIMIT ?5 OFFSET ?6"
     ))?;
-    let mut rows = stmt.query(params![id, tokens, limit, offset])?;
-    let mut out = vec![];
-    while let Some(row) = rows.next()? {
-        out.push(serde_json::from_str(row.get_ref(0)?.as_str()?)?);
-    }
-    Ok(Value::Array(out))
+    let rows = stmt.query_map(
+        params![id, tokens, project, note_id, limit, offset],
+        note_row,
+    )?;
+    Ok(Value::Array(rows.collect::<rusqlite::Result<Vec<_>>>()?))
 }
 
 fn evidence(db: &Connection, evidence_id: &str) -> Result<Value> {
     let mut note = snapshot(db, evidence_id)?;
     let mut stmt=db.prepare_cached(
-        "SELECT d.id,d.title,b.block_id FROM citations c JOIN document_blocks b ON b.version=c.block_version
-          JOIN draft_fts f ON f.rowid=b.version JOIN deadlines d ON d.id=b.document_id
-         WHERE c.evidence_id=?1 AND d.status!='trashed' ORDER BY d.title"
+        "SELECT d.id,d.title,b.block_id,d.deadline_id FROM citations c JOIN document_blocks b ON b.version=c.block_version
+          JOIN draft_fts f ON f.rowid=b.version JOIN documents d ON d.id=b.document_id
+          LEFT JOIN deadlines t ON t.id=d.deadline_id
+         WHERE c.evidence_id=?1 AND t.status IS NOT 'trashed' ORDER BY d.title"
     )?;
-    let links = stmt.query_map([evidence_id],|r| Ok(json!({
-        "deadline_id":r.get::<_,String>(0)?,"title":r.get::<_,String>(1)?,"block_id":r.get::<_,String>(2)?
-    })))?;
+    let links = stmt.query_map([evidence_id], |r| {
+        Ok(json!({
+            "document_id":r.get::<_,String>(0)?,"title":r.get::<_,String>(1)?,
+            "block_id":r.get::<_,String>(2)?,"deadline_id":r.get::<_,Option<String>>(3)?
+        }))
+    })?;
     note["backlinks"] = Value::Array(links.collect::<rusqlite::Result<Vec<_>>>()?);
     let mut revisions = db.prepare_cached(
         "SELECT id,json_extract(snapshot,'$.revision'),json_extract(snapshot,'$.updated_at'),
@@ -762,10 +1024,11 @@ fn ensure_visible(db: &Connection, evidence_id: &str) -> Result<()> {
     // its original notebook was removed. Otherwise honor the trash boundary.
     let visible: bool = db.prepare_cached(
         "SELECT EXISTS (SELECT 1 FROM evidence_revisions e JOIN research_notes n ON n.id=e.note_id
-         JOIN deadlines d ON d.id=n.deadline_id WHERE e.id=?1 AND d.status!='trashed') OR
+         LEFT JOIN deadlines d ON d.id=n.deadline_id WHERE e.id=?1 AND d.status IS NOT 'trashed') OR
          EXISTS (SELECT 1 FROM citations c JOIN document_blocks b ON b.version=c.block_version
-         JOIN draft_fts f ON f.rowid=b.version JOIN deadlines d ON d.id=b.document_id
-         WHERE c.evidence_id=?1 AND d.status!='trashed')")?
+         JOIN draft_fts f ON f.rowid=b.version JOIN documents d ON d.id=b.document_id
+         LEFT JOIN deadlines t ON t.id=d.deadline_id
+         WHERE c.evidence_id=?1 AND t.status IS NOT 'trashed')")?
         .query_row([evidence_id], |r|r.get(0))?;
     ensure!(visible, "Unknown or unavailable evidence revision");
     Ok(())
@@ -803,6 +1066,24 @@ fn trail(db: &Connection, id: &str) -> Result<Value> {
 pub fn search(db: &Connection, query: &str) -> Result<Vec<Value>> {
     let tokens = terms(query);
     let mut out = Vec::new();
+    let mut seen = HashSet::new();
+    // Standalone drafts may have only a title. Deadline titles are already
+    // searched by the calendar and should not generate a duplicate result.
+    if !query.trim().is_empty() {
+        let mut titles = db.prepare_cached(
+            "SELECT id,title,project_id FROM documents WHERE deadline_id IS NULL
+             AND instr(lower(title),lower(?))>0 ORDER BY updated_at DESC LIMIT 20",
+        )?;
+        let mut rows = titles.query([query.trim()])?;
+        while let Some(row) = rows.next()? {
+            let id = row.get::<_, String>(0)?;
+            out.push(
+                json!({"kind":"document","document_id":id,"deadline_id":null,"snippet":"",
+                "title":row.get::<_,String>(1)?,"project_id":row.get::<_,Option<String>>(2)?}),
+            );
+            seen.insert(Some(id));
+        }
+    }
     if tokens.is_empty() {
         return Ok(out);
     }
@@ -810,32 +1091,34 @@ pub fn search(db: &Connection, query: &str) -> Result<Vec<Value>> {
     for (kind, sql) in [
         (
             "document",
-            "SELECT d.id,d.title,snippet(draft_fts,0,'','','…',18), b.block_id
+            "SELECT d.id,d.title,snippet(draft_fts,0,'','','…',18), b.block_id,d.deadline_id,d.project_id
             FROM draft_fts JOIN document_blocks b ON b.version=draft_fts.rowid
-            JOIN deadlines d ON d.id=b.document_id WHERE draft_fts MATCH ?1
-            AND d.status!='trashed' ORDER BY rank LIMIT 40",
+            JOIN documents d ON d.id=b.document_id LEFT JOIN deadlines t ON t.id=d.deadline_id
+            WHERE draft_fts MATCH ?1 AND t.status IS NOT 'trashed' ORDER BY rank LIMIT 40",
         ),
         (
             "note",
-            "SELECT n.deadline_id,research_fts.title,snippet(research_fts,1,'','','…',18), n.id,n.evidence_id
+            "SELECT n.document_id,research_fts.title,snippet(research_fts,1,'','','…',18), n.id,
+             n.deadline_id,n.project_id,n.evidence_id
             FROM research_fts JOIN research_notes n ON n.seq=research_fts.rowid
-            JOIN deadlines d ON d.id=n.deadline_id WHERE research_fts MATCH ?1
-            AND d.status!='trashed' ORDER BY rank LIMIT 20",
+            LEFT JOIN deadlines d ON d.id=n.deadline_id WHERE research_fts MATCH ?1
+            AND d.status IS NOT 'trashed' ORDER BY rank LIMIT 20",
         ),
     ] {
         let mut stmt = db.prepare_cached(sql)?;
         let mut rows = stmt.query([&tokens])?;
-        let mut seen = HashSet::new();
         while let Some(row) = rows.next()? {
-            let deadline_id = row.get::<_, String>(0)?;
-            if kind == "document" && !seen.insert(deadline_id.clone()) {
+            let document = row.get::<_, Option<String>>(0)?;
+            if kind == "document" && !seen.insert(document.clone()) {
                 continue;
             }
-            let mut hit = json!({"kind":kind,"deadline_id":deadline_id,"title":row.get::<_,String>(1)?,
+            let mut hit = json!({"kind":kind,"document_id":document,
+                "deadline_id":row.get::<_,Option<String>>(4)?,"project_id":row.get::<_,Option<String>>(5)?,
+                "title":row.get::<_,String>(1)?,
                 "snippet":row.get_ref(2)?.as_str()?.trim()});
             if kind == "note" {
                 hit["note_id"] = json!(row.get::<_,String>(3)?);
-                hit["evidence_id"] = json!(row.get::<_,String>(4)?);
+                hit["evidence_id"] = json!(row.get::<_,String>(6)?);
             } else {
                 hit["block_id"] = json!(row.get::<_,String>(3)?);
             }
@@ -929,16 +1212,119 @@ fn proposal_blocks(db: &Connection, text: &str) -> Result<Vec<Value>> {
     Ok(out)
 }
 
+// ProseMirror counts UTF-16 code units, not UTF-8 bytes. Reject a split
+// surrogate, invalid selection, or a replacement spanning an inline atom.
+fn byte_at(text: &str, offset: i64) -> Result<usize> {
+    let mut units = 0;
+    for (byte, ch) in text.char_indices() {
+        if units == offset {
+            return Ok(byte);
+        }
+        units += ch.len_utf16() as i64;
+    }
+    ensure!(units == offset, "Selection cuts through a character");
+    Ok(text.len())
+}
+
+fn replace_selection(block: &mut Value, from: i64, to: i64, text: &str) -> Result<String> {
+    ensure!(
+        matches!(block["type"].as_str(), Some("paragraph" | "heading")),
+        "Select part of one paragraph or heading"
+    );
+    ensure!(from >= 0 && to > from, "Select a nonempty text range");
+    ensure!(
+        !text.trim().is_empty() && !text.contains(['\r', '\n']) && text.chars().count() <= 200_000,
+        "Use one nonempty line of plain text for a selection"
+    );
+    let children = block["content"]
+        .as_array_mut()
+        .context("No text in this block")?;
+    let mut original = String::new();
+    let mut offset = 0;
+    let mut first = None;
+    for (i, node) in children.iter().enumerate() {
+        let begin = offset;
+        if node["type"] != "text" {
+            offset += 1;
+            ensure!(
+                offset <= from || begin >= to,
+                "A selection cannot include a link chip, citation or line break"
+            );
+            continue;
+        }
+        let value = node["text"].as_str().context("Invalid text")?;
+        offset += value.encode_utf16().count() as i64;
+        if offset <= from {
+            continue;
+        }
+        let start = byte_at(value, (from - begin).max(0))?;
+        let end = byte_at(value, to.min(offset) - begin)?;
+        original.push_str(&value[start..end]);
+        let (index, start_byte) = *first.get_or_insert((i, start));
+        // A replacement has no style information of its own. In a mixed
+        // selection, guessing where to switch URLs or styles can corrupt it.
+        ensure!(
+            node["marks"] == children[index]["marks"],
+            "Select text with the same style and link"
+        );
+        if offset >= to {
+            let mut changed = children[index].clone();
+            let before = &changed["text"].as_str().context("Invalid text")?[..start_byte];
+            changed["text"] = json!(format!("{before}{text}{}", &value[end..]));
+            children.splice(index..=i, [changed]);
+            return Ok(original);
+        }
+    }
+    bail!("Selection is outside the block")
+}
+
+fn target(db: &Connection, id: &str, key: &str) -> Result<Value> {
+    let body: String = db
+        .prepare_cached(
+            "SELECT b.body FROM document_blocks b JOIN draft_fts f ON f.rowid=b.version
+         WHERE b.document_id=?1 AND b.block_id=?2",
+        )?
+        .query_row(params![id, key], |row| row.get(0))
+        .context("Unknown block. Select a current top-level block.")?;
+    Ok(serde_json::from_str(&body)?)
+}
+
 fn propose(db: &Connection, id: &str, args: &Value) -> Result<Value> {
     let rev = requested_revision(args)?;
     check_revision(db, id, rev)?;
     let mode = required(args, "mode")?;
     let text = required(args, "text")?;
     let reason = args["reason"].as_str().unwrap_or_default();
+    let issue = args["issue_id"].as_str();
     ensure!(reason.chars().count() <= 2000, "Use a shorter explanation");
-    proposal_blocks(db, text)?;
+    if let Some(issue_id) = issue {
+        crate::issues::check_suggestion(db, issue_id, "document", id)?;
+    }
+    let mut start = None;
+    let mut end = None;
+    if mode != "replace_selection" {
+        proposal_blocks(db, text)?;
+    }
     let (block_id, original) = match mode {
         "append" => (None, String::new()),
+        "replace_selection" => {
+            let key = required(args, "block_id")?;
+            let from = args["from"].as_i64().context("from is required")?;
+            let to = args["to"].as_i64().context("to is required")?;
+            let source = replace_selection(&mut target(db, id, key)?, from, to, text)?;
+            if let Some(expected) = args["original"].as_str() {
+                ensure!(
+                    source == expected,
+                    "Selection text changed. Read the document again."
+                );
+            }
+            if let Some(issue_id) = issue {
+                crate::issues::check_selection(db, issue_id, key, from, to)?;
+            }
+            start = Some(from);
+            end = Some(to);
+            (Some(key), source)
+        }
         "replace" | "insert_after" => {
             let key = required(args, "block_id")?;
             let (mut source, kind): (String, String) = db
@@ -955,6 +1341,9 @@ fn propose(db: &Connection, id: &str, args: &Value) -> Result<Value> {
                 "Only paragraphs and headings can be replaced"
             );
             if mode == "replace" {
+                if let Some(issue_id) = issue {
+                    crate::issues::check_selection(db, issue_id, key, 0, i64::MAX)?;
+                }
                 // The ordinary word count and search text omit citations. Show
                 // the reviewer which exact sources this replacement removes.
                 let mut cited = db.prepare_cached(
@@ -973,38 +1362,69 @@ fn propose(db: &Connection, id: &str, args: &Value) -> Result<Value> {
     };
     // A fresh tool invocation may repeat a pending edit under a different
     // operation ID. Return the initial suggestion, including its explanation.
-    let found:Option<(String,String,String)> = db.query_row(
-        "SELECT id,reason,created_at FROM edit_suggestions WHERE deadline_id=?1 AND status='pending'
-         AND revision=?2 AND block_id IS ?3 AND mode=?4 AND text=?5 LIMIT 1",
-        params![id,rev,block_id,mode,text], |row| Ok((row.get(0)?,row.get(1)?,row.get(2)?))
-    ).optional()?;
-    let (key, reason, ts) = if let Some(pending) = found {
+    let found: Option<String> = db
+        .query_row(
+            "SELECT id FROM edit_suggestions WHERE document_id=?1 AND status='pending'
+         AND revision=?2 AND block_id IS ?3 AND mode=?4 AND text=?5 AND issue_id IS ?6
+         AND start IS ?7 AND end IS ?8 LIMIT 1",
+            params![id, rev, block_id, mode, text, issue, start, end],
+            |row| row.get(0),
+        )
+        .optional()?;
+    let key = if let Some(pending) = found {
         pending
     } else {
         let key = uid();
-        let ts = now();
-        db.execute("INSERT INTO edit_suggestions(id,deadline_id,revision,block_id,mode,text,original,reason,created_at)
-                VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9)",
-        params![key,id,rev,block_id,mode,text,original,reason,ts])?;
-        (key, reason.to_owned(), ts)
+        db.execute(
+            "INSERT INTO edit_suggestions(id,document_id,revision,block_id,mode,text,original,
+             reason,created_at,issue_id,start,end) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+            params![
+                key,
+                id,
+                rev,
+                block_id,
+                mode,
+                text,
+                original,
+                reason,
+                now(),
+                issue,
+                start,
+                end
+            ],
+        )?;
+        key
     };
-    Ok(
-        json!({"id":key,"deadline_id":id,"revision":rev,"block_id":block_id,"mode":mode,
-        "text":text,"original":original,"reason":reason,"status":"pending","created_at":ts}),
-    )
+    suggestion(db, id, &key)
+}
+
+const PENDING: &str =
+    "SELECT s.id,s.document_id,s.revision,s.block_id,s.mode,s.text,s.original,s.reason,
+        s.created_at,s.issue_id,s.start,s.end,d.deadline_id
+        FROM edit_suggestions s JOIN documents d ON s.document_id=d.id
+        WHERE s.document_id=?1 AND s.status='pending'";
+
+fn suggestion_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Value> {
+    Ok(json!({
+        "id":r.get::<_,String>(0)?,"document_id":r.get::<_,String>(1)?,
+        "revision":r.get::<_,i64>(2)?,"block_id":r.get::<_,Option<String>>(3)?,
+        "mode":r.get::<_,String>(4)?,"text":r.get::<_,String>(5)?,
+        "original":r.get::<_,String>(6)?,"reason":r.get::<_,String>(7)?,
+        "status":"pending","created_at":r.get::<_,String>(8)?,
+        "issue_id":r.get::<_,Option<String>>(9)?,"from":r.get::<_,Option<i64>>(10)?,
+        "to":r.get::<_,Option<i64>>(11)?,"deadline_id":r.get::<_,Option<String>>(12)?
+    }))
+}
+
+fn suggestion(db: &Connection, id: &str, key: &str) -> Result<Value> {
+    db.prepare_cached(&format!("{PENDING} AND s.id=?2"))?
+        .query_row(params![id, key], suggestion_row)
+        .context("Pending suggestion not found")
 }
 
 fn suggestions(db: &Connection, id: &str) -> Result<Value> {
-    let mut stmt = db.prepare_cached(
-        "SELECT id,revision,block_id,mode,text,original,reason,created_at FROM edit_suggestions
-         WHERE deadline_id=?1 AND status='pending' ORDER BY created_at",
-    )?;
-    let rows = stmt.query_map([id],|r|Ok(json!({
-        "id":r.get::<_,String>(0)?,"deadline_id":id,"revision":r.get::<_,i64>(1)?,
-        "block_id":r.get::<_,Option<String>>(2)?,"mode":r.get::<_,String>(3)?,
-        "text":r.get::<_,String>(4)?,"original":r.get::<_,String>(5)?,"reason":r.get::<_,String>(6)?,
-        "status":"pending","created_at":r.get::<_,String>(7)?
-    })))?;
+    let mut stmt = db.prepare_cached(&format!("{PENDING} ORDER BY s.created_at"))?;
+    let rows = stmt.query_map([id], suggestion_row)?;
     Ok(Value::Array(rows.collect::<rusqlite::Result<Vec<_>>>()?))
 }
 
@@ -1013,39 +1433,42 @@ fn review(db: &Connection, id: &str, args: &Value) -> Result<Value> {
     let accept = args["accept"]
         .as_bool()
         .context("accept must be a boolean")?;
-    let result = db
-        .query_row(
-            "SELECT revision,mode,text,block_id FROM edit_suggestions
-         WHERE id=?1 AND deadline_id=?2 AND status='pending'",
-            params![key, id],
-            |r| {
-                Ok((
-                    r.get::<_, i64>(0)?,
-                    r.get::<_, String>(1)?,
-                    r.get::<_, String>(2)?,
-                    r.get::<_, Option<String>>(3)?,
-                ))
-            },
-        )
-        .context("Pending suggestion not found")?;
-    let (revision, mode, text, target) = result;
+    let edit = suggestion(db, id, key)?;
     if accept {
-        check_revision(db, id, revision)?;
+        check_revision(db, id, requested_revision(&edit)?)?;
+        let mode = required(&edit, "mode")?;
+        let text = required(&edit, "text")?;
+        if let Some(issue) = edit["issue_id"].as_str() {
+            crate::issues::check_suggestion(db, issue, "document", id)?;
+        }
         let mut doc = read_document(db, id, &Value::Null)?;
         let blocks = doc["content"]["content"]
             .as_array_mut()
             .context("Document is invalid")?;
-        let mut additions = proposal_blocks(db, &text)?;
-        if let Some(target) = target {
+        if let Some(target) = edit["block_id"].as_str() {
             let i = blocks
                 .iter()
                 .position(|b| b["attrs"]["id"] == target)
                 .context("Target block not found")?;
-            if mode == "replace" {
-                additions[0]["attrs"]["id"] = json!(target);
-                blocks.splice(i..=i, additions);
+            if mode == "replace_selection" {
+                let from = edit["from"].as_i64().context("Missing selection start")?;
+                let to = edit["to"].as_i64().context("Missing selection end")?;
+                if let Some(issue) = edit["issue_id"].as_str() {
+                    crate::issues::check_selection(db, issue, target, from, to)?;
+                }
+                let original = replace_selection(&mut blocks[i], from, to, text)?;
+                ensure!(edit["original"] == original, "Selection text changed");
             } else {
-                blocks.splice(i + 1..i + 1, additions);
+                let mut additions = proposal_blocks(db, text)?;
+                if mode == "replace" {
+                    if let Some(issue_id) = edit["issue_id"].as_str() {
+                        crate::issues::check_selection(db, issue_id, target, 0, i64::MAX)?;
+                    }
+                    additions[0]["attrs"]["id"] = json!(target);
+                    blocks.splice(i..=i, additions);
+                } else {
+                    blocks.splice(i + 1..i + 1, additions);
+                }
             }
         } else {
             if blocks.len() == 1
@@ -1054,7 +1477,7 @@ fn review(db: &Connection, id: &str, args: &Value) -> Result<Value> {
             {
                 blocks.clear();
             }
-            blocks.append(&mut additions);
+            blocks.extend(proposal_blocks(db, text)?);
         }
         save_document(db, id, &doc, "assistant")?;
     }
@@ -1071,6 +1494,8 @@ pub fn handle(db: &Connection, action: &str, args: &Value, actor: &str) -> Resul
             matches!(
                 action,
                 "save_research_note"
+                    | "get_document"
+                    | "create_document"
                     | "read_document"
                     | "search_research"
                     | "propose_document_edit"
@@ -1081,9 +1506,9 @@ pub fn handle(db: &Connection, action: &str, args: &Value, actor: &str) -> Resul
         );
     }
     match action {
-        "list_notes" | "search_research" => {
-            return notes(db, args["deadline_id"].as_str(), args, false)
-        }
+        "create_document" => return create_document(db, args),
+        "save_research_note" => return save_note(db, args, actor),
+        "list_notes" | "search_research" => return notes(db, document_id(args)?, args, false),
         "get_evidence" => {
             let evidence_id = required(args, "evidence_id")?;
             if actor == "assistant" {
@@ -1093,18 +1518,15 @@ pub fn handle(db: &Connection, action: &str, args: &Value, actor: &str) -> Resul
         }
         _ => {}
     }
-    let id = required(args, "deadline_id")?;
-    db.query_row(
-        "SELECT id FROM deadlines WHERE id=?1 AND status!='trashed'",
-        [id],
-        |_| Ok(()),
-    )
-    .context("Deadline not found. Restore it from trash before editing.")?;
+    let id = document_id(args)?.context("document_id is required")?;
+    if action == "read_document" {
+        return read_document(db, id, args);
+    }
+    let meta = get_document(db, id)?;
     match action {
-        "read_document" => read_document(db, id, args),
+        "get_document" => Ok(meta),
         "save_document" => save_document(db, id, args, actor),
         "list_revisions" => list_revisions(db, id, args),
-        "save_research_note" => save_note(db, id, args, actor),
         "get_research_trail" => trail(db, id),
         "propose_document_edit" => propose(db, id, args),
         "list_suggestions" => suggestions(db, id),
@@ -1121,10 +1543,12 @@ mod tests {
         let db = Connection::open_in_memory()?;
         db.execute_batch(
             "PRAGMA foreign_keys=ON;
-            CREATE TABLE deadlines(id TEXT PRIMARY KEY,title TEXT,status TEXT);
+            CREATE TABLE projects(id TEXT PRIMARY KEY);
+            INSERT INTO projects VALUES('personal');
+            CREATE TABLE deadlines(id TEXT PRIMARY KEY,title TEXT,status TEXT,project_id TEXT DEFAULT 'personal',word_target INTEGER DEFAULT 0);
             CREATE TABLE activity_log(id INTEGER PRIMARY KEY,deadline_id TEXT,actor TEXT,action TEXT,created_at TEXT);
             CREATE TABLE attachments(id TEXT PRIMARY KEY);
-            INSERT INTO deadlines VALUES ('essay','Essay','open'),('source','Paper','open');"
+            INSERT INTO deadlines(id,title,status) VALUES ('essay','Essay','open'),('source','Paper','open');"
         )?;
         init(&db)?;
         create(&db, "essay")?;

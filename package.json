@@ -34,6 +34,7 @@
     "@formulajs/formulajs": "^4.6.1",
     "@lucide/svelte": "^1.94.0",
     "@tauri-apps/api": "^2.13.0",
+    "@tesseract.js-data/eng": "^1.0.0",
     "@tiptap/core": "^3.35.3",
     "@tiptap/extension-list": "^3.35.3",
     "@tiptap/extension-placeholder": "^3.35.3",
@@ -45,9 +46,11 @@
     "docx": "^9.18.0",
     "exceljs": "^4.4.0",
     "fflate": "^0.8.4",
+    "pdfjs-dist": "^6.5.438",
     "pdfmake": "^0.2.23",
     "saxes": "^5.0.1",
-    "svelte": "^5.62.0"
+    "svelte": "^5.62.0",
+    "tesseract.js": "^7.0.0"
   },
   "type": "module"
 }

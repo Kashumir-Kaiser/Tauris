@@ -47,6 +47,20 @@ codex mcp list
 
 On Windows, use the full path to the `.exe`. A local Codex registration applies to that client. Connecting ChatGPT on the web requires the separate tunnel setup above.
 
+## Work on a highlight
+
+After upgrading, restart the adapter and refresh the plugin’s tool list. Tauris now exposes 31 tools. Turn on **Settings → MCP access** only when you intend to share context. The connection can search across projects, including saved files. Focus tells ChatGPT where to start. It still has access to other projects. The plugin does not send your workspace automatically.
+
+1. Open a flagged passage or cell range in Tauris. Add supporting links and select **Focus for ChatGPT**. In chat, ask “Read my focused issue, check the formula against the lecture and reply with the page number. Propose a correction if needed.”
+2. ChatGPT can read the selection, earlier and current context, replies, links and limited evidence previews. It can request the next pages, specific slide pictures, the relevant range or the linked draft. Returned text and images can enter the chat.
+3. **Review** each proposal in Tauris. You decide whether to apply it and when to resolve the thread. A stale selection needs review or reattachment. Keep the draft or sheet open if you want to see live updates.
+
+### Start with a ChatGPT attachment
+
+When the connected client supports [ChatGPT file parameters](https://developers.openai.com/plugins/reference), attach a book, slide deck or picture and ask “Import this into my Corporate Finance project, link it to my draft and save your explanation as a research note.” Confirm the project and file. Tauris downloads the attachment over HTTPS using the temporary file reference. Only supported OpenAI delivery hosts are accepted. The download address stays out of stored notes, activity and receipts. If the attachment is unavailable, add it through **Projects → Library → Upload files**.
+
+Keep the desktop app or browser tab open for local indexing and rendering. For a scanned page, run **English OCR** locally if you want searchable text. ChatGPT can also inspect a requested picture and describe it in a linked note. Verify any transcription against the page before quoting it. For slide layout, link a PDF export. Tauris extracts text, speaker notes and individual pictures from PPTX.
+
 ## Verify access
 
 Try these requests using a disposable test assignment. Check the app after each one.
@@ -70,15 +84,25 @@ If tool discovery works but the first read fails, verify Tauris is running, acce
 | `list_sheets`, `read_sheet` | Find sheets by deadline. Read a saved range with formulas and any computed values available for the exact revision. |
 | `create_sheet`, `propose_sheet_edit` | Create a new sheet or propose changes for review. Only the person using Tauris can apply changes or delete a sheet. |
 | `search_research`, `save_research_note`, `get_evidence`, `get_research_trail` | Find or add evidence, see earlier quotations and inspect how they were cited. The assistant cannot overwrite an existing note. |
-| `search_workspace` | Search titles and snippets across deadlines, sheets, notes and drafts. |
+| `search_workspace` | Search titles and snippets across projects, issues, indexed sources, deadlines, sheets, notes and drafts. |
+| `read_project`, `get_connections`, `link_items` | Page through a project, check incoming and outgoing links and add a relationship to existing items. A retry cannot rename a user’s link. |
+| `list_issues`, `get_issue_context`, `create_issue`, `reply_to_issue` | Find and annotate text, figures and ranges. Append a reply at the current thread revision. Only you can reattach, edit, delete or resolve a thread. |
+| `list_sources`, `search_sources`, `read_source`, `read_source_image` | Locate indexed materials and read requested pages, slides and pictures. Images use MCP image content. |
+| `import_source` | Save an explicitly requested ChatGPT attachment to a project. It never accepts a local path. |
 
 Each write needs a fresh, nonempty `operation_id` of at most 128 bytes. Retry an uncertain write with the same identifier and inputs. Reusing an identifier with different inputs fails. Receipts expire after approximately 30 days. Use `get_deadline` or `read_document` to recover from a stale revision. A changed request needs a fresh identifier. A draft suggestion accepts newline-separated paragraphs, headings prefixed by `#`, `##` or `###`, and citations in the form `[[evidence_id]]`.
 
 For long documents use `read_document` with `outline_only` set to true first, then request the relevant `block_ids`. The tools `list_deadlines`, `list_reminders` and `search_research` return up to 20 items by default. Set `limit` to a value from 1 to 100 and pass `next_offset` as `offset` on the next call until the response returns null.
 
-### Work with sheets
+### Targeted reads and proposals
 
-After upgrading, restart the adapter and refresh the plugin's tools if your client still lists 15 tools. The new version advertises 19.
+- Start with `get_context.focus`. Use `read_project` with `project_id` and optional `kind`, `query`, `limit` and `offset`. Use `document_id` for project drafts with no deadline.
+- Read `get_issue_context` with the issue `id`. Follow the tool arguments on evidence previews to inspect more than the first five excerpts or 8 KiB. Check `stale` first. For a reply use the thread’s `revision`. For an edit, send the file’s current revision and `issue_id`.
+- For one plain text selection, use `propose_document_edit` with `mode` set to `replace_selection`, plus `block_id`, `from`, `to`, `original` and `text`. Use the segment’s zero-based UTF-16 offsets, ending just after the selection. Only single-line text inside one paragraph or heading can be replaced this way. For a figure or a selection spanning incompatible formatting, leave a reply.
+- `search_sources` returns snippets with page numbers. Request `read_source` with `id`, a one-based `page` and optional `limit`. Responses stop at 2 MiB of text. `read_source_image` takes the same ID and page, plus an optional one-based slide picture number in `image`. If a preview is pending, keep Tauris open and retry.
+- Use `save_research_note` with `project_id` or `document_id`, `source_id` and `source_page`. A verbatim `quote` must match the indexed passage when a page is specified. Keep interpretations in `body`.
+
+### Work with sheets
 
 1. Call `list_sheets` with an optional `deadline_id`. To create a sheet, supply an `operation_id`, a `title`, an optional `deadline_id` and a `cells` object. Use uppercase addresses from A1 through CV10000. A blank sheet uses `{}`. For example, `{"A2":{"raw":"30","format":"currency"},"B2":{"raw":"=A2*2"}}` stores a number and a formula. Prefix text that starts with an equals sign with an apostrophe to keep it literal.
 2. Call `read_sheet` with the sheet `id` and an optional `range` such as `A2:B2`. The `raw` field holds the saved input. Check `values_available` and the presence of each `value` before quoting results. The open Tauris app calculates results. If a read arrives before calculation finishes, the adapter requests an update. When values are missing, keep the app open and retry. Results over the 8 MB cache limit remain unavailable. Never infer that a missing value is zero.

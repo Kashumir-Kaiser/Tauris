@@ -6,12 +6,14 @@
 
   let {
     deadlineId,
+    projectId,
     version,
     oncite,
     onopen,
     initialNote
   }: {
     deadlineId?: string
+    projectId?: string
     version: number
     oncite?: (note: Note) => void
     onopen?: (id: string, blockId?: string) => void
@@ -32,7 +34,8 @@
     loading = true
     try {
       const list = await call<Note[]>('list_notes', {
-        deadline_id: all ? undefined : deadlineId,
+        document_id: all ? undefined : deadlineId,
+        project_id: all || deadlineId ? undefined : projectId || undefined,
         query: search,
         limit: page,
         offset: append ? notes.length : 0
@@ -42,7 +45,10 @@
       hasMore = list.length === page
       if (initialNote && !initialOpened) {
         initialOpened = true
-        modal = list.find((n) => n.id === initialNote)
+        const found =
+          list.find((n) => n.id === initialNote) ??
+          (await call<Note[]>('list_notes', { id: initialNote, limit: 1 }))[0]
+        if (current === requestId) modal = found
       }
     } catch (e) {
       fail(e)
@@ -55,6 +61,7 @@
     void refresh
     void all
     void deadlineId
+    void projectId
     const timer = setTimeout(() => load(), search.length ? 160 : 0)
     return () => {
       requestId++
@@ -123,8 +130,10 @@
             </small>
             {#if oncite}
               <button onclick={() => oncite?.(n)} title="Insert citation"><Quote size={13} /> Cite</button>
-            {:else}
-              <button onclick={() => onopen?.(n.deadline_id)}><FileText size={13} /> Open draft</button>
+            {:else if n.document_id || n.deadline_id}
+              <button onclick={() => onopen?.((n.document_id ?? n.deadline_id)!)}>
+                <FileText size={13} /> Open draft
+              </button>
             {/if}
           </footer>
         </article>
@@ -139,6 +148,7 @@
 {#if modal}
   <NoteDialog
     {deadlineId}
+    {projectId}
     note={modal === 'create' ? undefined : modal}
     onclose={() => (modal = undefined)}
     onsaved={() => {

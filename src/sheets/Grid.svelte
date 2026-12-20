@@ -37,16 +37,27 @@
   } from './operations'
   import { calculate, functions } from './engine'
   import { parseDelimited } from './io'
+  import MessageSquarePlus from '@lucide/svelte/icons/message-square-plus'
+  import Network from '@lucide/svelte/icons/network'
+  import type { Issue } from '../issues/model'
   import type { Figure } from './figure'
 
   let {
     sheet,
     onedit,
+    issueRows,
+    issueActive,
+    onissue,
+    onconnections,
     onsave,
     onsend
   }: {
     sheet: Sheet
     onedit: (patch: Edits) => void
+    issueRows: Issue[]
+    issueActive?: string
+    onissue: (id?: string) => void
+    onconnections: () => void
     onsave: () => Promise<void>
     onsend: (range: string, kind: Figure['kind']) => void
   } = $props()
@@ -94,6 +105,33 @@
       Math.min(columns - 1, Math.max(0, offsets.findLastIndex((n) => n < x + width) + 1))
     )
   )
+  // Restrict overlays to the mounted grid window, even for broad ranges.
+  let issueRanges = $derived(
+    issueRows.flatMap((i) => {
+      if (!i.range) return []
+      const [from, to = from] = i.range.split(':').map(position)
+      return [{ ...box(from, to), issue: i }]
+    })
+  )
+  let highlights = $derived.by(() => {
+    const marks = new Map<string, Issue>()
+    const active = issueActive
+    for (const area of issueRanges) {
+      const top = Math.max(area.top, visibleRows[0]),
+        bottom = Math.min(area.bottom, visibleRows.at(-1)!)
+      const left = Math.max(area.left, visibleCols[0]),
+        right = Math.min(area.right, visibleCols.at(-1)!)
+      for (let r = top; r <= bottom; r++)
+        for (let c = left; c <= right; c++) {
+          const key = address(r, c)
+          if (!marks.has(key) || area.issue.id === active) marks.set(key, area.issue)
+        }
+    }
+    return marks
+  })
+  export function selectedRange() {
+    return selected.range
+  }
   let formulaText = $derived(editing ? draft : (cell?.raw ?? ''))
   let hint = $derived(
     editing && draft.startsWith('=')
@@ -222,7 +260,7 @@
     end = row === undefined ? { row: extent.row, col } : { row, col: extent.col }
     view.focus()
   }
-  function goTo(text: string) {
+  export function goTo(text: string) {
     try {
       const points = text.split(':').map(position)
       if (points.length > 2) throw new Error('Use a cell address or a range, such as A1:C5.')
@@ -516,6 +554,13 @@
 <svelte:window onpointerup={release} onpointercancel={release} onpointermove={resizing} onblur={release} />
 <div class="strip">
   <div class="tools" role="toolbar" aria-label="Sheet tools">
+    <button title="Add issue (Ctrl + Alt + M)" aria-label="Add issue" onclick={() => onissue()}>
+      <MessageSquarePlus size={15} />Issue
+    </button>
+    <button title="Connections and backlinks" aria-label="Connections" onclick={onconnections}>
+      <Network size={15} />
+    </button>
+    <i></i>
     <button title="Undo" aria-label="Undo" disabled={!history.length} onclick={() => undo()}>
       <Undo2 size={15} />
     </button>
@@ -660,12 +705,15 @@
           {const k = $derived(address(r, c))}
           {const v = $derived(values[k])}
           {const item = $derived(cells[k])}
+          {const highlight = $derived(highlights.get(k))}
           {const selectedCell = $derived(inBox(r, c))}
           <div
             class={[
               'cell',
               {
                 active: k === active,
+                highlighted: !!highlight,
+                current: !!highlight && highlight.id === issueActive,
                 numeric: typeof v === 'number',
                 bold: item?.bold,
                 italic: item?.italic,
@@ -689,6 +737,19 @@
               if (e.target !== entry) void begin()
             }}
           >
+            {#if highlight}
+              <button
+                class="issue-dot"
+                title={highlight.body.slice(0, 160)}
+                aria-label={'Open issue at ' + k}
+                onpointerdown={(e) => e.stopPropagation()}
+                onpointerup={(e) => e.stopPropagation()}
+                onclick={(e) => {
+                  e.stopPropagation()
+                  onissue(highlight?.id)
+                }}
+              ></button>
+            {/if}
             {#if item?.image}<Thumbnail image={item.image} />{/if}
             {display(v, item)}
           </div>
@@ -980,6 +1041,37 @@
     outline-offset: -2px;
     background: var(--surface);
     z-index: 2;
+  }
+  .cell.highlighted {
+    padding-right: 16px;
+    background: color-mix(in srgb, #e8b549 23%, var(--surface));
+  }
+  .cell.current {
+    background: color-mix(in srgb, #e8b549 39%, var(--surface));
+  }
+  .cell.highlighted[aria-selected='true'] {
+    box-shadow: inset 0 -2px var(--accent);
+    background: color-mix(in srgb, #e8b549 25%, var(--tint));
+  }
+  .issue-dot {
+    position: absolute;
+    right: 1px;
+    top: 1px;
+    width: 18px;
+    height: 19px;
+    padding: 0;
+    align-items: flex-start;
+    justify-content: flex-end;
+  }
+  .issue-dot::before {
+    content: '';
+    display: block;
+    border-top: 10px solid var(--warning);
+    border-left: 10px solid transparent;
+  }
+  .issue-dot:hover::before,
+  .issue-dot:focus-visible::before {
+    border-width: 14px;
   }
   .cell.active::after {
     content: '';

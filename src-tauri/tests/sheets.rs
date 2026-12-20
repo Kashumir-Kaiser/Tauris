@@ -268,14 +268,13 @@ fn version(path: &Path) -> Result<i64> {
 #[test]
 fn upgrades_v1_on_open_and_can_restore_it_without_mutating_the_snapshot() -> Result<()> {
     let dir = tempfile::tempdir()?;
-    let store = Store::open(dir.path())?;
-    let task = deadline(&store)?;
-    drop(store);
     let db = dir.path().join("tauris.db");
-    // Schema 1 is identical except for the sheet tables and their indexes.
-    Connection::open(&db)?.execute_batch("DROP TABLE sheet_suggestions; DROP TABLE sheet_values; DROP TABLE sheets; PRAGMA user_version=1;")?;
+    Connection::open(&db)?.execute_batch(include_str!("fixtures/workspace-v1.sql"))?;
     let store = Store::open(dir.path())?;
-    assert_eq!(version(&db)?, 2);
+    let task = store.call("get_deadline", json!({"id":"report"}), "user")?;
+    assert_eq!(task["word_target"], 2500);
+    assert_eq!(task["document_id"], "report");
+    assert_eq!(version(&db)?, 3);
     let snapshots = store.call("list_backups", json!({}), "user")?;
     let original = snapshots
         .as_array()
@@ -294,12 +293,13 @@ fn upgrades_v1_on_open_and_can_restore_it_without_mutating_the_snapshot() -> Res
     )?;
     let safety = store.call("restore_backup", json!({"name":original}), "user")?;
     assert_eq!(fs::read(&old_db)?, before);
-    assert_eq!(version(&db)?, 2);
+    assert_eq!(version(&db)?, 3);
     assert_eq!(store.call("list_sheets", json!({}), "user")?, json!([]));
     assert_eq!(
         store.call("get_deadline", json!({"id":task["id"]}), "user")?,
         task
     );
+    verify_upgraded_draft(&store)?;
     store.call("create_sheet", json!({"title":"After restore"}), "user")?;
     store.call(
         "restore_backup",
@@ -310,6 +310,64 @@ fn upgrades_v1_on_open_and_can_restore_it_without_mutating_the_snapshot() -> Res
         store.call("get_sheet", json!({"id":sheet["id"]}), "user")?,
         sheet
     );
+    Ok(())
+}
+
+fn verify_upgraded_draft(store: &Store) -> Result<()> {
+    let args = json!({"document_id":"report"});
+    let current = store.call("read_document", args.clone(), "user")?;
+    assert_eq!(current["title"], "Report");
+    assert_eq!(current["word_target"], 2500);
+    assert_eq!(current["revision"], 2);
+    assert_eq!(
+        current["content"]["content"][0]["content"][0]["text"],
+        "Orchid"
+    );
+    let earlier = store.call(
+        "read_document",
+        json!({"deadline_id":"report","revision":1}),
+        "user",
+    )?;
+    assert_eq!(earlier["word_count"], 0);
+    let notes = store.call(
+        "list_notes",
+        json!({"project_id":"personal","query":"Botany"}),
+        "user",
+    )?;
+    assert_eq!(notes[0]["document_id"], "report");
+    assert_eq!(notes[0]["quote"], "Updated");
+    let original = store.call("get_evidence", json!({"evidence_id":"original"}), "user")?;
+    assert_eq!(original["quote"], "First");
+    assert_eq!(original["backlinks"][0]["document_id"], "report");
+    let pending = store.call("list_suggestions", args, "user")?;
+    assert_eq!(pending[0]["id"], "edit");
+    let updated = store.call(
+        "review_suggestion",
+        json!({"id":"edit","document_id":"report","accept":true}),
+        "user",
+    )?;
+    assert_eq!(updated["revision"], 3);
+    Ok(())
+}
+
+#[test]
+fn upgrades_v2_with_saved_formula_results_and_intact_document_history() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let db = dir.path().join("tauris.db");
+    {
+        let connection = Connection::open(&db)?;
+        connection.execute_batch(include_str!("fixtures/workspace-v1.sql"))?;
+        connection.execute_batch(include_str!("fixtures/workspace-v2.sql"))?;
+    }
+    let store = Store::open(dir.path())?;
+    assert_eq!(version(&db)?, 3);
+    verify_upgraded_draft(&store)?;
+    let sheet = store.call("read_sheet", json!({"id":"budget"}), "user")?;
+    assert_eq!(sheet["cells"]["B2"]["value"], 63);
+    assert_eq!(sheet["cells"]["B2"]["raw"], "=7*9");
+    assert!(!Connection::open(db)?
+        .prepare("PRAGMA foreign_key_check")?
+        .exists([])?);
     Ok(())
 }
 

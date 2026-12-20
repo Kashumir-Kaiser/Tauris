@@ -2,13 +2,44 @@
 
 [Quick start](../README.md) · [Connect ChatGPT or Codex](MCP.md) · [Sheets](#sheets-and-finance) · [Backup and recovery](#backup-and-recovery) · [Tests](#tests)
 
+## Projects
+
+Open **Projects** in the sidebar. Create a project and start with a document or sheet. Use **Add existing** to share the same item with another project. Changes to the item appear everywhere. Its map position, label, group and pin belong to each project separately.
+
+- **Overview** shows pinned items, recent work, deadlines and unresolved issues. Use **Workspace** to find, create or connect items. To give an existing draft its first due date, open it and choose **Edit document → Add deadline to this document**. Its title, word goal, history, pending suggestions and notes stay with it. Use **Connections** to relate work to additional deadlines.
+- **Map** shows links from current citations, internal links, embedded sheet figures, issues and their supporting material. Type `[[` in a draft to link to an item. Open **Connections** to inspect backlinks or add a labeled link to a specific page, slide or range. Remove an automatic link by editing its source.
+- Drag a card to move it. Select it to edit the map label, set a group, pin it to Overview or limit the map to one or two steps. Filter the map by item or connection type. The grouped view preserves your free layout. **Items** lists the same entries without using the canvas.
+
+The design combines the ideas behind Obsidian’s [internal links](https://help.obsidian.md/links), [backlinks](https://help.obsidian.md/plugins/backlinks), [graph](https://help.obsidian.md/plugins/graph) and [Canvas](https://help.obsidian.md/plugins/canvas) in a single project map. Tauris stores links by item ID, so renaming a title leaves links intact.
+
+### Books, lectures and saved links
+
+Use **Library → Upload files**. Keep the app open while it builds a local search index. Search for a term and select a match to open its page or slide. Select text and choose **Save quote** to retain the excerpt and location. Write your interpretation separately.
+
+| Material | What you can read or search |
+| --- | --- |
+| PDF | Pages and extracted text. On a scan, choose **Run English OCR** for the displayed page. |
+| PowerPoint (.pptx) | Slide text, speaker notes and embedded pictures. OCR is available per picture. For exact layout, upload a PDF export and link it to the deck through **Connections**. |
+| PNG and JPEG | View the picture or run OCR on demand. |
+| EPUB, Markdown and plain text | Search extracted chapters or sections. |
+| Other files | Keep a local attachment for reference. Text extraction depends on the format. |
+| Research URLs | **Add link** saves a bookmark. Add your notes or quotations, then use **Attach file** for a searchable offline PDF. Tauris never fetches the article automatically. |
+
+Files can be up to 256 MiB each. Larger books may need splitting at 25,000 pages, 256 KiB of text per page or 128 MiB of text per source. Keep an original copy of your files. Local English OCR runs only when requested, and the result is labeled. Verify extracted figures and quotations against the original. ChatGPT can also look at a picture or page on request through [MCP](MCP.md#work-on-a-highlight). Its interpretation can be saved in a linked note.
+
+### Highlight an issue
+
+1. Select text or a figure in a document, or a cell range in a sheet. Choose **Add issue** or use **Ctrl/Cmd + Alt + M** in the document. Describe what needs checking. Use **Add context** to point to supporting work, then **Create issue**.
+2. Choose **Focus for ChatGPT** and ask about the highlighted problem. Focus stays set until you change it or clear it in the sidebar. It gives ChatGPT a starting point when you ask. It does not send a message or limit access to that project.
+3. Read the discussion and any suggested edit. Accept or reject changes in Tauris. Mark the issue resolved separately when satisfied. If the selection has changed, compare **Saved context** with the current text or cells, choose **Reattach**, and request a new suggestion.
+
 ## Plan and write
 
 | Task | How |
 | --- | --- |
-| Create | Press **N** outside the editor. Choose a project, due date, optional time, time zone, word target and reminders. Creating from **Today** opens the draft. Use **+** beside **Projects** to add a project. |
+| Create | Press **N** outside the editor. Choose a project, due date, optional time, time zone, word target and reminders. Creating from **Today** opens the draft. Use **+** beside **Quick access** to add a project. |
 | Schedule | Drag a deadline in **Calendar**, or focus it and press **Shift + Left/Right** for one day or **Shift + Up/Down** for one week. Add a work session to reserve writing time. |
-| Find | **Ctrl/Cmd + K** searches deadlines, drafts, sheet titles and notes. Click a deadline to open its draft. |
+| Find | **Ctrl/Cmd + K** searches projects, deadlines, drafts, sheet titles, notes, issues and indexed passages. Click a deadline to open its draft. |
 | Write | Type **/** at the start of a paragraph to insert a block. Tauris autosaves. **Ctrl/Cmd + S** saves immediately. **Version history** restores earlier drafts as new revisions. |
 | Cite | In **Research**, save a quotation, source, page, interpretation, tags and optional file up to 32 MB. Type **@** to cite it. Click a citation to see the preserved excerpt, even after editing the note. |
 | Review | Accept or reject AI proposals in **Suggested edits**. Ask for a fresh suggestion if the draft has changed. |
@@ -71,7 +102,7 @@ Protect the workspace and backups with your OS account and disk encryption. Taur
 2. Place it in the destination workspace’s `backups/` directory. If the original database cannot open, use a new empty workspace via `TAURIS_DATA_DIR`. Keep the damaged copy until you verify recovery.
 3. Start Tauris. In **Settings → Restore points**, select **Restore** for a trusted snapshot. Tauris verifies the database and attachments, backs up your current workspace and disables MCP. Check a draft, citation and attachment before reconnecting.
 
-Tauris makes a local safety copy before upgrading an older workspace for Sheets. With saved deadlines or sheets, Tauris backs up daily while active. It keeps the latest seven automatic backups, one per week for four weeks and one per month for six months. Manual, pre-restore and secondary copies stay available independently.
+Tauris makes a safety copy before upgrading an older workspace. Automatic backups include project layouts, source attachments, indexed passages and issue threads. Tauris backs up saved work daily while active. It keeps the latest seven automatic backups, one per week for four weeks and one per month for six months. Manual, pre-restore and secondary copies stay available independently.
 
 ## Packaged builds
 
@@ -108,7 +139,7 @@ Run from the project folder. The launcher isolates test data and ignores configu
 | `./tauris.sh test browser` | Browser workflows and contrast |
 | `./tauris.sh test desktop` | Desktop Rust checks and tests |
 | `./tauris.sh test native` | Linux desktop smoke test |
-| `./tauris.sh test perf` | Backend timings for 10,000 deadlines, 50,000 notes and a 30,000-word draft |
+| `./tauris.sh test perf` | Optimized storage timings for 10,000 deadlines, 50,000 notes and a 30,000-word draft, plus 10,000 project items, 50,000 links and 100,000 indexed pages |
 | `TAURIS_PERF_QUICK=1 ./tauris.sh test perf` | Smaller benchmark dataset |
 
 The Linux smoke test needs the desktop prerequisites, Xvfb, xauth, D-Bus, xdotool, ImageMagick, Tesseract with English data and Python 3.

@@ -1,7 +1,7 @@
 import { invoke, isTauri } from '@tauri-apps/api/core'
 import { listen } from '@tauri-apps/api/event'
 
-export type Project = { id: string; name: string; color: string }
+export type Project = { id: string; name: string; color: string; item_count?: number }
 export type Reminder = { before_minutes: number } | { at: string }
 export type Deadline = {
   id: string
@@ -31,6 +31,11 @@ export type Settings = {
   backup_error?: string
 }
 export type Change = {
+  project_id?: string
+  document_id?: string
+  id?: string
+  page?: number
+  image?: number
   sheet_id?: string
   actor?: string
   action: string

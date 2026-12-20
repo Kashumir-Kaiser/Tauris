@@ -9,6 +9,7 @@ import { Placeholder } from '@tiptap/extension-placeholder'
 
 import { DraftDocument, figureNode, type FigureActions } from './figure'
 import { describe } from './figure-media'
+import { issueHighlights } from '../issues/anchors'
 import type { Figure } from '../sheets/figure'
 
 export interface Revision {
@@ -24,12 +25,57 @@ export interface Suggestion {
   id: string
   revision: number
   block_id: string | null
-  mode: 'append' | 'insert_after' | 'replace'
+  mode: 'append' | 'insert_after' | 'replace' | 'replace_selection'
+  issue_id?: string | null
+  from?: number
+  to?: number
   text: string
   original: string
   reason: string
   created_at: string
 }
+
+const InternalLink = Node.create({
+  name: 'internalLink',
+  inline: true,
+  group: 'inline',
+  atom: true,
+  addAttributes() {
+    return {
+      kind: { default: null, parseHTML: (el) => el.dataset.kind },
+      id: { default: null, parseHTML: (el) => el.dataset.target },
+      label: { default: '', parseHTML: (el) => el.dataset.label },
+      locator: { default: null, parseHTML: (el) => el.dataset.locator }
+    }
+  },
+  parseHTML() {
+    return [{ tag: 'span[data-kind][data-target][data-label]' }]
+  },
+  renderHTML({ node }) {
+    const { kind, id, label, locator } = node.attrs
+    return [
+      'span',
+      {
+        class: 'workspace-link',
+        'data-kind': kind,
+        'data-target': id,
+        'data-label': label,
+        'data-locator': locator,
+        role: 'link',
+        tabindex: 0,
+        title: 'Open ' + kind
+      },
+      label
+    ]
+  },
+  renderMarkdown: (node) =>
+    '[[' +
+    String(node.attrs?.label ?? '')
+      .replaceAll('<', '&lt;')
+      .replaceAll('>', '&gt;') +
+    ']]',
+  renderText: ({ node }) => node.attrs.label
+})
 
 const Citation = Node.create({
   name: 'citation',
@@ -67,6 +113,8 @@ const Citation = Node.create({
 export function extensions(actions: FigureActions) {
   return [
     DraftDocument,
+    issueHighlights,
+    InternalLink,
     figureNode(actions),
     StarterKit.configure({
       document: false,
@@ -121,6 +169,7 @@ export function snapshot(doc: PMNode, previous = new Map<string, PMNode>()) {
 
 export function preview(content: JSONContent): string {
   if (content.type === 'figure') return describe(content.attrs as Figure)
+  if (content.type === 'internalLink') return content.attrs?.label ?? ''
   if (content.type === 'text') return content.text ?? ''
   if (content.type === 'citation') return '[' + content.attrs?.label + ']'
   if (content.type === 'hardBreak') return '\n'

@@ -51,14 +51,31 @@ fn receive(stream: &mut TcpStream, secret: &str, store: &Store) -> Result<Value>
         }
         result = store.call(action, req["args"].clone(), "assistant")?;
     }
-    if matches!(
-        action,
-        "create_deadline" | "get_deadline" | "update_deadline"
-    ) {
-        let id = text(&result, "id")?;
+    if action == "read_source_image" && result["ready"] == false && !result["error"].is_string() {
+        let _=store.changes.send(json!({"action":"render_source_image","id":result["id"],"page":result["page"],"image":result["image"]}));
+        // Rendering is in the trusted local webview. Never hold the store lock
+        // while waiting for a response, and return a retryable result if closed.
+        for delay in [80, 120, 200, 400, 700, 1000, 1500, 2000, 2000] {
+            std::thread::sleep(Duration::from_millis(delay));
+            result = store.call(action, req["args"].clone(), "assistant")?;
+            if result["ready"] == true || result["error"].is_string() {
+                break;
+            }
+        }
+    }
+    let target = match action {
+        "create_deadline" | "get_deadline" | "update_deadline" => Some(("deadline", &result["id"])),
+        "read_document" => Some(("document", &result["id"])),
+        "get_issue_context" | "create_issue" | "reply_to_issue" => Some(("issue", &result["id"])),
+        "read_project" => Some(("project", &result["project"]["id"])),
+        "import_source" | "read_source" => Some(("source", &result["id"])),
+        "create_sheet" | "read_sheet" => Some(("sheet", &result["id"])),
+        _ => None,
+    };
+    if let Some((kind, Value::String(id))) = target {
         let url = match std::env::var("TAURIS_WEB_ORIGIN") {
-            Ok(origin) => format!("{origin}/#deadline/{id}"),
-            _ => format!("tauris://deadline/{id}"),
+            Ok(origin) => format!("{origin}/#{kind}/{id}"),
+            _ => format!("tauris://{kind}/{id}"),
         };
         result["workspace_url"] = json!(url);
     }
@@ -75,15 +92,26 @@ pub fn start_bridge(store: Arc<Store>) -> Result<()> {
     std::thread::Builder::new()
         .name("mcp-bridge".into())
         .spawn(move || {
+            let workers = Arc::new(());
             for mut stream in listener.incoming().flatten() {
-                if socket(&stream).is_err() {
+                // Bound parallel requests so a slow preview cannot stall unrelated work.
+                if Arc::strong_count(&workers) > 8 {
                     continue;
                 }
-                let reply = match receive(&mut stream, &token, &store) {
-                    Ok(result) => json!({"result":result}),
-                    Err(e) => json!({"error":e.to_string()}),
-                };
-                let _ = writeln!(stream, "{reply}");
+                let permit = workers.clone();
+                let store = store.clone();
+                let token = token.clone();
+                std::thread::spawn(move || {
+                    let _guard = permit;
+                    if socket(&stream).is_err() {
+                        return;
+                    }
+                    let reply = match receive(&mut stream, &token, &store) {
+                        Ok(result) => json!({"result":result}),
+                        Err(e) => json!({"error":e.to_string()}),
+                    };
+                    let _ = writeln!(stream, "{reply}");
+                });
             }
         })?;
     Ok(())

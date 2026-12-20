@@ -61,3 +61,8 @@ timeout 15 "$binary" "tauris://deadline/$id"
 kill -0 "$pid"
 wait_for_text draft 'Revision|Start writing|Normal text'
 echo "Created a deadline and draft and forwarded its desktop link."
+
+timeout 15 "$binary" "tauris://project/personal"
+kill -0 "$pid"
+wait_for_text project 'Add existing|Unresolved issues|All projects'
+echo "Opened the project overview through a desktop link."

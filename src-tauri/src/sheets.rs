@@ -1,6 +1,6 @@
 //! A sparse sheet is a single revisioned record. Only explicit sheet reads
 //! decode the potentially large grid. Formulas are stored verbatim as data.
-use super::{files, text};
+use super::{files, issues, text};
 use anyhow::{bail, ensure, Context, Result};
 use chrono::{SecondsFormat, Utc};
 use rusqlite::{params, Connection, OptionalExtension, Row};
@@ -257,17 +257,30 @@ fn cache(
 
 fn list(db: &Connection, args: &Value) -> Result<Value> {
     let deadline = link(args)?;
-    let filter = if deadline.is_some() {
-        "WHERE s.deadline_id=?"
-    } else {
-        ""
-    };
+    let project = args["project_id"].as_str();
+    let mut filter = String::new();
+    let mut values = Vec::new();
+    if let Some(id) = deadline {
+        filter.push_str(" WHERE s.deadline_id=?");
+        values.push(id);
+    }
+    if let Some(id) = project {
+        filter.push_str(if deadline.is_some() {
+            " AND "
+        } else {
+            " WHERE "
+        });
+        filter.push_str(
+            "s.id IN (SELECT item_id FROM project_items WHERE project_id=? AND kind='sheet')",
+        );
+        values.push(id);
+    }
     let mut stmt = db.prepare_cached(&format!(
         "SELECT {META}, (SELECT COUNT(*) FROM sheet_suggestions p WHERE p.sheet_id=s.id)
          FROM {TABLE} {filter} ORDER BY s.updated_at DESC, s.id"
     ))?;
     let rows = stmt
-        .query_map(rusqlite::params_from_iter(deadline), |row| {
+        .query_map(rusqlite::params_from_iter(values), |row| {
             let mut value = meta(row)?;
             let pending: i64 = row.get(6)?;
             if pending > 0 {
@@ -305,11 +318,13 @@ fn existing(
     db: &Connection,
     title: &str,
     deadline: Option<&str>,
+    project: Option<&str>,
     cells: &Value,
 ) -> Result<Option<Value>> {
-    let mut stmt = db.prepare_cached("SELECT id,title FROM sheets WHERE deadline_id IS ?")?;
+    let mut stmt = db.prepare_cached("SELECT id,title FROM sheets WHERE deadline_id IS ?1
+        AND (?2 IS NULL OR id IN (SELECT item_id FROM project_items WHERE project_id=?2 AND kind='sheet'))")?;
     let title = title.to_lowercase();
-    let mut rows = stmt.query([deadline])?;
+    let mut rows = stmt.query(params![deadline, project])?;
     let mut duplicate = false;
     while let Some(row) = rows.next()? {
         if row.get_ref(1)?.as_str()?.trim().to_lowercase() == title {
@@ -367,7 +382,7 @@ fn save(db: &Connection, args: &Value, create: bool, assistant: bool) -> Result<
     if create {
         if assistant {
             ensure!(args.get("cells").is_some(), "Missing cells");
-            if let Some(sheet) = existing(db, title, deadline, grid)? {
+            if let Some(sheet) = existing(db, title, deadline, args["project_id"].as_str(), grid)? {
                 return Ok(sheet);
             }
         }
@@ -402,8 +417,22 @@ fn current(db: &Connection, args: &Value) -> Result<Value> {
     Ok(sheet)
 }
 
-fn suggestion(id: &str, sheet_id: &str, revision: i64, changes: &Value, reason: &str) -> Value {
-    json!({"id":id,"sheet_id":sheet_id,"revision":revision,"changes":changes,"reason":reason})
+fn suggestion(
+    id: &str,
+    sheet_id: Option<&str>,
+    revision: i64,
+    changes: &Value,
+    reason: &str,
+    issue: Option<&str>,
+) -> Value {
+    let mut value = json!({"id":id,"revision":revision,"changes":changes,"reason":reason});
+    if let Some(sheet) = sheet_id {
+        value["sheet_id"] = json!(sheet);
+    }
+    if let Some(id) = issue {
+        value["issue_id"] = json!(id);
+    }
+    value
 }
 
 fn propose(db: &Connection, args: &Value) -> Result<Value> {
@@ -443,6 +472,14 @@ fn propose(db: &Connection, args: &Value) -> Result<Value> {
         }
     }
     ensure!(patch != json!({}), "No changed cells in this proposal");
+    let issue = if args["issue_id"].is_null() {
+        None
+    } else {
+        Some(text(args, "issue_id")?)
+    };
+    if let Some(id) = issue {
+        issues::check_sheet(db, id, sheet_id, &patch)?;
+    }
     // Deduplicate retries even if the reason or operation ID changed.
     // A newer conflicting change gets its own proposal and original snapshot.
     patch.sort_all_objects();
@@ -452,6 +489,7 @@ fn propose(db: &Connection, args: &Value) -> Result<Value> {
     let digest = Sha256::new()
         .chain_update(&patch_json)
         .chain_update(&original_json)
+        .chain_update(issue.unwrap_or_default())
         .finalize();
     let signature = format!("{digest:x}");
     if let Some((id, rev, why)) = db
@@ -468,29 +506,33 @@ fn propose(db: &Connection, args: &Value) -> Result<Value> {
         )
         .optional()?
     {
-        return Ok(suggestion(&id, sheet_id, rev, &patch, &why));
+        return Ok(suggestion(&id, Some(sheet_id), rev, &patch, &why, issue));
     }
     let id = Uuid::new_v4().to_string();
     let rev = revision(args)?;
     db.execute(
-        "INSERT INTO sheet_suggestions(id,sheet_id,revision,changes,originals,reason,fingerprint) VALUES(?,?,?,?,?,?,?)",
-        params![id,sheet_id,rev,patch_json,original_json,reason,signature],
+        "INSERT INTO sheet_suggestions(id,sheet_id,revision,changes,originals,reason,fingerprint,issue_id) VALUES(?,?,?,?,?,?,?,?)",
+        params![id,sheet_id,rev,patch_json,original_json,reason,signature,issue],
     )?;
-    Ok(suggestion(&id, sheet_id, rev, &patch, reason))
+    Ok(suggestion(&id, Some(sheet_id), rev, &patch, reason, issue))
 }
 
 fn suggestions(db: &Connection, id: &str) -> Result<Value> {
     let mut stmt = db.prepare_cached(
-        "SELECT id,revision,changes,reason FROM sheet_suggestions WHERE sheet_id=? ORDER BY rowid",
+        "SELECT id,revision,changes,reason,issue_id FROM sheet_suggestions WHERE sheet_id=? ORDER BY rowid",
     )?;
     let mut rows = stmt.query([id])?;
     let mut pending = Vec::new();
     while let Some(row) = rows.next()? {
         let changes: Value = serde_json::from_str(row.get_ref(2)?.as_str()?)?;
-        pending.push(
-            json!({"id":row.get::<_,String>(0)?, "revision":row.get::<_,i64>(1)?,
-            "changes":changes,"reason":row.get::<_,String>(3)?}),
-        );
+        pending.push(suggestion(
+            row.get_ref(0)?.as_str()?,
+            None,
+            row.get(1)?,
+            &changes,
+            row.get_ref(3)?.as_str()?,
+            row.get_ref(4)?.as_str_or_null()?,
+        ));
     }
     Ok(Value::Array(pending))
 }
@@ -502,11 +544,18 @@ fn review(db: &Connection, args: &Value) -> Result<Value> {
         .as_bool()
         .context("accept must be a boolean")?;
     let mut sheet = current(db, args)?;
-    let (changes, originals) = db
+    let (changes, originals, issue) = db
         .query_row(
-            "DELETE FROM sheet_suggestions WHERE id=? AND sheet_id=? RETURNING changes,originals",
+            "DELETE FROM sheet_suggestions WHERE id=? AND sheet_id=?
+             RETURNING changes,originals,issue_id",
             params![proposal, id],
-            |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
+            |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, Option<String>>(2)?,
+                ))
+            },
         )
         .optional()?
         .context("Pending suggestion not found")?;
@@ -515,7 +564,13 @@ fn review(db: &Connection, args: &Value) -> Result<Value> {
     }
     // The surrounding Store transaction rolls back the removal above on
     // any error. Other cells, metadata, styles and pictures stay untouched.
-    let changes: serde_json::Map<String, Value> = serde_json::from_str(&changes)?;
+    let changes: Value = serde_json::from_str(&changes)?;
+    if let Some(issue) = issue {
+        issues::check_sheet(db, &issue, id, &changes)?;
+    }
+    let Value::Object(changes) = changes else {
+        bail!("Invalid pending sheet edit.")
+    };
     let originals: Value = serde_json::from_str(&originals)?;
     let cells = sheet["cells"]
         .as_object_mut()
@@ -546,10 +601,23 @@ pub fn handle(db: &Connection, action: &str, args: &Value, actor: &str) -> Resul
     let assistant = actor == "assistant";
     if assistant {
         let allowed: &[&str] = match action {
-            "list_sheets" => &["deadline_id"],
+            "list_sheets" => &["deadline_id", "project_id"],
             "read_sheet" => &["id", "range"],
-            "create_sheet" => &["operation_id", "title", "deadline_id", "cells"],
-            "propose_sheet_edit" => &["operation_id", "id", "revision", "changes", "reason"],
+            "create_sheet" => &[
+                "operation_id",
+                "title",
+                "deadline_id",
+                "project_id",
+                "cells",
+            ],
+            "propose_sheet_edit" => &[
+                "operation_id",
+                "id",
+                "revision",
+                "changes",
+                "reason",
+                "issue_id",
+            ],
             _ => bail!("Tool not available to the assistant"),
         };
         for key in args.as_object().context("Expected an object")?.keys() {

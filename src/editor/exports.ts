@@ -36,11 +36,14 @@ export function inline(n: JSONContent) {
   const marks = new Set(n.marks?.map((m) => m.type))
   const link = safeLink(n.marks?.find((m) => m.type === 'link')?.attrs?.href)
   const citation = n.type === 'citation'
-  const text = citation
-    ? '[' + (n.attrs?.label ?? 'Source') + ']'
-    : n.type === 'hardBreak'
-      ? '\n'
-      : (n.text ?? '')
+  const text =
+    n.type === 'internalLink'
+      ? String(n.attrs?.label ?? '')
+      : citation
+        ? '[' + (n.attrs?.label ?? 'Source') + ']'
+        : n.type === 'hardBreak'
+          ? '\n'
+          : (n.text ?? '')
   return { text, marks, link, citation }
 }
 export function start(n: JSONContent) {
@@ -76,6 +79,7 @@ function plain(n: JSONContent): string {
   const children = n.content ?? []
   switch (n.type) {
     case 'text':
+    case 'internalLink':
     case 'citation':
     case 'hardBreak': {
       const { text, link } = inline(n)
@@ -150,6 +154,7 @@ function html(n: JSONContent): string {
   const inner = (n.content ?? []).map(html).join('')
   switch (n.type) {
     case 'text':
+    case 'internalLink':
     case 'citation': {
       const { text, marks, link, citation } = inline(n)
       let content = escape(text)
