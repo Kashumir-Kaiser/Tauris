@@ -1,0 +1,16 @@
+:root {
+  font: 16px system-ui, sans-serif;
+  color: #193f39;
+  background: radial-gradient(ellipse at bottom right, #e0f2c5, transparent 65%), #f8f8ef;
+}
+body { margin: 0; display: grid; min-height: 100vh; place-items: center; }
+main { width: min(86vw, 30rem); padding: 2rem 0; }
+header { display: flex; align-items: center; gap: .7rem; font-weight: 700; font-size: 1.3rem; }
+h1 { font-size: clamp(2.3rem, 7vw, 4rem); letter-spacing: -.055em; overflow-wrap: anywhere; }
+label { font-weight: 600; }
+form div { display: flex; gap: .5rem; margin-top: .6rem; }
+input, button { border-radius: .8rem; padding: .9rem 1rem; font: inherit; }
+input { flex: 1; min-width: 0; border: 1px solid #9cae9e; }
+button { background: #193f39; color: white; border: none; cursor: pointer; }
+button:hover { background: #285e53; }
+footer { margin-top: 2rem; font-size: .85rem; }

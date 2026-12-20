@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Tauris</title>
+  <link rel="stylesheet" href="style.css">
+  <script defer src="main.js"></script>
+</head>
+<body>
+  <main>
+    <header><img src="mark.svg" alt="" width="36" height="36"> Tauris</header>
+    <h1 id="greeting" aria-live="polite">Welcome</h1>
+    <form>
+      <label for="name">Your name</label>
+      <div>
+        <input id="name" placeholder="Ada" maxlength="60" autocomplete="name" autofocus>
+        <button>Say hello</button>
+      </div>
+    </form>
+    <footer id="status" role="status">Connecting to Rust…</footer>
+  </main>
+</body>
+</html>

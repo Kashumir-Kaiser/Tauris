@@ -1,0 +1,15 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "Tauris",
+  "version": "0.1.0",
+  "identifier": "com.kashumirkaiser.tauris",
+  "build": { "frontendDist": "../src" },
+  "app": {
+    "withGlobalTauri": true,
+    "windows": [{ "title": "Tauris", "width": 840, "height": 560, "minWidth": 360, "minHeight": 420 }],
+    "security": {
+      "csp": "default-src 'self'; connect-src ipc: http://ipc.localhost"
+    }
+  },
+  "bundle": { "icon": ["icons/icon.png"] }
+}
