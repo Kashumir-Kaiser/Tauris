@@ -155,7 +155,12 @@ fn neighbors(db: &Connection, kind: &str, id: &str, cap: usize) -> Result<Value>
     let mut items = vec![];
     let mut links = vec![];
     let mut seen = HashSet::new();
-    let mut q=db.prepare_cached("SELECT DISTINCT * FROM graph WHERE (from_kind=?1 AND from_id=?2) OR (to_kind=?1 AND to_id=?2) LIMIT ?3")?;
+    let mut q = db.prepare_cached(
+        "SELECT DISTINCT * FROM (
+        SELECT * FROM graph WHERE from_kind=?1 AND from_id=?2
+        UNION ALL SELECT * FROM graph WHERE to_kind=?1 AND to_id=?2
+    ) LIMIT ?3",
+    )?;
     let mut more = false;
     for row in q.query_map(params![kind, id, cap + 1], edge)? {
         let e = row?;
@@ -219,8 +224,15 @@ fn list(db: &Connection, args: &Value, full: bool, assistant: bool) -> Result<Va
     } else {
         (HOME, "catalog c WHERE")
     };
+    let aliases = if !query.is_empty() && kind.is_none_or(|k| k == "entity") {
+        " OR (c.kind='entity' AND c.id IN (
+          SELECT entity_id FROM entity_aliases WHERE alias>=lower(ltrim(?3,'@$'))
+          AND alias<lower(ltrim(?3,'@$'))||char(1114111)))"
+    } else {
+        ""
+    };
     let mut filter = format!(
-        "FROM {join} (?2 IS NULL OR c.kind=?2) AND (?3='' OR instr(lower(c.title),lower(?3)))"
+        "FROM {join} (?2 IS NULL OR c.kind=?2) AND (?3='' OR instr(lower(c.title),lower(?3)){aliases})"
     );
     if args["standalone"] == true {
         filter.push_str(" AND c.deadline_id IS NULL");
@@ -246,7 +258,15 @@ fn list(db: &Connection, args: &Value, full: bool, assistant: bool) -> Result<Va
         let mut q=db.prepare_cached("SELECT g.from_kind,g.from_id,g.to_kind,g.to_id,g.label,g.locator,1
             FROM project_items a CROSS JOIN item_links g ON g.from_kind=a.kind AND g.from_id=a.item_id
             WHERE a.project_id=?1 AND EXISTS(SELECT 1 FROM project_items b WHERE b.project_id=?1 AND b.kind=g.to_kind AND b.item_id=g.to_id)
-            UNION ALL SELECT DISTINCT g.* FROM derived_links g
+            UNION ALL SELECT DISTINCT m.kind,m.item_id,'entity',m.entity_id,'Mentions','',0
+            FROM project_items p CROSS JOIN entity_mentions m ON m.entity_id=p.item_id
+            WHERE p.project_id=?1 AND p.kind='entity' AND m.entity_id IS NOT NULL
+            AND EXISTS(SELECT 1 FROM project_items a WHERE a.project_id=?1 AND a.kind=m.kind AND a.item_id=m.item_id)
+            UNION ALL SELECT t.kind,t.item_id,'entity',t.entity_id,'Tagged','',0
+            FROM project_items p CROSS JOIN entity_tags t ON t.entity_id=p.item_id
+            WHERE p.project_id=?1 AND p.kind='entity'
+            AND EXISTS(SELECT 1 FROM project_items a WHERE a.project_id=?1 AND a.kind=t.kind AND a.item_id=t.item_id)
+            UNION ALL SELECT DISTINCT g.* FROM file_links g
             WHERE EXISTS(SELECT 1 FROM project_items a WHERE a.project_id=?1 AND a.kind=g.from_kind AND a.item_id=g.from_id)
             AND EXISTS(SELECT 1 FROM project_items b WHERE b.project_id=?1 AND b.kind=g.to_kind AND b.item_id=g.to_id)")?;
         for row in q.query_map([pid], edge)? {

@@ -3,7 +3,7 @@
   import { call } from '../api'
   import type { Item, Kind } from '../project'
   import { Search, ChevronLeft, ChevronRight } from '../icons'
-  import { kinds as allKinds, names, detail, keyOf } from './items'
+  import { kinds as allKinds, plural, detail, keyOf } from './items'
   import Glyph from './Glyph.svelte'
 
   let {
@@ -92,7 +92,7 @@
     {#if kinds.length > 1}
       <select aria-label="Item type" bind:value={kind} onchange={() => (offset = 0)}>
         <option value="">All types</option>
-        {#each kinds as type}<option value={type}>{names[type]}s</option>{/each}
+        {#each kinds as type}<option value={type}>{plural(type)}</option>{/each}
       </select>
     {/if}
   </div>

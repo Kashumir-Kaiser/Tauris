@@ -49,7 +49,7 @@ On Windows, use the full path to the `.exe`. A local Codex registration applies 
 
 ## Work on a highlight
 
-After upgrading, restart the adapter and refresh the plugin’s tool list. Tauris now exposes 31 tools. Turn on **Settings → MCP access** only when you intend to share context. The connection can search across projects, including saved files. Focus tells ChatGPT where to start. It still has access to other projects. The plugin does not send your workspace automatically.
+After upgrading, restart the adapter and refresh the plugin’s tool list. Tauris exposes 41 tools. Turn on **Settings → MCP access** only when you intend to share context. The connection can search across projects, including saved files. Focus tells ChatGPT where to start. It still has access to other projects. The plugin does not send your workspace automatically.
 
 1. Open a flagged passage or cell range in Tauris. Add supporting links and select **Focus for ChatGPT**. In chat, ask “Read my focused issue, check the formula against the lecture and reply with the page number. Propose a correction if needed.”
 2. ChatGPT can read the selection, earlier and current context, replies, links and limited evidence previews. It can request the next pages, specific slide pictures, the relevant range or the linked draft. Returned text and images can enter the chat.
@@ -88,6 +88,10 @@ If tool discovery works but the first read fails, verify Tauris is running, acce
 | `read_project`, `get_connections`, `link_items` | Page through a project, check incoming and outgoing links and add a relationship to existing items. A retry cannot rename a user’s link. |
 | `list_issues`, `get_issue_context`, `create_issue`, `reply_to_issue` | Find and annotate text, figures and ranges. Append a reply at the current thread revision. Only you can reattach, edit, delete or resolve a thread. |
 | `list_sources`, `search_sources`, `read_source`, `read_source_image` | Locate indexed materials and read requested pages, slides and pictures. Images use MCP image content. |
+| `get_source_passage`, `list_source_notes` | Read one page, paragraph, selection or timed cue and find the research notes attached to its source. |
+| `search_entities`, `get_entity_context`, `list_entity_tags`, `suggest_entities` | Look up research entities, related items, tags and possible mentions without changing the workspace. |
+| `create_entity`, `tag_entity` | Add a ticker, sector, macro indicator, counterparty or topic. Associate an existing item with an entity. |
+| `get_operation_status`, `get_recovery_status` | Check saved receipts and local recovery progress. Restoring a workspace or an individual item requires the local app. |
 | `import_source` | Save an explicitly requested ChatGPT attachment to a project. It never accepts a local path. |
 
 Each write needs a fresh, nonempty `operation_id` of at most 128 bytes. Retry an uncertain write with the same identifier and inputs. Reusing an identifier with different inputs fails. Receipts expire after approximately 30 days. Use `get_deadline` or `read_document` to recover from a stale revision. A changed request needs a fresh identifier. A draft suggestion accepts newline-separated paragraphs, headings prefixed by `#`, `##` or `###`, and citations in the form `[[evidence_id]]`.
@@ -100,7 +104,29 @@ For long documents use `read_document` with `outline_only` set to true first, th
 - Read `get_issue_context` with the issue `id`. Follow the tool arguments on evidence previews to inspect more than the first five excerpts or 8 KiB. Check `stale` first. For a reply use the thread’s `revision`. For an edit, send the file’s current revision and `issue_id`.
 - For one plain text selection, use `propose_document_edit` with `mode` set to `replace_selection`, plus `block_id`, `from`, `to`, `original` and `text`. Use the segment’s zero-based UTF-16 offsets, ending just after the selection. Only single-line text inside one paragraph or heading can be replaced this way. For a figure or a selection spanning incompatible formatting, leave a reply.
 - `search_sources` returns snippets with page numbers. Request `read_source` with `id`, a one-based `page` and optional `limit`. Responses stop at 2 MiB of text. `read_source_image` takes the same ID and page, plus an optional one-based slide picture number in `image`. If a preview is pending, keep Tauris open and retry.
-- Use `save_research_note` with `project_id` or `document_id`, `source_id` and `source_page`. A verbatim `quote` must match the indexed passage when a page is specified. Keep interpretations in `body`.
+- Use `save_research_note` with `project_id` or `document_id`, `source_id` and `source_page`. A verbatim `quote` must match the indexed passage when a page is specified. Keep AI interpretations in `summary`. Only you can edit the personal note body.
+
+### Cite a passage or a transcript
+
+Use **Library** to upload SRT, WebVTT or timestamped UTF-8 text. You can also paste a transcript. For plain text, start a line with a time and an optional speaker, such as `[01:22] Sam: Revenue increased.` A line without a speaker or time can continue the previous cue. Tauris preserves the original locally. This feature reads supplied transcripts and does not generate speech recognition or invented timestamps.
+
+1. Ask “Find the quote about revenue in my interview and show me the exact speaker and time before adding it to the draft.” Start with `search_sources`. The returned `page` identifies a one-based page, slide, section or transcript cue. Timestamps use milliseconds.
+2. Request `get_source_passage` with `{"id":"SOURCE_ID","page":4,"paragraph":2}` or `{"id":"SOURCE_ID","start_ms":82000}`. The former uses the indexed paragraph number on that page. These numbers refer to nonempty lines of extracted text. PDF layout, columns and line wrapping can differ from print. Check the page image when layout matters. A cue with no recorded end time can be located by the latest known start time.
+3. To quote only part of a page, provide zero-based UTF-16 `start` and exclusive `end` offsets in that page’s indexed text. Request the precise range when identical wording occurs more than once. Pass the returned `quote` and `source_anchor` unchanged to `save_research_note`, along with `source_id`, project or document ID, a title and an operation ID. Tauris checks that the selected words, page and cue metadata match. Use the returned `evidence_id` in a document proposal.
+4. Check linked notes with `list_source_notes` and `source_id`. Reopen a saved version with `get_evidence`. A selection can be `exact`, `moved`, `ambiguous` or `missing` after indexing changes. Recheck a moved quote. Ask the user to verify ambiguous or missing evidence against the original. The preserved excerpt stays unchanged.
+
+### Find related research
+
+Try “Show me my research on this ticker and where it appears in my valuation project.” Use `search_entities` first. Check the exchange and symbol if more than one item matches. Call `get_entity_context` with the entity ID, adding a `project_id` or item `kind` to narrow the results. Use `list_entity_tags` to distinguish manual tags from automatic mentions. `suggest_entities` finds existing names and aliases in supplied text.
+
+When asked to create an entity, choose `ticker`, `sector`, `macro_indicator`, `counterparty` or `topic` as the kind. Tickers require a symbol. `tag_entity` takes the existing item’s `kind` and `id` plus the `entity_id`. New deadlines, sheets and research notes can include an `entity_ids` array. Explicit markers such as `$AAPL`, `$NASDAQ:AAPL`, `@FedRate` or `@{Central bank}` in new deadlines and notes can register an unambiguous ticker or topic. Imported sources, quotations and sheets do not create entities automatically.
+
+### Check a partial or interrupted request
+
+Give each write its own `operation_id`. For related writes, reuse one optional `group_id` of 1–128 bytes. The group lets you check which steps completed. Each write commits separately.
+
+- Call `get_operation_status` with a single `operation_id` for a saved result, or pass the `group_id` alone for summaries of up to 50 receipts. Pass `next_offset` as `offset` to continue. A missing receipt can also mean it expired. Check current items before repeating a request.
+- Call `get_recovery_status` to compare the latest saved sequence with the archived sequence and see pending work. Inspect warnings and verify backups in the local app. The assistant cannot restore, undo or delete your data.
 
 ### Work with sheets
 

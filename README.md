@@ -24,6 +24,8 @@ Install [Node.js 24 LTS](https://nodejs.org/) with npm, [stable Rust](https://ru
 
 The first run installs dependencies and builds the app. Open [Tauris](http://127.0.0.1:3210) and choose **Projects** to start with a draft, sheet or book. Press **N** to create a deadline. For reminders, allow notifications in **Settings** and keep the tab and terminal open. Press **Ctrl+C** to stop the server.
 
+Open a filing beside a [research notebook](docs/guide.md#books-lectures-and-saved-links). Track [financial entities](docs/guide.md#financial-entities) across projects and [recover a previous save](docs/guide.md#find-a-saved-version).
+
 [Link your research](docs/guide.md#projects) on the map or [send a chart to a draft](docs/guide.md#sheets-and-finance) with its formulas. Highlight a passage or cells to flag an issue.
 
 ## Commands

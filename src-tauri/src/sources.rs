@@ -1,5 +1,6 @@
 //! Offline library. Files are immutable, content-addressed blobs. Searchable
 //! pages arrive in bounded batches from the app's local extraction worker.
+pub(crate) mod anchors;
 use crate::{files, text};
 use anyhow::{bail, ensure, Context, Result};
 use base64::{engine::general_purpose::STANDARD, Engine};
@@ -56,6 +57,18 @@ pub fn init(db: &Connection) -> Result<()> {
             UPDATE sources SET text_bytes=text_bytes+length(cast(new.text AS BLOB))-length(cast(old.text AS BLOB)) WHERE id=new.id;
         END;
     ")?;
+    migrate(db)
+}
+pub fn migrate(db: &Connection) -> Result<()> {
+    db.execute_batch("CREATE TABLE IF NOT EXISTS source_cues (
+       id TEXT NOT NULL, page INTEGER NOT NULL, start_ms INTEGER, end_ms INTEGER, speaker TEXT,
+       PRIMARY KEY(id,page), FOREIGN KEY(id,page) REFERENCES source_pages(id,page) ON DELETE CASCADE
+    );
+    CREATE INDEX IF NOT EXISTS cue_time ON source_cues(id,start_ms,page);
+    CREATE INDEX IF NOT EXISTS evidence_by_source ON evidence_revisions(json_extract(snapshot,'$.source_id'),id);
+    CREATE INDEX IF NOT EXISTS active_evidence ON research_notes(evidence_id);
+    UPDATE sources SET format=CASE WHEN lower(name) LIKE '%.srt' THEN 'srt' ELSE 'vtt' END,status='pending'
+      WHERE format='file' AND (lower(name) LIKE '%.srt' OR lower(name) LIKE '%.vtt');")?;
     Ok(())
 }
 
@@ -119,6 +132,9 @@ fn format(name: &str) -> &'static str {
         .to_ascii_lowercase();
     match ext.as_str() {
         "pdf" => "pdf",
+        "vtt" => "vtt",
+        "srt" => "srt",
+        "transcript" => "transcript",
         "pptx" => "pptx",
         "epub" => "epub",
         "txt" => "txt",
@@ -253,6 +269,7 @@ fn register(
     fs::create_dir_all(dir.join("attachments"))?;
     if !target.exists() {
         fs::rename(staged, &target)?;
+        crate::recovery::sync_dir(&dir.join("attachments"))?;
     }
     ensure!(
         fs::metadata(&target)?.len() == metadata.len(),
@@ -364,8 +381,10 @@ fn read(db: &Connection, args: &Value) -> Result<Value> {
     let mut result = get(db, id)?;
     let first = page(args)?;
     let limit = number(args, "limit", 1, 100)?.max(1);
-    let mut stmt=db.prepare_cached(
-        "SELECT page,locator,text FROM source_pages WHERE id=? AND page>=? AND page<? ORDER BY page"
+    let mut stmt = db.prepare_cached(
+        "SELECT p.page,p.locator,p.text,c.start_ms,c.end_ms,c.speaker FROM source_pages p
+        LEFT JOIN source_cues c ON c.id=p.id AND c.page=p.page
+        WHERE p.id=? AND p.page>=? AND p.page<? ORDER BY p.page",
     )?;
     let mut rows = stmt.query(params![id, first, first + limit])?;
     let mut pages = Vec::new();
@@ -376,12 +395,25 @@ fn read(db: &Connection, args: &Value) -> Result<Value> {
         if bytes > 2 * MIB {
             break;
         }
-        pages.push(
-            json!({"page":row.get::<_,u64>(0)?,"locator":row.get_ref(1)?.as_str()?,"text":body}),
-        );
+        let mut item = json!({"page":row.get::<_,u64>(0)?,"locator":row.get_ref(1)?.as_str()?,"text":body,"paragraphs":anchors::paragraphs(body)});
+        cue_fields(row, 3, &mut item)?;
+        pages.push(item);
     }
     result["pages"] = Value::Array(pages);
     Ok(result)
+}
+
+fn cue_fields(row: &Row, offset: usize, item: &mut Value) -> rusqlite::Result<()> {
+    if let Some(n) = row.get::<_, Option<i64>>(offset)? {
+        item["start_ms"] = json!(n)
+    }
+    if let Some(n) = row.get::<_, Option<i64>>(offset + 1)? {
+        item["end_ms"] = json!(n)
+    }
+    if let Some(s) = row.get::<_, Option<String>>(offset + 2)? {
+        item["speaker"] = json!(s)
+    }
+    Ok(())
 }
 
 fn index(db: &Connection, args: &Value) -> Result<Value> {
@@ -438,6 +470,42 @@ fn index(db: &Connection, args: &Value) -> Result<Value> {
         );
         put.execute(params![id, n, locator, body])
             .context("Could not index source. The text limit is 128 MiB per source")?;
+        let stamp = |key: &str| -> Result<Option<i64>> {
+            if p[key].is_null() {
+                return Ok(None);
+            }
+            Ok(Some(
+                p[key]
+                    .as_i64()
+                    .filter(|n| (0..=9_007_199_254_740_991).contains(n))
+                    .context("Invalid millisecond timestamp")?,
+            ))
+        };
+        let start = stamp("start_ms")?;
+        let end = stamp("end_ms")?;
+        ensure!(
+            end.is_none() || start.is_some_and(|n| Some(n) < end),
+            "Invalid transcript time range"
+        );
+        let speaker = p["speaker"].as_str();
+        ensure!(
+            speaker.is_none_or(|s| s.chars().count() <= 200 && !s.chars().any(char::is_control)),
+            "Invalid speaker name"
+        );
+        if start.is_some() || speaker.is_some() {
+            ensure!(
+                matches!(
+                    previous["format"].as_str(),
+                    Some("srt" | "vtt" | "transcript" | "txt")
+                ),
+                "Cue metadata requires a transcript"
+            );
+            db.prepare_cached("INSERT INTO source_cues(id,page,start_ms,end_ms,speaker) VALUES(?,?,?,?,?)
+            ON CONFLICT(id,page) DO UPDATE SET start_ms=excluded.start_ms,end_ms=excluded.end_ms,speaker=excluded.speaker")?.execute(params![id,n,start,end,speaker])?;
+        } else if !reset {
+            db.prepare_cached("DELETE FROM source_cues WHERE id=? AND page=?")?
+                .execute(params![id, n])?;
+        }
     }
     let status = if !error.is_empty() {
         "failed"
@@ -447,7 +515,9 @@ fn index(db: &Connection, args: &Value) -> Result<Value> {
         "pending"
     };
     db.execute(
-        "UPDATE sources SET status=?,error=?,updated_at=? WHERE id=?",
+        "UPDATE sources SET status=?,error=?,updated_at=?,
+           format=CASE WHEN format='txt' AND EXISTS(SELECT 1 FROM source_cues c WHERE c.id=sources.id)
+           THEN 'transcript' ELSE format END WHERE id=?",
         params![status, error, now(), id],
     )?;
     get(db, id)
@@ -474,15 +544,16 @@ fn search(db: &Connection, args: &Value) -> Result<Value> {
         "?2 IS NULL"
     };
     let mut stmt = db.prepare_cached(&format!(
-        "SELECT s.id,s.title,p.page,p.locator,substr(snippet(source_fts,0,'','','…',28),1,1000)
+        "SELECT s.id,s.title,p.page,p.locator,substr(snippet(source_fts,0,'','','…',28),1,1000),c.start_ms,c.end_ms,c.speaker
          FROM source_fts JOIN source_pages p ON p.seq=source_fts.rowid JOIN sources s ON s.id=p.id
+         LEFT JOIN source_cues c ON c.id=p.id AND c.page=p.page
          WHERE source_fts MATCH ?1 AND {filter} AND (?3 IS NULL OR p.id=?3)
          ORDER BY rank LIMIT ?4 OFFSET ?5"
     ))?;
-    let matches=stmt.query_map(params![tokens,project,args["id"].as_str(),limit,offset],|row|Ok(json!({
+    let matches=stmt.query_map(params![tokens,project,args["id"].as_str(),limit,offset],|row|{let mut v=json!({
         "id":row.get::<_,String>(0)?,"title":row.get::<_,String>(1)?,"page":row.get::<_,u64>(2)?,
         "locator":row.get::<_,String>(3)?,"snippet":row.get::<_,String>(4)?
-    })))?.collect::<rusqlite::Result<_>>()?;
+    }); cue_fields(row,5,&mut v)?;Ok(v)})?.collect::<rusqlite::Result<_>>()?;
     Ok(Value::Array(matches))
 }
 
@@ -714,6 +785,8 @@ fn upload_fields(args: &Value) -> Result<Value> {
         "image/png" => ".png",
         "image/jpeg" => ".jpg",
         "text/plain" => ".txt",
+        "text/vtt" => ".vtt",
+        "application/x-subrip" | "text/srt" => ".srt",
         "text/markdown" => ".md",
         _ => "",
     };
@@ -726,7 +799,7 @@ fn upload_fields(args: &Value) -> Result<Value> {
     } else {
         name.to_owned()
     };
-    let cleaned = json!({
+    let mut cleaned = json!({
         "operation_id":text(args,"operation_id")?,"project_id":text(args,"project_id")?,
         "file_id":text(file,"file_id")?,"name":name,"title":title(args,&name)?
     });
@@ -734,6 +807,9 @@ fn upload_fields(args: &Value) -> Result<Value> {
         files::name(&cleaned)?.len() <= 250,
         "Filename exceeds 250 bytes"
     );
+    if let Some(group) = args.get("group_id") {
+        cleaned["group_id"] = group.clone()
+    }
     stage_key(&cleaned)?;
     Ok(cleaned)
 }
@@ -836,6 +912,7 @@ pub fn handle(
                 action,
                 "list_sources"
                     | "read_source"
+                    | "get_source_passage"
                     | "search_sources"
                     | "read_source_image"
                     | "import_source"
@@ -862,6 +939,7 @@ pub fn handle(
         "create_source" => bookmark(db, args),
         "list_sources" => list(db, args),
         "read_source" => read(db, args),
+        "get_source_passage" => anchors::passage(db, args),
         "search_sources" => search(db, args),
         "read_source_chunk" => chunk(dir, db, args),
         "index_source" => index(db, args),

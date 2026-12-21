@@ -6,6 +6,7 @@
   import Focus from '@lucide/svelte/icons/focus'
   import { detail, fromKey, keyOf, toKey, open } from './items'
   import ItemPicker from './ItemPicker.svelte'
+  import EntityTags from '../entities/EntityTags.svelte'
   import Glyph from './Glyph.svelte'
 
   let {
@@ -196,6 +197,7 @@
               <FolderPlus size={14} />Add to project
             </button>{/if}
         </div>
+        {#if kind !== 'entity'}<EntityTags {kind} {id} {version} text={data.item.title} />{/if}
         <div class="actions">
           <button class="primary" onclick={() => show('add')}><Plus size={15} />Add connection</button>
           {#if kind !== 'deadline' && kind !== 'issue'}<button

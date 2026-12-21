@@ -1,23 +1,27 @@
+import Tag from '@lucide/svelte/icons/tag'
 import { call, fail, notify } from '../api'
 import { navigate, type Kind, type Item, type Edge } from '../project'
 import { BookOpen, CalendarDays, FileText, MessageSquareText, NotebookText, Table2 } from '../icons'
 
-export const kinds: Kind[] = ['document', 'sheet', 'deadline', 'source', 'note', 'issue']
+export const kinds: Kind[] = ['document', 'sheet', 'deadline', 'source', 'note', 'issue', 'entity']
 export const names: Record<Kind, string> = {
   document: 'Document',
   sheet: 'Sheet',
   deadline: 'Deadline',
   source: 'Source',
   note: 'Note',
-  issue: 'Issue'
+  issue: 'Issue',
+  entity: 'Entity'
 }
+export const plural = (kind: Kind) => (kind === 'entity' ? 'Entities' : names[kind] + 's')
 export const icons = {
   document: FileText,
   sheet: Table2,
   deadline: CalendarDays,
   source: BookOpen,
   note: NotebookText,
-  issue: MessageSquareText
+  issue: MessageSquareText,
+  entity: Tag
 }
 export const colors: Record<Kind, string> = {
   document: 'var(--accent)',
@@ -25,7 +29,8 @@ export const colors: Record<Kind, string> = {
   deadline: 'var(--warning)',
   source: 'var(--success)',
   note: 'var(--muted)',
-  issue: 'var(--danger)'
+  issue: 'var(--danger)',
+  entity: 'var(--accent)'
 }
 export const keyOf = (item: Pick<Item, 'kind' | 'id'>) => item.kind + ':' + item.id
 export const fromKey = (e: Edge) => e.from_kind + ':' + e.from_id

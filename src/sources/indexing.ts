@@ -1,4 +1,5 @@
 import { call } from '../api'
+import { indexTranscript, timedText } from './transcript'
 import { chunkSize, sourceInput, type Source, type Passage, type Input } from './files'
 
 type Save = (pages: Passage[], done: boolean) => Promise<void>
@@ -93,7 +94,14 @@ export async function indexSource(source: Source) {
       case 'epub':
       case 'pptx':
         return await indexArchive(input, format, save)
+      case 'srt':
+      case 'vtt':
+      case 'transcript':
+        return await indexTranscript(input, format, save)
       case 'txt':
+        if (timedText(new TextDecoder().decode(await input.get(0, Math.min(input.size, 8192)))))
+          return await indexTranscript(input, format, save)
+        return await indexText(input, save)
       case 'md':
         return await indexText(input, save)
       case 'jpg':

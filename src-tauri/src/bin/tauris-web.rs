@@ -80,9 +80,11 @@ async fn main() -> Result<()> {
         .parse::<u16>()?;
     let server = tokio::net::TcpListener::bind(("127.0.0.1", port)).await?;
     let host = server.local_addr()?.to_string();
-    let store = Arc::new(Store::open(&tauris::data_dir())?);
+    let store = Arc::new(Store::open_for_host(&tauris::data_dir())?);
     std::env::set_var("TAURIS_WEB_ORIGIN", format!("http://{host}"));
-    tauris::start_bridge(store.clone())?;
+    if !store.in_recovery() {
+        tauris::start_bridge(store.clone())?;
+    }
     // Daily backups also run when no browser is connected.
     store.start_maintenance()?;
     let attached = Arc::new(tokio::sync::Notify::new());

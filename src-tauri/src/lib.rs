@@ -1,9 +1,12 @@
 //! Both the desktop UI and the optional web host use this service. The MCP
 //! adapter is a client of the running service and never opens the database.
 mod bridge;
+mod entities;
 mod files;
 mod issues;
+mod journal;
 mod projects;
+mod recovery;
 mod schedule;
 mod sheets;
 pub mod sources;
@@ -49,11 +52,21 @@ pub struct Store {
     dir: PathBuf,
     changes: broadcast::Sender<Value>,
     _lock: File,
+    recovery_only: Option<String>,
+    recovery_error: Mutex<Option<String>>,
     pub(crate) assistant_enabled: std::sync::atomic::AtomicBool,
     last_call: std::sync::atomic::AtomicI64,
 }
 
 const READ: &[&str] = &[
+    "get_recovery_status",
+    "get_operation_status",
+    "search_entities",
+    "get_entity_context",
+    "list_entity_tags",
+    "suggest_entities",
+    "list_source_notes",
+    "get_source_passage",
     "get_bootstrap",
     "get_today",
     "read_project",
@@ -92,6 +105,16 @@ const READ: &[&str] = &[
     "get_changes",
 ];
 const ASSISTANT: &[&str] = &[
+    "get_recovery_status",
+    "get_operation_status",
+    "search_entities",
+    "get_entity_context",
+    "list_entity_tags",
+    "suggest_entities",
+    "create_entity",
+    "tag_entity",
+    "list_source_notes",
+    "get_source_passage",
     "read_project",
     "get_connections",
     "list_issues",
@@ -147,7 +170,7 @@ fn configure(db: &Connection) -> Result<()> {
     Ok(())
 }
 
-const SCHEMA_VERSION: i64 = 3;
+const SCHEMA_VERSION: i64 = 4;
 
 fn schema_version(db: &Connection) -> Result<i64> {
     Ok(db.query_row("PRAGMA user_version", [], |r| r.get(0))?)
@@ -182,13 +205,18 @@ fn migrate(db: &Connection, version: i64) -> Result<()> {
         issues::init(&t)?;
         projects::init(&t)?;
     }
+    if version < 4 {
+        sources::migrate(&t)?;
+        entities::init(&t)?;
+        recovery::init(&t)?;
+    }
     t.pragma_update(None, "user_version", SCHEMA_VERSION)?;
     t.commit()?;
     Ok(())
 }
 
 impl Store {
-    pub fn open(dir: &Path) -> Result<Self> {
+    fn own(dir: &Path) -> Result<File> {
         fs::create_dir_all(dir)?;
         #[cfg(unix)]
         {
@@ -204,6 +232,12 @@ impl Store {
         lock.try_lock().context(
             "Tauris is already using this workspace. Quit it before starting another host.",
         )?;
+        Ok(lock)
+    }
+
+    pub fn open(dir: &Path) -> Result<Self> {
+        let lock = Self::own(dir)?;
+        recovery::check_startup(dir)?;
         let db = Connection::open(dir.join("tauris.db"))?;
         configure(&db)?;
         let version = schema_version(&db)?;
@@ -211,6 +245,8 @@ impl Store {
             files::snapshot(dir, &db, "before-upgrade")?;
         }
         migrate(&db, version)?;
+        journal::init(&db)?;
+        journal::ensure_base(dir, &db)?;
         let enabled = setting(&db, "assistant")? == true;
         let reader = Connection::open_with_flags(
             dir.join("tauris.db"),
@@ -223,6 +259,8 @@ impl Store {
             archives: Mutex::new(()),
             changes: broadcast::channel(128).0,
             _lock: lock,
+            recovery_only: None,
+            recovery_error: Mutex::new(None),
             assistant_enabled: enabled.into(),
             last_call: 0.into(),
         })
@@ -243,37 +281,51 @@ impl Store {
         self.changes.subscribe()
     }
     pub fn dispatch(&self, notify: &dyn Fn(&str, &str) -> bool) -> Result<i64> {
+        if self.recovery_only.is_some() {
+            return Ok(3600);
+        }
         let db = self.lock()?;
         let tx = db.unchecked_transaction()?;
         let before = tx.total_changes();
         let next = schedule::dispatch(&tx, notify)?;
         let changed = tx.total_changes() != before;
+        if changed {
+            journal::record(&tx, "reminders_changed", "system")?;
+        }
         tx.commit()?;
         if changed {
             let _ = self.changes.send(json!({"action":"reminders_changed"}));
         }
         Ok(next)
     }
-    pub fn call(&self, action: &str, args: Value, actor: &str) -> Result<Value> {
+    pub fn call(&self, action: &str, mut args: Value, actor: &str) -> Result<Value> {
         use std::sync::atomic::Ordering::SeqCst;
         ensure!(args.is_object(), "Expected an object");
-        // Never wait for an archive operation while holding the writer. In
-        // particular, a restore must not block the worker's final transaction.
-        let _archive = if matches!(action, "create_backup" | "restore_backup") {
+        if let Some(reason) = &self.recovery_only {
+            ensure!(actor == "user", "Recovery mode. MCP is off.");
+            return self.emergency(action, &args, reason);
+        }
+        // Recovery takes the archive gate before any connection lock.
+        if matches!(
+            action,
+            "create_backup"
+                | "restore_backup"
+                | "verify_backup"
+                | "preview_point"
+                | "restore_point"
+                | "restore_item"
+                | "list_recovery_points"
+                | "protect_now"
+                | "recovery_storage"
+        ) {
             ensure!(
                 actor == "user",
                 "Only the workspace owner can manage backups"
             );
-            let guard = self.archive_lock()?;
-            if action == "create_backup" {
-                return files::snapshot(&self.dir, &self.backup_reader()?, "manual");
-            }
-            Some(guard)
-        } else {
-            None
-        };
+            return self.manage_history(action, &args);
+        }
         let write = !READ.contains(&action);
-        let mut db = if write {
+        let db = if write {
             self.lock()?
         } else {
             self.read_lock()?
@@ -300,21 +352,11 @@ impl Store {
         } else {
             ensure!(actor == "user", "Invalid actor");
         }
-        match action {
-            "restore_backup" => {
-                let _exclusive = self.read_lock()?;
-                let result = files::restore(&self.dir, &mut db, text(&args, "name")?)?;
-                configure(&db)?;
-                self.assistant_enabled.store(false, SeqCst);
-                db.execute(
-                    "DELETE FROM settings WHERE key IN ('assistant','last_maintenance','pending_backup','backup_error')",
-                    [],
-                )?;
-                let _ = self.changes.send(json!({"action":action,"actor":actor}));
-                return Ok(result);
-            }
-            "save_file" => return files::export(&self.dir, &args),
-            _ => {}
+        if write {
+            recovery::check_epoch(&db, &args)?;
+        }
+        if action == "save_file" {
+            return files::export(&self.dir, &args);
         }
         let tx = db.unchecked_transaction()?;
         let receipt = if write && actor == "assistant" {
@@ -338,16 +380,26 @@ impl Store {
                 );
                 return Ok(serde_json::from_str(&json)?);
             }
-            Some((id, fingerprint))
+            Some((id.to_owned(), fingerprint))
+        } else {
+            None
+        };
+        let group = if write {
+            args.as_object_mut().and_then(|a| a.remove("group_id"))
         } else {
             None
         };
         let now = Utc::now().to_rfc3339();
         let changes_before = tx.total_changes();
         let result = match action {
+            "get_operation_status" => recovery::operations(&tx, &args, actor)?,
+            "get_recovery_status" => self.protection(&tx, actor)?,
+            "search_entities" | "get_entity_context" | "list_entity_tags" | "suggest_entities"
+            | "create_entity" | "update_entity" | "tag_entity" | "untag_entity"
+            | "reindex_entities" => entities::handle(&tx, action, &args, actor)?,
             "get_today" => schedule::today(&tx, &args, args["dots_only"] == true)?,
             "get_bootstrap" => {
-                let mut data = json!({"theme":setting(&tx,"theme")?,
+                let mut data = json!({"workspace_id":setting(&tx,"workspace_id")?,"workspace_epoch":setting(&tx,"workspace_epoch")?,"theme":setting(&tx,"theme")?,
                     "focus":projects::focus(&tx)?,"today":null});
                 data["projects"] = schedule::project_list(&tx, args["counts"] == true)?;
                 if !args["today"].is_null() {
@@ -396,6 +448,7 @@ impl Store {
             "search_workspace" => {
                 let q = text(&args, "query")?.trim();
                 let mut rows = schedule::search(&tx, q)?;
+                rows.extend(entities::search(&tx, q)?);
                 rows.extend(sheets::search(&tx, q)?);
                 rows.extend(writing::search(&tx, q)?);
                 rows.extend(projects::search(&tx, q)?);
@@ -457,7 +510,8 @@ impl Store {
             | "set_focus" => projects::handle(&tx, action, &args, actor)?,
             "create_issue" | "update_issue" | "delete_issue" | "list_issues"
             | "get_issue_context" | "reply_to_issue" => issues::handle(&tx, action, &args, actor)?,
-            "list_sources"
+            "get_source_passage"
+            | "list_sources"
             | "read_source"
             | "read_source_chunk"
             | "read_source_image"
@@ -477,6 +531,7 @@ impl Store {
             | "save_research_note"
             | "propose_document_edit"
             | "review_suggestion"
+            | "list_source_notes"
             | "list_notes"
             | "search_research"
             | "read_document"
@@ -502,6 +557,7 @@ impl Store {
                     projects::add(&tx, project_id, k, text(&result, "id")?)?;
                 }
             }
+            entities::after_write(&tx, action, &args, &result, actor)?;
             // Cache refreshes and idempotent assistant retries must not
             // invalidate the UI or recursively start another recalculation.
             let notify = !matches!(
@@ -560,6 +616,10 @@ impl Store {
                     "INSERT INTO operation_receipts VALUES(?,?,?,?)",
                     params![id, fingerprint, result.to_string(), now],
                 )?;
+                recovery::log_operation(&tx, &id, action, group.as_ref())?;
+            }
+            if tx.total_changes() != changes_before {
+                journal::record(&tx, action, actor)?;
             }
             tx.commit()?;
             if action == "set_preferences" {

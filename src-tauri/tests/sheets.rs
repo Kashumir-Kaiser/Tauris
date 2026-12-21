@@ -275,7 +275,7 @@ fn upgrades_v1_on_open_and_can_restore_it_without_mutating_the_snapshot() -> Res
     let task = store.call("get_deadline", json!({"id":"report"}), "user")?;
     assert_eq!(task["word_target"], 2500);
     assert_eq!(task["document_id"], "report");
-    assert_eq!(version(&db)?, 3);
+    assert_eq!(version(&db)?, 4);
     let snapshots = store.call("list_backups", json!({}), "user")?;
     let original = snapshots
         .as_array()
@@ -294,7 +294,7 @@ fn upgrades_v1_on_open_and_can_restore_it_without_mutating_the_snapshot() -> Res
     )?;
     let safety = store.call("restore_backup", json!({"name":original}), "user")?;
     assert_eq!(fs::read(&old_db)?, before);
-    assert_eq!(version(&db)?, 3);
+    assert_eq!(version(&db)?, 4);
     assert_eq!(store.call("list_sheets", json!({}), "user")?, json!([]));
     assert_eq!(
         store.call("get_deadline", json!({"id":task["id"]}), "user")?,
@@ -361,7 +361,7 @@ fn upgrades_v2_with_saved_formula_results_and_intact_document_history() -> Resul
         connection.execute_batch(include_str!("fixtures/workspace-v2.sql"))?;
     }
     let store = Store::open(dir.path())?;
-    assert_eq!(version(&db)?, 3);
+    assert_eq!(version(&db)?, 4);
     verify_upgraded_draft(&store)?;
     let sheet = store.call("read_sheet", json!({"id":"budget"}), "user")?;
     assert_eq!(sheet["cells"]["B2"]["value"], 63);

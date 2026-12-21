@@ -61,8 +61,8 @@ class Client:
                 assert reply["id"] == self.serial, reply
                 return reply
 
-    def call(self, name, fails=False, **args):
-        result = self.send("tools/call", {"name": name, "arguments": args})
+    def call(self, tool, fails=False, **args):
+        result = self.send("tools/call", {"name": tool, "arguments": args})
         if fails:
             assert "error" in result or result["result"].get("isError"), result
             return
@@ -195,6 +195,75 @@ def projects(client, port):
     assert call("get_issue_context",id=iid)["status"] != "resolved"
 
 
+def anchored_transcript(call, port):
+    project = ui(port, "save_project", name="Interview", color="#708090")["id"]
+    # Fixture indexes one spoken cue using the same payload as the local worker.
+    line = "💡 Revenue\nRevenue"
+    raw = ("WEBVTT\n\n00:01.500 --> 00:02.750\n<v Kai>" + line).encode()
+    upload = ui(port, "begin_source_upload", name="Interview.vtt", size=len(raw))["upload_id"]
+    ui(port, "append_source_chunk", upload_id=upload, offset=0, data=base64.b64encode(raw).decode())
+    saved = ui(port, "finish_source_upload", upload_id=upload, project_id=project)
+    assert saved["format"] == "vtt"
+    source = saved["id"]
+    cue = dict(page=1, text=line, start_ms=1500, end_ms=2750, speaker="Kai",
+               locator="00:00:01.500 – 00:00:02.750")
+    ui(port, "index_source", id=source, pages=[cue], done=True)
+    passage = call("get_source_passage", id=source, start_ms=1700, paragraph=2)
+    anchor = passage["source_anchor"]
+    assert passage["text"] == "Revenue" and "💡" not in str(passage)
+    assert passage["quote"] == "Revenue" and anchor == dict(page=1, start=11, end=18,
+        paragraph=2, start_ms=1500, end_ms=2750, speaker="Kai", status="exact"), passage
+    assert "?page=1" in passage["workspace_url"] and "start=11" in passage["workspace_url"]
+    assert call("search_sources", id=source, query="revenue")["items"][0]["speaker"] == "Kai"
+    call("get_source_passage", id=source, start_ms=2750, fails=True)
+    call("get_source_passage", id=source, start=1, end=2, fails=True)
+    args = dict(title="Revenue", project_id=project, source_id=source, source_page=1, quote="Revenue")
+    call("save_research_note", operation_id="ambiguous", fails=True, **args)
+    call("save_research_note", operation_id="wrong", source_anchor={**anchor, "start":10},
+         fails=True, **args)
+    group = "interview-review"
+    entity_args = dict(operation_id="ticker", group_id=group, kind="ticker", symbol="DEMO",
+                       name="Example Holdings", project_id=project)
+    entity = call("create_entity", **entity_args)
+    assert call("create_entity", **entity_args) == entity
+    assert call("search_entities", query="DEMO")["items"][0]["id"] == entity["id"]
+    assert call("suggest_entities", text="Check Example Holdings")["items"][0]["id"] == entity["id"]
+    note = call("save_research_note", group_id=group, operation_id="interview-note",
+                source_anchor=anchor, entity_ids=[entity["id"]], **args)
+    assert "_source_context" not in note and note["source_anchor"] == anchor
+    assert call("list_source_notes", source_id=source)["items"][0]["evidence_id"] == note["evidence_id"]
+    assert call("list_entity_tags", kind="note", id=note["id"])["items"][0]["id"] == entity["id"]
+    call("tag_entity", group_id=group, operation_id="link-interview",
+         kind="source", id=source, entity_id=entity["id"])
+    context = call("get_entity_context", id=entity["id"], project_id=project)
+    assert {source, note["id"]}.issubset({item["id"] for item in context["items"]}), context
+    operations = call("get_operation_status", group_id=group)["operations"]
+    assert [op["operation_id"] for op in operations] == ["ticker", "interview-note", "link-interview"], operations
+    receipt = call("get_operation_status", operation_id="interview-note")["operations"][0]
+    assert receipt["result"]["id"] == note["id"]
+    call("get_operation_status", group_id=group, operation_id="ticker", fails=True)
+    assert call("get_recovery_status")["sequence"] >= receipt["sequence"]
+    block = {"type": "paragraph", "attrs": {"id": "question"},
+             "content": [{"type": "text", "text": "Check revenue."}]}
+    copy = ui(port, "create_document", title="Recovered copy", project_id=project,
+              content={"type": "doc", "content": [block]})
+    assert call("read_document", document_id=copy["id"])["content"]["content"][0] == block
+    locator = "page=1&start=11&end=18&paragraph=2&start_ms=1500&end_ms=2750"
+    issue = call("create_issue", operation_id="cue-issue", kind="document", file_id=copy["id"],
+                 file_revision=copy["revision"], body="Check the speaker.",
+                 links=[{"kind": "source", "id": source, "locator": locator}],
+                 segments=[{"block_id": "question", "start": 6, "end": 13, "quote": "revenue"}])
+    preview = call("get_issue_context", id=issue["id"])["evidence"][0]
+    assert preview["excerpt"] == "Revenue" and preview["source_anchor"] == anchor, preview
+    assert call(preview["tool"], **preview["args"])["text"] == "Revenue"
+    for text, status in [("Prefix " + line, "moved"), (line + " " + line, "ambiguous"),
+                         ("Revised excerpt", "missing"), (line, "exact")]:
+        ui(port, "index_source", id=source, pages=[{**cue, "text":text}], done=True)
+        evidence = call("get_evidence", evidence_id=note["evidence_id"])
+        assert "_source_context" not in evidence
+        assert evidence["source_anchor"]["status"] == status and evidence["quote"] == "Revenue", evidence
+
+
 def exercise(proc, port):
     client = Client(proc)
     hello = client.send("initialize", {
@@ -205,11 +274,17 @@ def exercise(proc, port):
     client.send("notifications/initialized", {}, notification=True)
     tools = client.send("tools/list", {})["result"]["tools"]
     advertised = {tool["name"] for tool in tools}
-    assert len(tools) == len(advertised) == 31
+    assert len(tools) == len(advertised) == 41
     writes = {tool["name"] for tool in tools if not tool["annotations"]["readOnlyHint"]}
-    assert writes == {"create_deadline", "update_deadline", "save_research_note",
+    assert writes == {"create_entity", "tag_entity", "create_deadline", "update_deadline", "save_research_note",
                       "propose_document_edit", "schedule_work_session", "create_sheet",
                       "propose_sheet_edit", "create_issue", "reply_to_issue", "import_source", "link_items"}, tools
+    for tool in tools:
+        if tool["name"] in writes:
+            schema = tool["inputSchema"]
+            assert "operation_id" in schema["required"] and "group_id" in schema["properties"], tool
+    assert not advertised.intersection({"restore_point", "restore_item", "restore_backup", "undo",
+                                        "untag_entity", "update_entity", "index_source"})
     file_tool = next(t for t in tools if t["name"] == "import_source")
     assert file_tool["_meta"]["openai/fileParams"] == ["file"]
     schema = file_tool["inputSchema"]
@@ -275,9 +350,10 @@ def exercise(proc, port):
     assert page["next_offset"] is None and page["items"][0]["id"] == second["id"]
     sheets(call, port, key)
     projects(client, port)
+    anchored_transcript(call, port)
     ui(port, "set_preferences", operation_id="disable", assistant=False)
     call("get_context", fails=True)
-    print(f"MCP smoke passed ({len(tools)} tools, projects, highlights, evidence, sheet values, proposals, replay, disconnect).")
+    print(f"MCP smoke passed ({len(tools)} tools, projects, highlights, transcripts, evidence, entities, receipts, sheet values, proposals, replay, disconnect).")
 
 
 def main():

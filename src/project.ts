@@ -1,5 +1,5 @@
 import { call, notify, type Project } from './api'
-export type Kind = 'document' | 'deadline' | 'sheet' | 'note' | 'source' | 'issue'
+export type Kind = 'document' | 'deadline' | 'sheet' | 'note' | 'source' | 'issue' | 'entity'
 export type Item = {
   kind: Kind
   id: string

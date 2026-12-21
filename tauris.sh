@@ -129,7 +129,7 @@ need cargo 'Install stable Rust from https://rustup.rs/.'
 manifest=(--manifest-path src-tauri/Cargo.toml --locked)
 portable=("${manifest[@]}" --no-default-features)
 if [[ $command_name == test ]]; then
-  unset TAURIS_DATA_DIR TAURIS_BACKUP_DIR TAURIS_PORT TAURIS_DIST
+  unset TAURIS_DATA_DIR TAURIS_BACKUP_DIR TAURIS_PORT TAURIS_DIST TAURIS_RECOVERY
 fi
 if [[ $ui == true ]]; then prepare_ui; fi
 
@@ -178,5 +178,5 @@ case "$action" in
     bin=$(debug_dir python3)
     xvfb-run -a -s '-screen 0 1600x1000x24' dbus-run-session -- bash tests/native-smoke.sh "$bin/tauris" ;;
   test/perf)
-    cargo test "${portable[@]}" --release --test performance --test knowledge_latency --test startup -- --ignored --nocapture ;;
+    cargo test "${portable[@]}" --release --test performance --test knowledge_latency --test entities --test startup -- --ignored --nocapture ;;
 esac

@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { Plus, Quote, Paperclip, Search, NotebookText, FileText } from '../icons'
+  import { Plus, Quote, Paperclip, Search, NotebookText, FileText, BookOpen } from '../icons'
   import { call } from '../api'
   import { type Note, detail, timestamp, fail } from './research'
   import NoteDialog from './NoteDialog.svelte'
@@ -10,6 +10,7 @@
     version,
     oncite,
     onopen,
+    onread,
     initialNote
   }: {
     deadlineId?: string
@@ -18,6 +19,7 @@
     oncite?: (note: Note) => void
     onopen?: (id: string, blockId?: string) => void
     initialNote?: string
+    onread?: () => void
   } = $props()
   let search = $state('')
   let all = $state(false)
@@ -73,6 +75,9 @@
 <div class={['notebook', { embedded: !!deadlineId }]}>
   <header>
     <h1>Research</h1>
+    {#if onread}<button class="secondary" title="Read sources beside notes or drafts" onclick={onread}>
+        <BookOpen size={16} />Library
+      </button>{/if}
     <button class="primary" onclick={() => (modal = 'create')}><Plus size={16} /> New note</button>
   </header>
   <nav>
@@ -198,7 +203,11 @@
   footer {
     justify-content: space-between;
   }
+  header {
+    flex-wrap: wrap;
+  }
   header h1 {
+    flex: 1;
     font-size: var(--page-title);
     margin: 0;
   }

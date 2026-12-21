@@ -2,6 +2,7 @@
   export type Hit = {
     id?: string
     project_id?: string
+    page?: number
     document_id?: string
     locator?: string
     block_id?: string
@@ -17,6 +18,7 @@
 <script lang="ts">
   import { call, fail } from './api'
   import { BookOpen, CalendarDays, CircleAlert, Files, Folder, NotebookPen } from './icons'
+  import Tag from '@lucide/svelte/icons/tag'
   import SheetIcon from '@lucide/svelte/icons/sheet'
   import Dialog from './Dialog.svelte'
   import type { Item } from './project'
@@ -28,6 +30,7 @@
   let list: HTMLDivElement
   const icons: Record<string, typeof Files> = {
     issue: CircleAlert,
+    entity: Tag,
     project: Folder,
     source: BookOpen,
     note: NotebookPen,
@@ -106,7 +109,7 @@
         type="search"
         onkeydown={move}
         aria-label="Search workspace"
-        placeholder="Search projects, documents, sheets and sources…"
+        placeholder="Search by title, phrase, $ticker or @entity…"
         bind:value={query}
       />
     </form>

@@ -111,6 +111,9 @@ enum Reminder {
 #[derive(Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct CreateDeadline {
+    entity_ids: Option<Vec<String>>,
+    /// Optional shared ID to check the receipts for a sequence of related writes.
+    group_id: Option<String>,
     operation_id: String,
     title: String,
     /// YYYY-MM-DD or YYYY-MM-DDTHH:MM in the specified local timezone
@@ -129,6 +132,8 @@ struct CreateDeadline {
 #[derive(Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct UpdateDeadline {
+    /// Optional shared ID to check the receipts for a sequence of related writes.
+    group_id: Option<String>,
     operation_id: String,
     id: String,
     /// Current deadline revision from get_deadline
@@ -159,6 +164,8 @@ struct DateRange {
 #[derive(Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct Session {
+    /// Optional shared ID to check the receipts for a sequence of related writes.
+    group_id: Option<String>,
     operation_id: String,
     deadline_id: String,
     /// RFC 3339 timestamp including offset
@@ -224,7 +231,10 @@ struct Cell {
 #[derive(Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct CreateSheet {
+    entity_ids: Option<Vec<String>>,
     project_id: Option<String>,
+    /// Optional shared ID to check the receipts for a sequence of related writes.
+    group_id: Option<String>,
     operation_id: String,
     title: String,
     deadline_id: Option<String>,
@@ -236,6 +246,8 @@ struct CreateSheet {
 #[serde(deny_unknown_fields)]
 struct SheetProposal {
     issue_id: Option<String>,
+    /// Optional shared ID to check the receipts for a sequence of related writes.
+    group_id: Option<String>,
     operation_id: String,
     id: String,
     /// Current sheet revision from read_sheet.
@@ -262,6 +274,8 @@ struct Proposal {
     from: Option<u32>,
     to: Option<u32>,
     original: Option<String>,
+    /// Optional shared ID to check the receipts for a sequence of related writes.
+    group_id: Option<String>,
     operation_id: String,
     deadline_id: Option<String>,
     document_id: Option<String>,
@@ -280,6 +294,7 @@ struct Proposal {
 #[derive(Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct Research {
+    source_id: Option<String>,
     document_id: Option<String>,
     project_id: Option<String>,
     deadline_id: Option<String>,
@@ -292,10 +307,15 @@ struct Research {
 #[derive(Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct NewNote {
+    entity_ids: Option<Vec<String>>,
     /// Original library source. For extracted quotations also supply its 1-based page or slide.
     source_id: Option<String>,
     source_page: Option<u32>,
+    /// Use a verified range from get_source_passage. Keep the quote verbatim.
+    source_anchor: Option<SourceAnchor>,
     project_id: Option<String>,
+    /// Optional shared ID to check the receipts for a sequence of related writes.
+    group_id: Option<String>,
     operation_id: String,
     deadline_id: Option<String>,
     document_id: Option<String>,
@@ -321,6 +341,7 @@ enum ItemKind {
     Source,
     Note,
     Issue,
+    Entity,
 }
 
 #[derive(Deserialize, Serialize, JsonSchema)]
@@ -341,6 +362,8 @@ struct Item {
 #[derive(Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct Link {
+    /// Optional shared ID to check the receipts for a sequence of related writes.
+    group_id: Option<String>,
     operation_id: String,
     from_kind: ItemKind,
     from_id: String,
@@ -401,6 +424,8 @@ struct IssueContext {
 #[derive(Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct NewIssue {
+    /// Optional shared ID to check the receipts for a sequence of related writes.
+    group_id: Option<String>,
     operation_id: String,
     kind: FileKind,
     file_id: String,
@@ -415,6 +440,8 @@ struct NewIssue {
 #[derive(Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct IssueReply {
+    /// Optional shared ID to check the receipts for a sequence of related writes.
+    group_id: Option<String>,
     operation_id: String,
     id: String,
     /// Current issue revision, independent of the file revision.
@@ -473,10 +500,110 @@ struct OpenAIFile {
 #[derive(Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct ImportSource {
+    /// Optional shared ID to check the receipts for a sequence of related writes.
+    group_id: Option<String>,
     operation_id: String,
     project_id: String,
     title: Option<String>,
     file: OpenAIFile,
+}
+
+#[derive(Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct SourceAnchor {
+    page: u32,
+    /// Zero-based UTF-16 offset in indexed page text.
+    start: Option<u32>,
+    /// Exclusive UTF-16 end offset.
+    end: Option<u32>,
+    paragraph: Option<u32>,
+    start_ms: Option<u64>,
+    end_ms: Option<u64>,
+    speaker: Option<String>,
+    status: Option<String>,
+}
+#[derive(Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct Passage {
+    id: String,
+    /// 1-based page, slide or cue. Omit to locate a transcript by start_ms.
+    page: Option<u32>,
+    start_ms: Option<u64>,
+    /// 1-based paragraph within the indexed page.
+    paragraph: Option<u32>,
+    /// Optional UTF-16 range in the full indexed page. End is exclusive.
+    start: Option<u32>,
+    end: Option<u32>,
+}
+#[derive(Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct SourceNotes {
+    source_id: String,
+    project_id: Option<String>,
+    query: Option<String>,
+    limit: Option<u16>,
+    offset: Option<u32>,
+}
+#[derive(Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct Receipt {
+    offset: Option<u32>,
+    operation_id: Option<String>,
+    group_id: Option<String>,
+}
+#[derive(Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+enum EntityKind {
+    Ticker,
+    Sector,
+    MacroIndicator,
+    Counterparty,
+    Topic,
+}
+#[derive(Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct Entities {
+    kind: Option<EntityKind>,
+    query: Option<String>,
+    limit: Option<u16>,
+    offset: Option<u32>,
+}
+#[derive(Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct EntityContext {
+    id: String,
+    project_id: Option<String>,
+    kind: Option<ItemKind>,
+    status: Option<String>,
+    limit: Option<u16>,
+    offset: Option<u32>,
+}
+#[derive(Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct CreateEntity {
+    operation_id: String,
+    group_id: Option<String>,
+    kind: EntityKind,
+    name: String,
+    project_id: Option<String>,
+    /// Required for tickers.
+    symbol: Option<String>,
+    exchange: Option<String>,
+    aliases: Option<Vec<String>>,
+}
+#[derive(Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct TagEntity {
+    operation_id: String,
+    group_id: Option<String>,
+    entity_id: String,
+    kind: ItemKind,
+    id: String,
+}
+#[derive(Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct EntitySuggestions {
+    text: String,
 }
 
 struct Endpoint {
@@ -532,6 +659,22 @@ impl Bridge {
         Self(vec![
             endpoint::<Empty>("get_context", Read,
                 "Read current time, timezone, project IDs and the user's explicit ChatGPT focus. Resolve relative dates before scheduling."),
+            endpoint::<Receipt>("get_operation_status", Read,
+                "Look up a saved write receipt before retrying. Specify exactly one operation_id or group_id. A missing receipt does not prove that a write failed."),
+            endpoint::<Empty>("get_recovery_status",Read,
+                "Check local recovery status and outstanding work. This cannot restore or roll back the workspace."),
+            endpoint::<Entities>("search_entities",Read,
+                "Find local tickers, sectors, macro indicators, counterparties and topics by name, alias or symbol."),
+            endpoint::<EntityContext>("get_entity_context",Read,
+                "Page through the items connected to one entity, optionally filtered by project, kind and status."),
+            endpoint::<CreateEntity>("create_entity",Create,
+                "Create a named research entity. Search first and confirm ambiguous tickers before creating."),
+            endpoint::<TagEntity>("tag_entity",Create,
+                "Attach an existing research entity to one existing item."),
+            endpoint::<Item>("list_entity_tags",Read,
+                "See which entities were attached manually or matched automatically."),
+            endpoint::<EntitySuggestions>("suggest_entities",Read,
+                "Find existing entities mentioned in supplied text without making changes."),
             endpoint::<ProjectQuery>("read_project", Read,
                 "Read a project by ID including documents, sheets, research, sources, issues and their relationships. Page with next_offset."),
             endpoint::<Item>("get_connections", Read,
@@ -551,7 +694,11 @@ impl Bridge {
             endpoint::<SourceSearch>("search_sources", Read,
                 "Find exact page or slide excerpts for a query. Search all projects unless narrowed."),
             endpoint::<ReadSource>("read_source", Read,
-                "Read saved text for pages or slides by source ID. Distinguish OCR, quotations and interpretation."),
+                "Read saved text, indexed paragraph offsets, slide notes and transcript cues by source ID. Distinguish OCR, quotations and interpretation."),
+            endpoint::<Passage>("get_source_passage", Read,
+                "Retrieve an exact quotation and source_anchor by page, indexed paragraph, transcript time in ms or UTF-16 offsets."),
+            endpoint::<SourceNotes>("list_source_notes", Read,
+                "Find research notes and exact evidence anchors for a source. Check moved, ambiguous or missing selections."),
             endpoint::<SourceImage>("read_source_image", Read,
                 "Inspect one PDF page, picture, or embedded slide image when visual context is needed. The Tauris app renders previews locally."),
             endpoint::<ImportSource>("import_source", Create,
@@ -642,6 +789,14 @@ impl ServerHandler for Bridge {
         let input = Value::Object(request.arguments.unwrap_or_default());
         let mut args = (endpoint.validate)(input)
             .map_err(|error| ErrorData::invalid_params(error.to_string(), None))?;
+        if name == "get_operation_status"
+            && args["operation_id"].is_null() == args["group_id"].is_null()
+        {
+            return Err(ErrorData::invalid_params(
+                "Specify either operation_id or group_id",
+                None,
+            ));
+        }
         if name == "propose_sheet_edit"
             && !args["changes"]
                 .as_object()
@@ -661,8 +816,12 @@ impl ServerHandler for Bridge {
                 | "list_issues"
                 | "list_sources"
                 | "search_sources"
+                | "search_entities"
+                | "list_source_notes"
         ) {
-            let size = args["limit"].as_u64().unwrap_or(20).clamp(1, 100);
+            // The entity query itself caps its batch at 100 including lookahead.
+            let max = if name == "search_entities" { 99 } else { 100 };
+            let size = args["limit"].as_u64().unwrap_or(20).clamp(1, max);
             args["limit"] = json!(size + 1);
             Some((size as usize, args["offset"].as_u64().unwrap_or(0) + size))
         } else {

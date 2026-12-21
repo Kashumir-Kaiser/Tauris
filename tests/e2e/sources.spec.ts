@@ -67,7 +67,7 @@ test('a web source links to a local PDF and a saved quote keeps its location', a
   await (await attach).setFiles({ name: 'Energy.pdf', mimeType: 'application/pdf', buffer: pdf() })
   await page.getByRole('button', { name: /Energy.pdf.*source/ }).click()
   await expect(page.locator('.frame canvas')).toBeVisible({ timeout: 20000 })
-  const text = page.getByText('Reading notes on energy', { exact: true })
+  const text = page.locator('.frame .textLayer span').first()
   await expect(text).toBeVisible()
   await text.evaluate((el) => window.getSelection()?.selectAllChildren(el))
   await page.getByRole('button', { name: 'Save quote' }).click()
@@ -78,7 +78,11 @@ test('a web source links to a local PDF and a saved quote keeps its location', a
   const source = (await call(page, 'list_sources', { project_id })).find(
     (s: { format: string }) => s.format === 'pdf'
   )
-  expect(notes[0]).toMatchObject({ source_id: source.id, source_page: 1 })
+  expect(notes[0]).toMatchObject({
+    source_id: source.id,
+    source_page: 1,
+    source_anchor: { page: 1, start: 0, end: 'Reading notes on energy'.length }
+  })
   await expect
     .poll(async () => (await call(page, 'get_connections', { kind: 'source', id: source.id })).links)
     .toEqual(
@@ -129,4 +133,117 @@ test('indexes slides and speaker notes, displays an embedded picture and runs En
   await page.getByLabel('Search library').fill('weather')
   await page.getByRole('button', { name: /Slide 1.*Observe weather/ }).click()
   await expect(page.locator('.frame canvas')).toBeVisible()
+})
+
+test('transcript notebook pins selected text, persists pane size and writes into a draft', async ({
+  page
+}) => {
+  const project_id = await library(page)
+  const title = 'Results call ' + crypto.randomUUID().slice(0, 6)
+  const button = (name: string) => page.getByRole('button', { name, exact: true })
+  await button('Paste transcript').click()
+  await page.getByLabel('Transcript title').fill(title)
+  await page
+    .getByLabel('Transcript text')
+    .fill(
+      '00:00:02 CEO: Stable demand.\n00:00:12 CFO: Retail grew 📈 and retail grew faster.\n00:00:24 CEO: Next year looks strong.'
+    )
+  await button('Save transcript').click()
+  await expect(page.locator('.words')).toHaveText('Stable demand.', { timeout: 18000 })
+  await button('Next page').click()
+  const words = page.locator('.words')
+  await expect(words).toContainText('retail grew faster')
+  await words.evaluate((el) => {
+    const node = document.createTreeWalker(el, NodeFilter.SHOW_TEXT).nextNode()!
+    const start = node.textContent!.indexOf('retail grew faster')
+    window.getSelection()?.setBaseAndExtent(node, start, node, start + 11)
+  })
+  await expect(button('Save quote')).toBeVisible()
+  const input = page.getByLabel('Quick note')
+  const symbol = '$SALE' + crypto.randomUUID().slice(0, 6).toUpperCase()
+  await input.fill('Check retail against regional sales for ' + symbol + '.')
+  await button('Next page').click()
+  await expect(words).toContainText('Next year')
+  await input.press('Control+Enter')
+  const note = page.locator('.notes article').first()
+  await expect(note).toContainText('Check retail')
+  const [saved] = await call(page, 'list_notes', { project_id })
+  expect(saved).toMatchObject({
+    source_page: 2,
+    quote: 'retail grew',
+    source_anchor: { page: 2, start_ms: 12000, speaker: 'CFO', start: 'Retail grew 📈 and '.length }
+  })
+  await note.getByTitle('Show passage').click()
+  await expect(words.locator('.current')).toHaveText('retail grew')
+  const split = page.getByRole('slider', { name: 'Source pane width' })
+  await split.press('ArrowRight')
+  const width = await split.getAttribute('aria-valuenow')
+  await note.getByTitle('Cite in draft').click()
+  await page.getByLabel('New draft title').fill('Call summary')
+  await button('Create draft').click()
+  await expect(page.locator('.evidence')).toContainText('CFO')
+  const draft = page.getByLabel('Document body')
+  await draft.press('End')
+  await page.keyboard.insertText(' Growth accelerated.')
+  await button('Notes').click()
+  await expect(input).toBeVisible()
+  await page.goto(
+    '/?passage#source/' +
+      saved.source_id +
+      '?page=2&start=' +
+      saved.source_anchor.start +
+      '&end=' +
+      saved.source_anchor.end
+  )
+  await expect(words.locator('.current')).toHaveText('retail grew')
+  await expect(split).toHaveAttribute('aria-valuenow', width!)
+  await button('Draft').click()
+  await expect(draft).toContainText('Growth accelerated.')
+  await page.setViewportSize({ width: 390, height: 750 })
+  await button('Source').click()
+  await expect(words).toBeVisible()
+  await button('Notes').click()
+  await expect(input).toBeVisible()
+  await page.setViewportSize({ width: 1280, height: 800 })
+  await note.getByRole('button', { name: symbol, exact: true }).click()
+  await button('Original source').click()
+  await expect(words.locator('.current')).toHaveText('retail grew')
+})
+
+test('global research notebook creates a dated follow-up tied to its source and note', async ({ page }) => {
+  const button = (name: string) => page.getByRole('button', { name, exact: true })
+  await page.goto('/')
+  await button('Research').click()
+  await button('Library').click()
+  await button('Paste transcript').click()
+  const title = 'Q3 follow-up ' + crypto.randomUUID().slice(0, 6)
+  await page.getByLabel('Transcript title').fill(title)
+  await page.getByLabel('Transcript text').fill('00:03:45 CFO: Volumes remained stable.')
+  await button('Save transcript').click()
+  await expect(page.locator('.words')).toHaveText('Volumes remained stable.', { timeout: 18000 })
+  await page.getByLabel('Note type').selectOption({ label: 'Follow-up' })
+  await page.getByLabel('Quick note').fill('Reconcile against the filing')
+  await button('Save & schedule').click()
+  await expect(page.getByLabel('Deadline title')).toHaveValue('Follow up · ' + title)
+  await page.getByLabel('Due date').fill('2099-04-01')
+  await button('Create deadline').click()
+  await expect(page.getByRole('dialog')).toHaveCount(0)
+  const [note] = await call(page, 'list_notes', { query: title })
+  expect(note.source_anchor.start_ms).toBe(225000)
+  await expect
+    .poll(async () => {
+      const links = (await call(page, 'get_connections', { kind: 'note', id: note.id })).links
+      return links.find(
+        (l: { from_kind: string; label: string }) => l.from_kind === 'deadline' && l.label === 'Follow-up'
+      )?.from_id
+    })
+    .toBeTruthy()
+  const links = (await call(page, 'get_connections', { kind: 'source', id: note.source_id })).links
+  expect(links).toContainEqual(
+    expect.objectContaining({
+      label: 'Follow-up',
+      from_kind: 'deadline',
+      locator: expect.stringContaining('start_ms=225000')
+    })
+  )
 })

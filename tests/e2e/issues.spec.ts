@@ -131,6 +131,9 @@ test('standalone documents keep notes, open linked issues directly and apply onl
   const [note] = await call(page, 'list_notes', { document_id: id })
   expect(note.document_id).toBe(id)
   expect(note.deadline_id).toBeNull()
+  // Notes and the draft save independently. Read the committed block revision
+  // before asking the server to validate the exact selection.
+  await expect(page.locator('.save-state')).toContainText('Saved locally')
   const file = await call(page, 'read_document', { document_id: id })
   const block_id = file.content.content[0].attrs.id
   const issue = await call(page, 'create_issue', {

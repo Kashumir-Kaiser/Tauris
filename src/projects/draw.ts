@@ -10,7 +10,7 @@ export type Drag = Point & { id: string }
 export function palette(root: HTMLElement) {
   const css = getComputedStyle(root)
   const token = (name: string) => css.getPropertyValue('--' + name).trim()
-  const tones = ['accent', 'violet', 'warning', 'success', 'muted', 'danger']
+  const tones = ['accent', 'violet', 'warning', 'success', 'muted', 'danger', 'accent']
   return {
     ink: token('ink'),
     muted: token('muted'),

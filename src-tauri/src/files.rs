@@ -1,7 +1,7 @@
 use super::*;
 use base64::{engine::general_purpose::STANDARD, Engine};
 use chrono::Datelike;
-use rusqlite::{backup::Progress, MAIN_DB};
+use rusqlite::MAIN_DB;
 use std::io::{Read, Write};
 use std::time::{Duration, SystemTime};
 
@@ -75,6 +75,7 @@ fn put(dir: &Path, id: &str, bytes: &[u8]) -> Result<()> {
     staged.write_all(bytes)?;
     staged.as_file().sync_all()?;
     staged.persist(target)?;
+    recovery::sync_dir(&dir.join("attachments"))?;
     Ok(())
 }
 pub fn attach(dir: &Path, db: &Connection, args: &Value) -> Result<Value> {
@@ -130,7 +131,7 @@ pub(crate) fn export_data(dir: &Path, filename: &str, mut input: impl Read) -> R
     f.persist_noclobber(&file)?;
     Ok(json!({"path":file}))
 }
-fn ids(db: &Connection) -> Result<Vec<String>> {
+pub(super) fn ids(db: &Connection) -> Result<Vec<String>> {
     let mut q = db.prepare("SELECT id FROM attachments ORDER BY id")?;
     let ids = q
         .query_map([], |r| r.get(0))?
@@ -200,7 +201,7 @@ fn snapshots(dir: &Path) -> Result<Vec<String>> {
 pub fn list(dir: &Path) -> Result<Value> {
     Ok(json!(snapshots(dir)?))
 }
-fn file_hash(path: &Path) -> Result<String> {
+pub(super) fn file_hash(path: &Path) -> Result<String> {
     let mut file = File::open(path)?;
     let mut hasher = Sha256::new();
     std::io::copy(&mut file, &mut hasher)?;
@@ -231,11 +232,17 @@ impl Archive {
         let attachments = ids(&tx)?;
         tx.backup(MAIN_DB, &path, None)?;
         tx.commit()?;
+        recovery::validate_sqlite(&Connection::open_with_flags(
+            &path,
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+        )?)?;
+        recovery::sync_file(&path)?;
         fs::create_dir(archive.join("attachments"))?;
         for id in &attachments {
             let src = file_path(dir, id)?;
             let dst = file_path(archive, id)?;
             fs::copy(src, &dst)?;
+            recovery::sync_file(&dst)?;
             ensure!(file_hash(&dst)? == *id, "Damaged attachment {id}");
         }
         let manifest = json!({"schema":schema,"sha256":file_hash(&path)?,"attachments":attachments,"kind":kind});
@@ -244,7 +251,11 @@ impl Archive {
             serde_json::to_vec_pretty(&manifest)?,
         )?;
         let published = root.join(&name);
+        recovery::sync_file(&archive.join("manifest.json"))?;
+        recovery::sync_dir(&archive.join("attachments"))?;
+        recovery::sync_dir(archive)?;
         fs::rename(archive, &published)?;
+        recovery::sync_dir(&root)?;
         Ok(Self {
             name,
             path: published,
@@ -337,6 +348,7 @@ fn replicate(src: &Path, root: &Path, name: &str, ids: &[String]) -> Result<()> 
     fs::create_dir(dst.join("attachments"))?;
     for entry in ["tauris.db", "manifest.json"] {
         fs::copy(src.join(entry), dst.join(entry))?;
+        recovery::sync_file(&dst.join(entry))?;
         ensure!(
             file_hash(&src.join(entry))? == file_hash(&dst.join(entry))?,
             "Copy failed validation"
@@ -345,12 +357,16 @@ fn replicate(src: &Path, root: &Path, name: &str, ids: &[String]) -> Result<()> 
     for id in ids {
         let file = file_path(dst, id)?;
         fs::copy(file_path(src, id)?, &file)?;
+        recovery::sync_file(&file)?;
         ensure!(
             file_hash(&file)? == *id,
             "Attachment copy failed validation"
         );
     }
+    recovery::sync_dir(&dst.join("attachments"))?;
+    recovery::sync_dir(dst)?;
     fs::rename(dst, published)?;
+    recovery::sync_dir(root)?;
     Ok(())
 }
 fn retain_automatic(dir: &Path, current: &str) -> Result<()> {
@@ -385,87 +401,57 @@ fn retain_automatic(dir: &Path, current: &str) -> Result<()> {
     }
     Ok(())
 }
-pub fn restore(dir: &Path, db: &mut Connection, name: &str) -> Result<Value> {
+/// Verify the original before migrating a private, writable copy. Never
+/// install a database with a modified schema, even if SQLite can open it.
+pub(super) fn stage_backup(dir: &Path, name: &str, temp: &Path) -> Result<PathBuf> {
     ensure!(snapshots(dir)?.iter().any(|v| v == name), "Unknown backup");
     let folder = dir.join("backups").join(name);
     let manifest: Value = serde_json::from_slice(&fs::read(folder.join("manifest.json"))?)?;
-    let mut path = folder.join("tauris.db");
+    let path = folder.join("tauris.db");
     ensure!(
         file_hash(&path)? == manifest["sha256"],
         "Backup checksum mismatch"
     );
-    let mut src = Connection::open_with_flags(&path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
-    ensure!(
-        src.query_row("PRAGMA integrity_check", [], |r| r.get::<_, String>(0))? == "ok",
-        "Corrupted snapshot"
-    );
-    ensure!(
-        !src.prepare("PRAGMA foreign_key_check")?.exists([])?,
-        "Broken database references"
-    );
+    let src = Connection::open_with_flags(&path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    recovery::validate_sqlite(&src)?;
     let version = schema_version(&src)?;
     ensure!(
         (1..=SCHEMA_VERSION).contains(&version) && manifest["schema"] == version,
         "Unsupported backup schema"
     );
-    // Upgrade a disposable copy before comparing schema and replacing the
-    // live database. Failure leaves the backup and live database unchanged.
-    let staging;
-    if version < SCHEMA_VERSION {
-        staging = tempfile::tempdir_in(dir)?;
-        path = staging.path().join("upgraded.db");
-        src.backup(MAIN_DB, &path, None)?;
-        src = Connection::open(&path)?;
-        migrate(&src, version)?;
-    }
-    // A valid SQLite database could still be a backup of a different app.
-    let mut tables=db.prepare("SELECT type,name,sql FROM sqlite_master WHERE sql IS NOT NULL AND name NOT LIKE 'sqlite_%'")?;
-    let mut schema = tables.query([])?;
-    while let Some(row) = schema.next()? {
-        let expected: String = row.get(2)?;
-        let actual: Option<String> = src
-            .query_row(
-                "SELECT sql FROM sqlite_master WHERE type=? AND name=?",
-                params![row.get::<_, String>(0)?, row.get::<_, String>(1)?],
-                |r| r.get(0),
-            )
-            .optional()?;
-        ensure!(
-            actual.as_ref() == Some(&expected),
-            "Backup has an incompatible table or index"
-        );
-    }
-    drop(schema);
-    drop(tables);
     let files = ids(&src)?;
     ensure!(
         manifest["attachments"] == json!(files),
         "Attachment manifest mismatch"
     );
-    for id in &files {
+    for id in files {
         ensure!(
-            file_hash(&file_path(&folder, id)?)? == *id,
+            file_hash(&file_path(&folder, &id)?)? == id,
             "Damaged backup file"
         );
     }
-    for id in &files {
-        let target = file_path(dir, id)?;
-        if target.is_file() && file_hash(&target)? == *id {
-            continue;
-        }
-        // A book may be hundreds of MiB. Restore it with bounded memory.
-        let attachments = dir.join("attachments");
-        fs::create_dir_all(&attachments)?;
-        let mut staged = tempfile::NamedTempFile::new_in(attachments)?;
-        std::io::copy(&mut File::open(file_path(&folder, id)?)?, &mut staged)?;
-        staged.as_file().sync_all()?;
-        ensure!(file_hash(staged.path())? == *id, "Damaged backup file");
-        staged.persist(target)?;
+    let target = temp.join("tauris.db");
+    src.backup(MAIN_DB, &target, None)?;
+    let staged = Connection::open(target)?;
+    staged.pragma_update(None, "foreign_keys", true)?;
+    migrate(&staged, version)?;
+    journal::init(&staged)?;
+    Ok(folder)
+}
+
+pub(super) fn publish_attachment(src: &Path, dir: &Path, id: &str) -> Result<()> {
+    let target = file_path(dir, id)?;
+    if target.is_file() && file_hash(&target)? == id {
+        return Ok(());
     }
-    let safety = snapshot(dir, db, "before-restore")?;
-    drop(src);
-    db.restore(MAIN_DB, &path, None::<fn(Progress)>)?;
-    Ok(json!({"previous":safety}))
+    let attachments = dir.join("attachments");
+    fs::create_dir_all(&attachments)?;
+    let mut staged = tempfile::NamedTempFile::new_in(&attachments)?;
+    std::io::copy(&mut File::open(file_path(src, id)?)?, &mut staged)?;
+    staged.as_file().sync_all()?;
+    ensure!(file_hash(staged.path())? == id, "Damaged backup file");
+    staged.persist(target)?;
+    recovery::sync_dir(&attachments)
 }
 
 impl Store {
@@ -487,6 +473,10 @@ impl Store {
     /// Both hosts start one independent worker. Never delay the first paint,
     /// keep an abandoned Store alive between checks or depend on reminder traffic.
     pub fn start_maintenance(self: &std::sync::Arc<Self>) -> Result<()> {
+        if self.in_recovery() {
+            return Ok(());
+        }
+        self.start_protection()?;
         let owner = std::sync::Arc::downgrade(self);
         std::thread::Builder::new()
             .name("tauris-maintenance".into())
@@ -512,10 +502,14 @@ impl Store {
     fn maintenance_with(&self, secondary: impl FnOnce(&Archive) -> Result<()>) -> Result<()> {
         let _archive = self.archive_lock()?;
         if let Err(error) = self.daily(secondary) {
-            self.lock()?.execute(
+            let db = self.lock()?;
+            let tx = db.unchecked_transaction()?;
+            tx.execute(
                 "INSERT OR REPLACE INTO settings VALUES('backup_error',?)",
                 [json!(format!("{error:#}")).to_string()],
             )?;
+            journal::record(&tx, "backup_error", "system")?;
+            tx.commit()?;
             let _ = self.changes.send(json!({"action":"backup_changed"}));
             return Err(error);
         }
@@ -547,10 +541,14 @@ impl Store {
             Some(Ok(saved)) => saved,
             _ => {
                 let local = Archive::publish(&self.dir, &reader, "auto")?;
-                self.lock()?.execute(
+                let db = self.lock()?;
+                let tx = db.unchecked_transaction()?;
+                tx.execute(
                     "INSERT OR REPLACE INTO settings VALUES('pending_backup',?)",
                     [json!(local.name).to_string()],
                 )?;
+                journal::record(&tx, "daily_backup", "system")?;
+                tx.commit()?;
                 local
             }
         };
@@ -562,6 +560,9 @@ impl Store {
         // instead of risking removal of a newly linked file.
         let version = reader.pragma_query_value(None, "data_version", |r| r.get::<_, i64>(0))?;
         let mut unused = unreferenced(&self.dir, &reader, &saved.attachments)?;
+        if !unused.is_empty() {
+            journal::flush(&self.dir, &reader)?;
+        }
         let db = self.lock()?;
         if version != reader.pragma_query_value(None, "data_version", |r| r.get::<_, i64>(0))? {
             unused.clear();
@@ -583,6 +584,7 @@ impl Store {
             "INSERT OR REPLACE INTO settings VALUES('last_maintenance',?)",
             [json!(date).to_string()],
         )?;
+        journal::record(&tx, "maintenance", "system")?;
         tx.commit()?;
         // Keep the writer until unlinking, so a new upload with the same
         // content ID cannot accidentally lose its file.

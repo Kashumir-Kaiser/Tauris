@@ -1,5 +1,6 @@
 <script lang="ts">
   import { untrack } from 'svelte'
+  import { flushEmbedded } from '../checkpoints'
   import { call, fail, notify, type Project, type Deadline } from '../api'
   import { focusItem, navigate, type ProjectData, type Item, type Target } from '../project'
   import {
@@ -135,7 +136,15 @@
     }
   })
 
-  function go(next: View, itemFilter = '') {
+  async function go(next: View, itemFilter = '') {
+    if (view === 'library' && next !== 'library') {
+      try {
+        await flushEmbedded()
+      } catch (e) {
+        fail(e)
+        return
+      }
+    }
     view = next
     ontab?.(next)
     filter = itemFilter
@@ -357,7 +366,7 @@
       <p class="hint">Add an item to {ready.project.name}. Changes stay in sync wherever you use it.</p>
       <ItemPicker
         exclude={ready.items.map(keyOf)}
-        kinds={['document', 'deadline', 'sheet', 'note', 'source']}
+        kinds={['document', 'deadline', 'sheet', 'note', 'source', 'entity']}
         onpick={attach}
         placeholder="Search all projects"
         autofocus

@@ -1,9 +1,11 @@
+import type { SourceAnchor } from '../sources/files'
 import { call, notify, native } from '../api'
 
 export interface Note {
   id: string
   source_id?: string | null
   source_page?: number | null
+  source_anchor?: SourceAnchor | null
   document_id?: string | null
   project_id?: string | null
   deadline_id: string | null

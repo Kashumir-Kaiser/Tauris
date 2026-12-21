@@ -649,6 +649,44 @@ fn source_excerpt(db: &Connection, id: &str, locator: &str) -> Result<(Value, St
     let (format, count): (String, i64) = db
         .prepare_cached("SELECT format,page_count FROM sources WHERE id=?")?
         .query_row([id], |r| Ok((r.get(0)?, r.get(1)?)))?;
+    // Deep links encode an exact source selection. Preserve its range in
+    // the suggested read, and never widen a broken anchor to the whole page.
+    if locator.starts_with("page=") {
+        let mut args = json!({"id":id});
+        let empty = || {
+            (
+                json!({"tool":"read_source","args":{"id":id},"format":format}),
+                String::new(),
+            )
+        };
+        for field in locator.split('&') {
+            let Some((key, value)) = field.split_once('=') else {
+                return Ok(empty());
+            };
+            if !matches!(
+                key,
+                "page" | "paragraph" | "start" | "end" | "start_ms" | "end_ms"
+            ) || args.get(key).is_some()
+            {
+                return Ok(empty());
+            }
+            let Ok(value) = value.parse::<u64>() else {
+                return Ok(empty());
+            };
+            if key != "end_ms" {
+                args[key] = json!(value)
+            }
+        }
+        if args.get("start").is_some() {
+            args.as_object_mut().unwrap().remove("paragraph");
+        }
+        let Ok(p) = crate::sources::anchors::passage(db, &args) else {
+            return Ok(empty());
+        };
+        let info = json!({"tool":"get_source_passage","args":args,"format":format,
+             "source_anchor":p["source_anchor"],"source_locator":p["locator"]});
+        return Ok((info, p["quote"].as_str().unwrap_or_default().to_owned()));
+    }
     let label = locator.to_ascii_lowercase();
     let parts = label.split_whitespace().collect::<Vec<_>>();
     let number = match parts.as_slice() {
@@ -694,8 +732,9 @@ fn note_excerpt(db: &Connection, id: &str) -> Result<(Value, String)> {
          JOIN evidence_revisions e ON e.id=n.evidence_id WHERE n.id=?",
         )?
         .query_row([id], |r| r.get(0))?;
-    let note: Value = serde_json::from_str(&saved)?;
-    let mut info = json!({"tool":"get_evidence","args":{"evidence_id":note["evidence_id"]},
+    let mut note: Value = serde_json::from_str(&saved)?;
+    crate::sources::anchors::resolve(db, &mut note)?;
+    let mut info = json!({"tool":"get_evidence","source_anchor":note["source_anchor"],"args":{"evidence_id":note["evidence_id"]},
                 "source_id":note["source_id"],"source_page":note["source_page"],"source_locator":note["locator"]});
     // A generated summary and a direct quote must never be conflated.
     let mut fields = ["quote", "body", "summary"]

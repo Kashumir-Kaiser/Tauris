@@ -4,6 +4,9 @@
   import { Sun, Moon, Plus, ChevronRight, Bell, X, Check, CircleAlert, Undo2, Menu } from './icons'
   import {
     call,
+    decodeAnchor,
+    encodeAnchor,
+    lockWorkspace,
     dateKey,
     fail,
     native,
@@ -17,6 +20,7 @@
     type Toast
   } from './api'
   import type { Figure } from './sheets/figure'
+  import { capturePending, flushEmbedded, listCheckpoints, type Checkpoint } from './checkpoints'
   import Sidebar from './Sidebar.svelte'
   import { readSidebar, saveSidebar } from './sidebar'
   import { lastOpen, type Bootstrap, type TodayData } from './startup'
@@ -32,6 +36,7 @@
     | 'Calendar'
     | 'Documents'
     | 'Research'
+    | 'Entities'
     | 'Archive'
     | 'Settings'
     | 'Project'
@@ -54,7 +59,23 @@
   let sheetId = $state(''),
     sheetDeadline = $state<Deadline>(),
     sheetView = $state<{ flush: () => Promise<void> }>()
-  let modal = $state<{ date: string; deadline?: Deadline; draft?: Deadline }>()
+  type Followup = {
+    title: string
+    description?: string
+    projectId?: string
+    sourceId?: string
+    noteId?: string
+    locator?: string
+  }
+  let modal = $state<{ date: string; deadline?: Deadline; draft?: Deadline; followup?: Followup }>()
+  let entityId = $state('')
+  let reopened = $state(0)
+  let emergency = $state(false),
+    stale = $state(false),
+    captured = $state(false)
+  let drafts = $state.raw<Checkpoint[]>([]),
+    reviewing = $state(false)
+  let stopSources = () => {}
   let popup = $state<'search' | 'activity' | 'project' | null>(null)
   let theme = $state<Theme>()
   let themeSaving = $state(false)
@@ -75,7 +96,8 @@
     projectName = $state(''),
     color = $state(colors[0]),
     projectError = $state('')
-  let panel: HTMLElement
+  let panel = $state<HTMLElement>()
+  let researchNote = $state<string>()
 
   const preference = window.matchMedia('(prefers-color-scheme:dark)')
   let systemDark = $state(preference.matches)
@@ -163,11 +185,20 @@
     try {
       const path = native ? await call<string | null>('initial_target') : location.hash.slice(1)
       const data = await call<Bootstrap>('get_bootstrap', path ? {} : { today, resume: lastOpen() })
+      if (data.recovery_only) {
+        emergency = true
+        return
+      }
       updateShell(data)
       theme = data.theme ?? 'system'
       initialToday = data.today
       if (path) await followPath(path)
       loaded = true
+      stopSources = startSources()
+      void listCheckpoints().then((items) => {
+        drafts = items
+        reviewing = items.length > 0
+      })
     } catch (e) {
       error = String(e)
     } finally {
@@ -176,6 +207,7 @@
     }
   }
   async function flush() {
+    await flushEmbedded()
     if (editor) await editor.flush()
     if (sheetView) await sheetView.flush()
   }
@@ -201,6 +233,8 @@
         if (!link) scoped = undefined
       }
       if (next === 'Sheet' && id) sheetId = id
+      if (next === 'Entities') entityId = id ?? ''
+      if (next === 'Research') researchNote = id
       if (!['Sheet', 'Editor'].includes(next)) {
         issueId = undefined
         locator = undefined
@@ -213,7 +247,15 @@
       connect = undefined
       if (next !== 'Today') initialToday = null
       page = next
-      route(next === 'Project' ? 'project/' + selectedProject : next === 'Sheet' ? 'sheet/' + sheetId : '')
+      route(
+        next === 'Project'
+          ? 'project/' + selectedProject
+          : next === 'Sheet'
+            ? 'sheet/' + sheetId
+            : next === 'Entities' && entityId
+              ? 'entity/' + entityId
+              : ''
+      )
       if (panel) panel.scrollTop = 0
     } catch (e) {
       fail(e)
@@ -221,19 +263,26 @@
   }
 
   async function followPath(path: string) {
-    const result = /^(project|issue|document|deadline|sheet|source|note)\/(personal|[a-f0-9-]+)$/.exec(path)
+    const result =
+      /^(project|issue|document|deadline|sheet|source|note|entity)\/(personal|[a-f0-9-]+)(?:\?([^#]+))?$/.exec(
+        path
+      )
     if (!result) return
-    const [, kind, id] = result
+    const [, kind, id, query] = result
+    const anchor = decodeAnchor(query)
+    if (query && (kind !== 'source' || !anchor)) return
     if (kind === 'deadline') return open(id)
     if (kind === 'project') return go('Project', id)
-    await visit({ kind: kind as Kind, id })
+    await visit({ kind: kind as Kind, id, locator: anchor ? encodeAnchor(anchor) : undefined })
   }
-  async function visit(to: Target) {
+  async function visit(to: Target | { kind: 'project'; id: string; locator?: string; projectId?: string }) {
     try {
       await flush()
       const { kind, id, projectId, locator: where } = to
       connect = undefined
       popup = null
+      if (to.kind === 'project') return go('Project', id)
+      if (kind === 'entity') return go('Entities', undefined, undefined, id)
       if (kind === 'issue') {
         const issue = await call<{ kind: 'document' | 'sheet'; file_id: string }>('get_issue_context', { id })
         if (issue.kind === 'sheet') return await openSheet(issue.file_id, undefined, id, projectId)
@@ -247,12 +296,18 @@
         id
       })
       const chosen = members.find((p) => p.id === projectId)?.id || item.project_id || members[0]?.id
+      if (!chosen && kind === 'note') {
+        await go('Research', undefined, undefined, id)
+        route('note/' + id)
+        return
+      }
       if (!chosen) throw Error('Add this item to a project to view it.')
       await go('Project', chosen)
       if (page === 'Project') {
         targetTab = previousTab = 'library'
         target = { ...to, projectId: chosen }
-        route(kind + '/' + id)
+        const anchor = kind === 'source' && decodeAnchor(where)
+        route(kind + '/' + id + (anchor ? '?' + encodeAnchor(anchor) : ''))
       }
     } catch (e) {
       fail(e)
@@ -273,9 +328,16 @@
   }
   function openHit(hit: Hit) {
     if (hit.kind === 'project' && hit.id) return go('Project', hit.id)
-    if (hit.sheet_id) return openSheet(hit.sheet_id)
+    if (hit.sheet_id) return openSheet(hit.sheet_id, hit.locator)
     if (hit.note_id) return visit({ kind: 'note', id: hit.note_id, projectId: hit.project_id })
-    if (hit.id && ['source', 'issue'].includes(hit.kind))
+    if (hit.kind === 'source' && hit.id && hit.page)
+      return visit({
+        kind: 'source',
+        id: hit.id,
+        locator: encodeAnchor({ page: hit.page }),
+        projectId: hit.project_id
+      })
+    if (hit.id && ['source', 'issue', 'entity'].includes(hit.kind))
       return visit({ kind: hit.kind as Kind, id: hit.id, locator: hit.locator })
     if (hit.id && (hit.kind === 'sheet' || hit.kind === 'note'))
       return visit({ kind: hit.kind, id: hit.id, projectId: hit.project_id })
@@ -413,6 +475,7 @@
   function saveDeadline(d: Deadline) {
     const before = modal?.deadline
     const scheduled = modal?.draft
+    const followup = modal?.followup
     modal = undefined
     if (scheduled) {
       if (deadline?.id === scheduled.id) {
@@ -424,7 +487,28 @@
       return
     }
     changed(before, d)
+    if (followup) {
+      void linkFollowup(d, followup)
+      return
+    }
     if (!before && (page === 'Today' || page === 'Project')) void open(d.id)
+  }
+  async function linkFollowup(d: Deadline, detail: Followup) {
+    try {
+      const base = { from_kind: 'deadline', from_id: d.id, label: 'Follow-up' }
+      if (detail.sourceId)
+        await call('link_items', {
+          ...base,
+          to_kind: 'source',
+          to_id: detail.sourceId,
+          locator: detail.locator
+        })
+      if (detail.noteId) await call('link_items', { ...base, to_kind: 'note', to_id: detail.noteId })
+      if (detail.sourceId || detail.noteId) notify('Deadline connected to your research')
+      version++
+    } catch (e) {
+      notify('Deadline saved. Could not connect all references. ' + String(e), true)
+    }
   }
   function showProject(p?: Project) {
     edited = p
@@ -468,6 +552,7 @@
     popup = 'search'
   }
   function shortcut(e: KeyboardEvent) {
+    if (!loaded || stale || emergency) return
     if (e.defaultPrevented || document.querySelector('dialog[open]')) return
     if ((e.metaKey || e.ctrlKey) && e.key === '\\' && !focus && matchMedia('(min-width:851px)').matches) {
       e.preventDefault()
@@ -501,19 +586,28 @@
     toastTimeout = window.setTimeout(() => (toast = undefined), toast.undo || toast.error ? 6500 : 3500)
   }
   async function onChange(event: Change) {
+    if (emergency || stale) return
+    if (event.action === 'restore_backup' || event.action === 'restore_point') {
+      lockWorkspace()
+      return
+    }
     // The initial stream connection overlaps the bootstrap request. Reconnects
     // after mounting still refresh the active workspace.
     if (event.action === 'refresh' && !loaded) return
-    if (
-      !native &&
-      (event.action === 'set_preferences' ||
-        event.action === 'restore_backup' ||
-        (event.action === 'refresh' && loaded))
-    ) {
+    if (!native && (event.action === 'set_preferences' || (event.action === 'refresh' && loaded))) {
       await loadTheme()
     }
     if (event.action === 'backup_changed') {
       if (page === 'Settings') version++
+      return
+    }
+    if (
+      event.action.includes('entity') ||
+      event.action === 'reindex_entities' ||
+      event.action.includes('mention') ||
+      event.action === 'restore_item'
+    ) {
+      version++
       return
     }
     if (event.action === 'reminders_changed') {
@@ -602,7 +696,20 @@
     }
   }
   onMount(() => {
-    const stopSources = startSources()
+    function workspaceChanged() {
+      stale = true
+      mobile = false
+      stopSources()
+      void capturePending().then(() => {
+        captured = true
+      })
+    }
+    function followup(e: Event) {
+      const detail = (e as CustomEvent<Followup>).detail
+      modal = { date: today, followup: detail }
+    }
+    window.addEventListener('tauris-workspace-changed', workspaceChanged)
+    window.addEventListener('tauris-deadline', followup)
     const onNavigate = (e: Event) => void visit((e as CustomEvent<Target>).detail)
     const onConnect = (e: Event) => {
       connect = (e as CustomEvent<Target>).detail
@@ -630,7 +737,8 @@
     updateDate()
     const close = async (action: string) => {
       try {
-        await flush()
+        if (stale) await capturePending()
+        else await flush()
         await call(action)
       } catch (e) {
         fail(e)
@@ -652,6 +760,8 @@
       window.removeEventListener('focus', updateDate)
       stop()
       stopSources()
+      window.removeEventListener('tauris-deadline', followup)
+      window.removeEventListener('tauris-workspace-changed', workspaceChanged)
       window.removeEventListener('tauris-navigate', onNavigate)
       window.removeEventListener('tauris-connect', onConnect)
       window.removeEventListener('hashchange', hash)
@@ -665,199 +775,250 @@
 <svelte:window onkeydown={shortcut} />
 <svelte:head><title>{deadline?.title || visibleTitle} · Tauris</title></svelte:head>
 
-<div class={['shell', { collapsed: sidebar.collapsed, focused: focus, mobile }]}>
-  <Sidebar
-    {page}
-    {projects}
-    {selectedProject}
-    {attention}
-    {go}
-    {search}
-    {showProject}
-    preferences={sidebar}
-    bind:mobile
-    toggle={toggleSidebar}
-    openFocus={showFocus}
-    clearFocus={() =>
-      call('set_focus')
-        .then(() => loadProjects())
-        .catch(fail)}
-  />
-  <main inert={mobile}>
-    {#if page !== 'Editor' && page !== 'Sheet'}
-      <header class="topbar">
-        <button class="icon mobile-toggle" aria-label="Open navigation" onclick={() => (mobile = true)}>
-          <Menu size={20} />
-        </button>
-        {#if page === 'Project'}
-          <button class="crumb" onclick={() => go('Projects')}>Projects</button>
-          <ChevronRight class="crumb" size={14} />
-        {:else}
-          <span class="crumb">Workspace</span><ChevronRight class="crumb" size={14} />
-        {/if}
-        <span class="clip current">{visibleTitle}</span>
-        <div class="spacer"></div>
-        <button
-          class="icon theme-switch"
-          title={toggleLabel}
-          aria-label={toggleLabel}
-          disabled={!loaded || themeSaving}
-          onclick={() => setTheme(dark ? 'light' : 'dark')}
-        >
-          {#if dark}<Sun size={18} />{:else}<Moon size={18} />{/if}
-        </button>
-        <button
-          class="icon bell"
-          aria-label="Reminders and activity"
-          title="Reminders and activity"
-          onclick={showActivity}
-        >
-          <Bell size={18} />
-        </button>
-        <button class="primary new" onclick={() => create()} title="New deadline (N)">
-          <Plus size={16} />New<span class="long-label">deadline</span>
-        </button>
-      </header>
-    {/if}
-    <div class={['pane', { writing: page === 'Editor' || page === 'Sheet' }]} bind:this={panel}>
-      {#if error}
-        <div class="loader">
-          <CircleAlert />{error}<button class="primary" onclick={() => location.reload()}>Retry</button>
-        </div>
-      {:else if !loaded}
-        <div class="loader">Opening Tauris…</div>
-      {:else if page === 'Today'}
-        <Dashboard
-          initial={initialToday}
-          {today}
-          {dark}
-          {version}
-          {open}
-          {edit}
-          {setStatus}
-          {create}
-          calendar={(day) => {
-            selectedDate = day
-            void go('Calendar')
-          }}
-          documents={() => go('Documents')}
-          settings={() => go('Settings')}
-          project={() => showProject()}
-        />
-      {:else if page === 'Project' || page === 'Projects'}
-        {#await import('./projects/Projects.svelte') then { default: Projects }}
-          <Projects
-            pinned={sidebar.pinned}
-            onpin={togglePin}
-            {projects}
-            {version}
-            projectId={page === 'Project' ? selectedProject : ''}
-            onproject={(id) => go(id ? 'Project' : 'Projects', id)}
-            oncreate={() => showProject()}
-            onedit={showProject}
-            ondeadline={() => create()}
-            onstatus={setStatus}
-            {target}
-            {targetTab}
-            ontab={(tab) => (previousTab = tab)}
-          />
-        {/await}
-      {:else if page === 'Calendar'}
-        {#await import('./Calendar.svelte') then { default: Calendar }}
-          <Calendar
-            bind:date={selectedDate}
-            {version}
-            {projects}
-            onopen={open}
-            onnew={create}
-            onedit={edit}
-            onchanged={changed}
-          />
-        {/await}
-      {:else if page === 'Editor' && deadline}
-        {#await import('./Editor.svelte') then { default: Editor }}
-          {#key deadline.id}
-            <Editor
-              bind:this={editor}
-              onmenu={() => (mobile = true)}
-              onopen={open}
-              {deadline}
-              {version}
-              {initialNote}
-              {issueId}
-              {locator}
-              projectId={scoped}
-              onback={() => go(last)}
-              onsheets={() => go('Sheets', undefined, deadline)}
-              onopensheet={openSheet}
-              {pendingFigure}
-              onfigureinserted={() => (pendingFigure = undefined)}
-              onedit={() => {
-                if (deadline?.due_local) edit(deadline)
-                else if (deadline) rename = { title: deadline.title, word_target: deadline.word_target }
-              }}
-              onfocus={(value) => (focus = value)}
-            />
-          {/key}
-        {/await}
-      {:else if page === 'Sheets'}
-        {#await import('./sheets/Library.svelte') then { default: SheetLibrary }}
-          <SheetLibrary
-            {version}
-            linked={sheetDeadline}
-            projectId={sheetDeadline ? scoped : undefined}
-            onall={() => go('Sheets')}
-            onopen={openSheet}
-            ondoc={open}
-          />
-        {/await}
-      {:else if page === 'Sheet'}
-        {#await import('./sheets/Workspace.svelte') then { default: SheetWorkspace }}
-          {#key sheetId}
-            <SheetWorkspace
-              bind:this={sheetView}
-              id={sheetId}
-              {issueId}
-              {locator}
-              projectId={scoped}
-              onback={() => (returnToProject ? go('Project') : go('Sheets'))}
-              ondoc={open}
-              onopen={openSheet}
-              onsend={(doc, fig) => open(doc, undefined, fig)}
-              {version}
-              onmenu={() => (mobile = true)}
-              {dark}
-              ontheme={() => setTheme(dark ? 'light' : 'dark')}
-            />
-          {/key}
-        {/await}
-      {:else if page === 'Research'}
-        {#await import('./Research.svelte') then { default: Research }}
-          <Research onopen={(id, block) => open(id, undefined, undefined, block)} {version} />
-        {/await}
-      {:else if page === 'Settings'}
-        {#await import('./Settings.svelte') then { default: Preferences }}
-          <Preferences {version} activeTheme={theme ?? 'system'} {themeSaving} {setTheme} />
-        {/await}
-      {:else}
-        {#key visibleTitle}
-          <Library
-            {projects}
-            title={visibleTitle}
-            project={''}
-            archive={page === 'Archive'}
-            {version}
+{#if emergency}
+  {#await import('./Emergency.svelte') then { default: Emergency }}
+    <Emergency />
+  {/await}
+{:else}
+  <div
+    class={['shell', { collapsed: sidebar.collapsed, focused: focus, mobile }]}
+    inert={(!loaded && !error) || stale}
+  >
+    <Sidebar
+      {page}
+      {projects}
+      {selectedProject}
+      {attention}
+      {go}
+      {search}
+      {showProject}
+      preferences={sidebar}
+      bind:mobile
+      toggle={toggleSidebar}
+      openFocus={showFocus}
+      clearFocus={() =>
+        call('set_focus')
+          .then(() => loadProjects())
+          .catch(fail)}
+    />
+    <main inert={mobile}>
+      {#if page !== 'Editor' && page !== 'Sheet'}
+        <header class="topbar">
+          <button class="icon mobile-toggle" aria-label="Open navigation" onclick={() => (mobile = true)}>
+            <Menu size={20} />
+          </button>
+          {#if page === 'Project'}
+            <button class="crumb" onclick={() => go('Projects')}>Projects</button>
+            <ChevronRight class="crumb" size={14} />
+          {:else}
+            <span class="crumb">Workspace</span><ChevronRight class="crumb" size={14} />
+          {/if}
+          <span class="clip current">{visibleTitle}</span>
+          <div class="spacer"></div>
+          {#if drafts.length}
+            <button class="secondary" onclick={() => (reviewing = true)}>Recover ({drafts.length})</button>
+          {/if}
+          <button
+            class="icon theme-switch"
+            title={toggleLabel}
+            aria-label={toggleLabel}
+            disabled={!loaded || themeSaving}
+            onclick={() => setTheme(dark ? 'light' : 'dark')}
+          >
+            {#if dark}<Sun size={18} />{:else}<Moon size={18} />{/if}
+          </button>
+          <button
+            class="icon bell"
+            aria-label="Reminders and activity"
+            title="Reminders and activity"
+            onclick={showActivity}
+          >
+            <Bell size={18} />
+          </button>
+          <button class="primary new" onclick={() => create()} title="New deadline (N)">
+            <Plus size={16} />New<span class="long-label">deadline</span>
+          </button>
+        </header>
+      {/if}
+      <div class={['pane', { writing: page === 'Editor' || page === 'Sheet' }]} bind:this={panel}>
+        {#if error}
+          <div class="loader">
+            <CircleAlert />{error}<button class="primary" onclick={() => location.reload()}>Retry</button>
+          </div>
+        {:else if !loaded}
+          <div class="loader">Opening Tauris…</div>
+        {:else if page === 'Today'}
+          <Dashboard
+            initial={initialToday}
             {today}
+            {dark}
+            {version}
             {open}
             {edit}
             {setStatus}
             {create}
+            calendar={(day) => {
+              selectedDate = day
+              void go('Calendar')
+            }}
+            documents={() => go('Documents')}
+            settings={() => go('Settings')}
+            project={() => showProject()}
           />
-        {/key}
-      {/if}
-    </div>
-  </main>
-</div>
+        {:else if page === 'Project' || page === 'Projects'}
+          {#await import('./projects/Projects.svelte') then { default: Projects }}
+            <Projects
+              pinned={sidebar.pinned}
+              onpin={togglePin}
+              {projects}
+              {version}
+              projectId={page === 'Project' ? selectedProject : ''}
+              onproject={(id) => go(id ? 'Project' : 'Projects', id)}
+              oncreate={() => showProject()}
+              onedit={showProject}
+              ondeadline={() => create()}
+              onstatus={setStatus}
+              {target}
+              {targetTab}
+              ontab={(tab) => (previousTab = tab)}
+            />
+          {/await}
+        {:else if page === 'Calendar'}
+          {#await import('./Calendar.svelte') then { default: Calendar }}
+            <Calendar
+              bind:date={selectedDate}
+              {version}
+              {projects}
+              onopen={open}
+              onnew={create}
+              onedit={edit}
+              onchanged={changed}
+            />
+          {/await}
+        {:else if page === 'Editor' && deadline}
+          {#await import('./Editor.svelte') then { default: Editor }}
+            {#key deadline.id + ':' + reopened}
+              <Editor
+                bind:this={editor}
+                onmenu={() => (mobile = true)}
+                onopen={open}
+                {deadline}
+                {version}
+                {initialNote}
+                {issueId}
+                {locator}
+                projectId={scoped}
+                onback={() => go(last)}
+                onsheets={() => go('Sheets', undefined, deadline)}
+                onopensheet={openSheet}
+                {pendingFigure}
+                onfigureinserted={() => (pendingFigure = undefined)}
+                onedit={() => {
+                  if (deadline?.due_local) edit(deadline)
+                  else if (deadline) rename = { title: deadline.title, word_target: deadline.word_target }
+                }}
+                onfocus={(value) => (focus = value)}
+              />
+            {/key}
+          {/await}
+        {:else if page === 'Sheets'}
+          {#await import('./sheets/Library.svelte') then { default: SheetLibrary }}
+            <SheetLibrary
+              {version}
+              linked={sheetDeadline}
+              projectId={sheetDeadline ? scoped : undefined}
+              onall={() => go('Sheets')}
+              onopen={openSheet}
+              ondoc={open}
+            />
+          {/await}
+        {:else if page === 'Sheet'}
+          {#await import('./sheets/Workspace.svelte') then { default: SheetWorkspace }}
+            {#key sheetId + ':' + reopened}
+              <SheetWorkspace
+                bind:this={sheetView}
+                id={sheetId}
+                {issueId}
+                {locator}
+                projectId={scoped}
+                onback={() => (returnToProject ? go('Project') : go('Sheets'))}
+                ondoc={open}
+                onopen={openSheet}
+                onsend={(doc, fig) => open(doc, undefined, fig)}
+                {version}
+                onmenu={() => (mobile = true)}
+                {dark}
+                ontheme={() => setTheme(dark ? 'light' : 'dark')}
+              />
+            {/key}
+          {/await}
+        {:else if page === 'Research'}
+          {#await import('./Research.svelte') then { default: Research }}
+            <Research
+              {projects}
+              initialNote={researchNote}
+              onopen={(id, block) => open(id, undefined, undefined, block)}
+              {version}
+            />
+          {/await}
+        {:else if page === 'Entities'}
+          {#await import('./entities/Entities.svelte') then { default: Entities }}
+            <Entities id={entityId || undefined} {version} {projects} onchanged={() => version++} />
+          {/await}
+        {:else if page === 'Settings'}
+          {#await import('./Settings.svelte') then { default: Preferences }}
+            <Preferences {version} activeTheme={theme ?? 'system'} {themeSaving} {setTheme} />
+          {/await}
+        {:else}
+          {#key visibleTitle}
+            <Library
+              {projects}
+              title={visibleTitle}
+              project={''}
+              archive={page === 'Archive'}
+              {version}
+              {today}
+              {open}
+              {edit}
+              {setStatus}
+              {create}
+            />
+          {/key}
+        {/if}
+      </div>
+    </main>
+  </div>
+{/if}
+{#if stale}
+  <Dialog
+    title="Workspace restored"
+    close={() => {
+      if (captured) location.reload()
+    }}
+  >
+    <p>Another window restored the workspace. Reload to review local drafts before continuing.</p>
+    <button class="primary" disabled={!captured} onclick={() => location.reload()}>Reload Tauris</button>
+  </Dialog>
+{:else if reviewing && drafts.length}
+  {#await import('./DraftRecovery.svelte') then { default: Recovery }}
+    <Recovery
+      {drafts}
+      {flush}
+      close={() => (reviewing = false)}
+      resolved={(resolved, applied) => {
+        drafts = drafts.filter((item) => item.key !== resolved.key)
+        if (
+          applied &&
+          ((page === 'Sheet' && sheetId === resolved.id) ||
+            (page === 'Editor' && deadline?.id === resolved.id))
+        )
+          reopened++
+        if (!drafts.length) reviewing = false
+        version++
+      }}
+    />
+  {/await}
+{/if}
 
 {#if connect}
   {#await import('./projects/Connections.svelte') then { default: Connections }}
@@ -887,7 +1048,8 @@
     <DeadlineModal
       {...modal}
       {projects}
-      project={page === 'Project' ? activeProject?.name : undefined}
+      project={projects.find((p) => p.id === modal?.followup?.projectId)?.name ??
+        (page === 'Project' ? activeProject?.name : undefined)}
       onsaved={saveDeadline}
       onclose={() => (modal = undefined)}
     />

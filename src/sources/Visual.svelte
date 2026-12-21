@@ -2,7 +2,8 @@
   import { untrack } from 'svelte'
   import { ChevronLeft, ChevronRight, Maximize2, Minimize2 } from '../icons'
   import ScanText from '@lucide/svelte/icons/scan-text'
-  import { sourceInput, type Source } from './files'
+  import type { PdfLayer } from './pdf'
+  import { sourceInput, type SourcePage, type SourceAnchor } from './files'
   import { picture, raster, recognize } from './media'
   import { call, notify } from '../api'
 
@@ -11,19 +12,30 @@
     page,
     locator,
     text,
-    refresh
-  }: { source: Source; page: number; locator: string; text: string; refresh: () => void } = $props()
+    refresh,
+    anchor,
+    onselectquote
+  }: {
+    anchor?: SourceAnchor
+    onselectquote?: (quote: string, anchor: SourceAnchor) => void
+    source: SourcePage
+    page: number
+    locator: string
+    text: string
+    refresh: () => void
+  } = $props()
   type Viewer = {
     show: (
       page: number,
       image: number,
       size: number
-    ) => Promise<{ canvas?: HTMLCanvasElement; count: number }>
+    ) => Promise<{ canvas?: HTMLCanvasElement; layer?: PdfLayer; count: number }>
     close?: () => Promise<void>
   }
   let viewer = $state.raw<Viewer>(),
     frame: HTMLDivElement,
     current = $state.raw<HTMLCanvasElement>()
+  let layer = $state.raw<PdfLayer>()
   let image = $state(1),
     count = $state(0),
     busy = $state(''),
@@ -47,7 +59,10 @@
         const pdf = await (await import('./pdf')).openPdf(input)
         return {
           close: pdf.close,
-          show: async (n, i, size) => ({ canvas: await pdf.render(n, size), count: 1 })
+          show: async (n, i, size) =>
+            size === 1800
+              ? { ...(await pdf.selectable(n, size)), count: 1 }
+              : { canvas: await pdf.render(n, size), count: 1 }
         }
       }
       if (type === 'pptx') {
@@ -89,6 +104,7 @@
       reader = viewer
     if (!reader) return
     let stale = false
+    layer = undefined
     frame.replaceChildren()
     current = undefined
     count = 0
@@ -99,7 +115,13 @@
         if (stale) return
         count = out.count
         if (!out.canvas) return
-        frame.replaceChildren(out.canvas)
+        if (out.layer) {
+          const wrapper = document.createElement('div')
+          wrapper.className = 'pdf-page'
+          wrapper.append(out.canvas, out.layer.node)
+          frame.replaceChildren(wrapper)
+          layer = out.layer
+        } else frame.replaceChildren(out.canvas)
         current = out.canvas
       })
       .catch((e) => {
@@ -110,6 +132,37 @@
     }
   })
 
+  $effect(() => {
+    const shown = layer,
+      canvas = current
+    if (!shown || !canvas) return
+    const observer = new ResizeObserver(() => {
+      const zoom = canvas.getBoundingClientRect().width / canvas.width
+      shown.node.style.setProperty('--zoom', String(zoom))
+    })
+    observer.observe(canvas)
+    return () => observer.disconnect()
+  })
+  $effect(() => {
+    const target = anchor?.page === page ? anchor : undefined
+    const paragraph = target?.paragraph
+      ? source.pages[0]?.paragraphs?.find((row) => row.number === target.paragraph)
+      : undefined
+    if (layer && text.startsWith(layer.text))
+      layer.highlight(target?.start ?? paragraph?.start, target?.end ?? paragraph?.end)
+  })
+  function selectPdf() {
+    const selected = window.getSelection()
+    if (!layer || !text.startsWith(layer.text) || !selected || selected.isCollapsed || !selected.rangeCount)
+      return
+    const span = layer.selection(selected.getRangeAt(0))
+    if (span) {
+      const paragraph = source.pages[0]?.paragraphs?.find(
+        (row) => row.start <= span.start && span.start < row.end
+      )?.number
+      onselectquote?.(text.slice(span.start, span.end), { page, ...span, paragraph })
+    }
+  }
   async function ocr() {
     if (!viewer || !current || busy || !locator) return
     error = ''
@@ -139,6 +192,7 @@
   }
 </script>
 
+<svelte:document onselectionchange={selectPdf} />
 {#if error}<p role="alert" class="error">{error}</p>{/if}
 <div class={['visual', { large, empty: !current }]}>
   <div role="img" aria-label={label} class="frame" bind:this={frame}></div>
@@ -206,6 +260,63 @@
     max-width: none;
     width: 1200px;
     margin: 0;
+  }
+  .frame :global(.pdf-page) {
+    position: relative;
+    width: fit-content;
+    max-width: 100%;
+    margin: 6px auto;
+    overflow: clip;
+  }
+  .large .frame :global(.pdf-page) {
+    max-width: none;
+    margin: 0;
+  }
+  .frame :global(.pdf-page canvas) {
+    margin: 0;
+  }
+  .frame :global(.textLayer) {
+    position: absolute;
+    inset: 0;
+    overflow: clip;
+    transform-origin: 0 0;
+    transform: scale(var(--zoom, 1));
+    line-height: 1;
+    letter-spacing: normal;
+    word-spacing: normal;
+    text-size-adjust: none;
+    forced-color-adjust: none;
+    --text-scale-factor: calc(var(--total-scale-factor) * var(--min-font-size));
+    --min-font-size-inv: calc(1 / var(--min-font-size));
+  }
+  .frame :global(.textLayer span),
+  .frame :global(.textLayer br) {
+    color: transparent;
+    position: absolute;
+    transform-origin: 0 0;
+    white-space: pre;
+    cursor: text;
+    user-select: text;
+    font-size: calc(var(--text-scale-factor) * var(--font-height));
+    transform: rotate(var(--rotate, 0deg)) scaleX(var(--scale-x, 1)) scale(var(--min-font-size-inv));
+  }
+  .frame :global(.textLayer mark) {
+    color: transparent;
+    background: #facd4266;
+    user-select: text;
+  }
+  .frame :global(.textLayer ::selection) {
+    background: #2486da55;
+    color: transparent;
+  }
+  .frame :global(.textLayer[data-main-rotation='90']) {
+    transform: scale(var(--zoom, 1)) rotate(90deg) translateY(-100%);
+  }
+  .frame :global(.textLayer[data-main-rotation='180']) {
+    transform: scale(var(--zoom, 1)) rotate(180deg) translate(-100%, -100%);
+  }
+  .frame :global(.textLayer[data-main-rotation='270']) {
+    transform: scale(var(--zoom, 1)) rotate(270deg) translateX(-100%);
   }
   .tools {
     display: flex;

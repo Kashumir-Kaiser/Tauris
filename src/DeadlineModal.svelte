@@ -1,13 +1,16 @@
 <script lang="ts">
   import { onMount, untrack } from 'svelte'
+  import { fromAction } from 'svelte/attachments'
   import { Bell, Plus, X } from './icons'
   import { call, type Deadline, type Project, type Reminder } from './api'
   import { toInstant } from './calendar/dates'
+  import { mentions } from './entities/mentions'
   import './calendar/forms.css'
 
   let {
     deadline,
     draft,
+    followup,
     date,
     project,
     projects,
@@ -16,6 +19,7 @@
   }: {
     deadline?: Deadline
     draft?: Deadline
+    followup?: { title: string; description?: string }
     date: string
     project?: string
     projects: Project[]
@@ -25,6 +29,7 @@
 
   const initial = untrack(() => ({
     old: deadline,
+    followup,
     draft,
     due: deadline?.due_local ?? date,
     project:
@@ -39,13 +44,13 @@
   const presets = [0, 15, 30, 60, 120, 180, 360, 720, 1440, 2880, 4320, 10080]
   let dialog: HTMLDialogElement
   let name: HTMLInputElement
-  let title = $state(initial.old?.title || initial.draft?.title || '')
+  let title = $state(initial.old?.title || initial.draft?.title || initial.followup?.title || '')
   let due = $state(initial.due.slice(0, 10))
   let time = $state(initial.due.slice(11, 16))
   let timezone = $state(initial.old?.timezone || localZone)
   let chosen = $state(initial.project)
   let priority = $state(initial.old?.priority || 'normal')
-  let description = $state(initial.old?.description || '')
+  let description = $state(initial.old?.description || initial.followup?.description || '')
   let target = $state<number | undefined>(initial.old?.word_target || initial.draft?.word_target || undefined)
   let reminders = $state<Reminder[]>(initial.old?.reminders || defaults(!!initial.due.slice(11)))
   let custom = $state(!!initial.old)
@@ -190,6 +195,7 @@
     <div class="fields">
       <input
         class="title"
+        {@attach fromAction(mentions)}
         readonly={!!initial.draft}
         aria-label="Deadline title"
         placeholder="Deadline title"
@@ -342,8 +348,11 @@
         {/if}
       </fieldset>
       <label>
-        Description<textarea rows="2" placeholder="Requirements, context or a brief…" bind:value={description}
-        ></textarea>
+        Description<textarea
+          {@attach fromAction(mentions)}
+          rows="2"
+          placeholder="Requirements, context or a brief…"
+          bind:value={description}></textarea>
       </label>
     </div>
     {#if error}<p class="problem" role="alert">{error}</p>{/if}

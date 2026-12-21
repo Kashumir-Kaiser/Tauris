@@ -8,6 +8,30 @@ Open **Tauris** from Start or the shortcut each day. An installed copy runs with
 
 The default installation folder is `%LOCALAPPDATA%\Tauris`. The app, [MCP adapter](MCP.md), optional browser server and web assets stay together there. Your work lives separately in `%LOCALAPPDATA%\TaurisData` unless you set `TAURIS_DATA_DIR`. Both hosts use the same workspace. Only run one host at a time. For upgrades, make a [backup](guide.md) first and keep a copy on a separate drive.
 
+## Protect your work
+
+Before an upgrade, choose **Settings → Local data → Back up now**. Keep the whole dated folder, including attachments. Quit Tauris from the tray before installing. The first launch also makes a local copy before a database upgrade.
+
+For protection against drive failure, choose an existing folder on another physical drive. Quit Tauris, replace the example path below with your folder and run this once in PowerShell.
+
+```powershell
+$backup = 'D:\Tauris backups'
+if (!(Test-Path -LiteralPath $backup -PathType Container)) { throw 'Create the backup folder first.' }
+[Environment]::SetEnvironmentVariable('TAURIS_BACKUP_DIR', $backup, 'User')
+```
+
+Open Tauris from Start. In **Settings → Recovery**, check for **Second copy through save**. Use **Back up now** to make a complete snapshot on both drives. If the setting has not reached the app, sign out and back in. Allow space for the `history` folder and dated snapshots.
+
+After a crash, reopen Tauris and review any offered drafts. Use **Settings → Recovery → View history** to recover a saved item or preview a whole workspace. To open recovery manually, quit Tauris from the tray and run these commands in PowerShell for the default install.
+
+```powershell
+$env:TAURIS_RECOVERY = '1'
+try { Start-Process -FilePath (Join-Path $env:LOCALAPPDATA 'Tauris\tauris.exe') }
+finally { Remove-Item Env:TAURIS_RECOVERY }
+```
+
+After restoring the workspace, restart Tauris and verify your files before turning MCP back on. See [backup and recovery](guide.md#backup-and-recovery) for retention and recovery from another drive.
+
 ## Build an installer from the project
 
 1. Use the x64 [Node.js installer](https://nodejs.org/) with npm. Node 24 and 26 are suitable. If these tools are already installed, keep them.

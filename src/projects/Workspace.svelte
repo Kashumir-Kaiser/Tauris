@@ -5,7 +5,7 @@
   import { Plus, FileText, Table2, CalendarDays, Search, ChevronLeft, ChevronRight, Folder } from '../icons'
   import Dialog from '../Dialog.svelte'
   import ItemRow from './ItemRow.svelte'
-  import { keyOf, kinds, names, type Place } from './items'
+  import { keyOf, kinds, plural, type Place } from './items'
   let {
     data,
     place,
@@ -91,7 +91,7 @@
     <select aria-label="Filter items" bind:value={kind} onchange={() => (page = 0)}>
       <option value="">All items</option>
       <option value="pinned">Pinned</option>
-      {#each kinds as type}<option value={type}>{names[type]}s</option>{/each}
+      {#each kinds as type}<option value={type}>{plural(type)}</option>{/each}
     </select>
     <select aria-label="Sort items" bind:value={sort} onchange={() => (page = 0)}>
       <option value="recent">Recently updated</option><option value="title">Title</option><option value="due">

@@ -2,6 +2,7 @@
   import { onMount } from 'svelte'
   import { X, BookOpen, Link2, Plus } from '../icons'
   import type { Editor } from '@tiptap/core'
+  import { searchEntities, entityToken, type Entity } from '../entities/model'
   import { call } from '../api'
   import { type Note, detail, fail } from './research'
 
@@ -11,6 +12,7 @@
     deadlineId,
     onclose,
     oncite,
+    onentity,
     onfigure,
     onlink,
     onissue,
@@ -21,6 +23,7 @@
     deadlineId: string
     onclose: () => void
     oncite: (note: Note) => void
+    onentity: (id: string, label: string) => void
     onfigure: () => void
     onlink: () => void
     onissue: () => void
@@ -30,6 +33,7 @@
   let input: HTMLInputElement
   let query = $state('')
   let results = $state.raw<Note[]>([])
+  let entities = $state.raw<Entity[]>([])
   let all = $state(false)
   let selected = $state(0)
   let loaded = $state(false)
@@ -55,7 +59,10 @@
   let choices = $derived(
     mode === 'block'
       ? blocks.filter((b) => b.label.toLowerCase().includes(query.toLowerCase()))
-      : results.map((n) => ({ label: n.title, run: () => oncite(n) }))
+      : [
+          ...entities.map((e) => ({ label: entityToken(e), run: () => onentity(e.id, entityToken(e)) })),
+          ...results.map((n) => ({ label: n.title, run: () => oncite(n) }))
+        ]
   )
   onMount(() => {
     dialog.showModal()
@@ -69,8 +76,12 @@
     loaded = false
     const t = setTimeout(
       () => {
-        call<Note[]>('list_notes', args)
-          .then((r) => {
+        Promise.all([
+          call<Note[]>('list_notes', args),
+          args.query.trim() ? searchEntities(args.query, 6) : []
+        ])
+          .then(([r, items]) => {
+            if (active) entities = items
             if (active) {
               results = r
               selected = 0
@@ -122,7 +133,7 @@
   <form onsubmit={link}>
     <header>
       {#if mode === 'link'}<Link2 size={16} /> Edit link
-      {:else if mode === 'cite'}<BookOpen size={16} /> Insert citation
+      {:else if mode === 'cite'}<BookOpen size={16} /> Insert citation or entity
       {:else}<Plus size={16} /> Insert block{/if}
       <button type="button" class="icon" aria-label="Close" onclick={onclose}><X size={16} /></button>
     </header>
@@ -151,7 +162,12 @@
           <button type="button" class={['choice', { selected: selected === i }]} onclick={() => choose(i)}>
             {choice.label}
             {#if mode === 'cite'}<small>
-                {detail(results[i]) || results[i]?.quote || results[i]?.body}
+                {#if i < entities.length}{entities[i].name} · {entities[i].kind.replace(
+                    '_',
+                    ' '
+                  )}{:else}{detail(results[i - entities.length]) ||
+                    results[i - entities.length]?.quote ||
+                    results[i - entities.length]?.body}{/if}
               </small>{/if}
           </button>
         {:else}

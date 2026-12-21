@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onMount, tick } from 'svelte'
+  import Recovery from './Recovery.svelte'
   import {
     Bell,
     BellRing,
@@ -327,6 +328,7 @@
         {/each}
       </details>
     </section>
+    <Recovery {backups} />
   {:else if !error}
     <p>Loading settings…</p>
   {/if}

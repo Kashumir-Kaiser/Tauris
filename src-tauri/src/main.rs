@@ -99,15 +99,49 @@ fn workspace_link(url: &tauri::Url) -> Option<String> {
     let (kind, raw) = url.as_str().strip_prefix("tauris://")?.split_once('/')?;
     if !matches!(
         kind,
-        "deadline" | "document" | "sheet" | "source" | "project" | "issue" | "note"
+        "deadline" | "document" | "sheet" | "source" | "project" | "issue" | "note" | "entity"
     ) {
         return None;
     }
     if kind == "project" && raw == "personal" {
         return Some("project/personal".into());
     }
-    let id = uuid::Uuid::parse_str(raw).ok()?.to_string();
-    (raw == id).then(|| format!("{kind}/{id}"))
+    let raw_id = if let Some((id, query)) = raw.split_once('?') {
+        if kind != "source" || query.len() > 256 {
+            return None;
+        }
+        let mut fields = std::collections::HashMap::new();
+        for pair in query.split('&') {
+            let (key, number) = pair.split_once('=')?;
+            if !matches!(
+                key,
+                "page" | "start" | "end" | "paragraph" | "start_ms" | "end_ms"
+            ) || number.len() > 15
+                || !number.bytes().all(|byte| byte.is_ascii_digit())
+                || fields.insert(key, number.parse::<u64>().ok()?).is_some()
+            {
+                return None;
+            }
+        }
+        if *fields.get("page")? == 0
+            || fields.get("paragraph") == Some(&0)
+            || fields
+                .get("start")
+                .zip(fields.get("end"))
+                .is_some_and(|(a, b)| a > b)
+            || fields
+                .get("start_ms")
+                .zip(fields.get("end_ms"))
+                .is_some_and(|(a, b)| a > b)
+        {
+            return None;
+        }
+        id
+    } else {
+        raw
+    };
+    let id = uuid::Uuid::parse_str(raw_id).ok()?.to_string();
+    (raw_id == id).then(|| format!("{kind}/{raw}"))
 }
 
 struct InitialLink(Mutex<Option<String>>);
@@ -207,9 +241,10 @@ async fn request(app: AppHandle, action: String, args: Value) -> Result<Value, S
                 app.exit(0);
                 Ok(json!({}))
             }
-            "set_preferences" | "restore_backup" => {
+            "set_preferences" | "restore_backup" | "restore_point" => {
                 let store = app.state::<Arc<Store>>();
-                let refresh = action == "restore_backup" || args.get("theme").is_some();
+                let refresh = matches!(action.as_str(), "restore_backup" | "restore_point")
+                    || args.get("theme").is_some();
                 let result = store.call(&action, args, "user")?;
                 if refresh {
                     apply_theme(&app, &store)?;
@@ -335,7 +370,7 @@ fn startup_error(message: &str) {
 }
 
 fn open_workspace(directory: &std::path::Path) -> anyhow::Result<Store> {
-    Store::open(directory).map_err(|error| {
+    Store::open_for_host(directory).map_err(|error| {
         if error.is::<std::fs::TryLockError>() {
             anyhow::anyhow!(
                 "Another copy of Tauris is using this workspace.\n\n\
@@ -352,7 +387,9 @@ fn open_workspace(directory: &std::path::Path) -> anyhow::Result<Store> {
 
 fn setup_desktop(app: &mut tauri::App) -> anyhow::Result<()> {
     let store = Arc::new(open_workspace(&tauris::data_dir())?);
-    tauris::start_bridge(store.clone())?;
+    if !store.in_recovery() {
+        tauris::start_bridge(store.clone())?;
+    }
     app.manage(store.clone());
     let handle = app.handle().clone();
     #[cfg(any(windows, test))]
@@ -470,7 +507,7 @@ mod tests {
         let id = uuid::Uuid::new_v4().to_string();
         let link = format!("tauris://deadline/{id}");
         for kind in [
-            "deadline", "document", "sheet", "source", "project", "issue", "note",
+            "deadline", "document", "sheet", "source", "project", "issue", "note", "entity",
         ] {
             let route = format!("{kind}/{id}");
             assert_eq!(
@@ -482,7 +519,17 @@ mod tests {
             workspace_link(&"tauris://project/personal".parse().unwrap()),
             Some("project/personal".to_string())
         );
+        let anchor = format!("source/{id}?page=1&start=4&end=10&paragraph=2&start_ms=33&end_ms=89");
+        assert_eq!(
+            workspace_link(&format!("tauris://{anchor}").parse().unwrap()),
+            Some(anchor)
+        );
         for invalid in [
+            format!("tauris://source/{id}?page=1&page=2"),
+            format!("tauris://source/{id}?page=1&action=delete"),
+            format!("tauris://source/{id}?page=0"),
+            format!("tauris://source/{id}?page=1&start=5&end=4"),
+            format!("tauris://source/{id}?page=1&end_ms=-1"),
             format!("{link}?action=delete"),
             format!("tauris://files/{id}"),
             format!("https://deadline/{id}"),

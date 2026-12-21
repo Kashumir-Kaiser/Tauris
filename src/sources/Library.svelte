@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { call, fail, notify, type Project } from '../api'
+  import { call, fail, notify, type Project, decodeAnchor, type SourceAnchor } from '../api'
   import { connections, navigate, type Target } from '../project'
   import {
     Search,
@@ -12,13 +12,14 @@
     Quote,
     ChevronLeft
   } from '../icons'
+  import Transcript from '@lucide/svelte/icons/audio-lines'
   import Upload from '@lucide/svelte/icons/upload'
   import Presentation from '@lucide/svelte/icons/presentation'
   import Image from '@lucide/svelte/icons/image'
   import Dialog from '../Dialog.svelte'
   import NoteDialog from '../editor/NoteDialog.svelte'
   import { type Note, detail } from '../editor/research'
-  import { uploadSource, pageFor, type SourcePage, type Source, type Match } from './files'
+  import { uploadSource, uploadTranscript, pageFor, type SourcePage, type Source, type Match } from './files'
   import { triggerSources } from './tasks'
   import Reader from './Reader.svelte'
 
@@ -39,12 +40,37 @@
     offset = $state(0)
   const limit = 36
   const more = $derived(Math.max(sources.length, notes.length, matches.length) >= limit)
-  let chosen = $state<{ id: string; page: number }>()
+  let chosen = $state<{ id: string; page?: number; anchor?: SourceAnchor }>()
+  let reader = $state<Reader>()
+  export async function flush() {
+    await reader?.flush()
+  }
+  let pasting = $state(false),
+    transcript = $state(''),
+    transcriptTitle = $state('')
+  async function paste(e: SubmitEvent) {
+    e.preventDefault()
+    if (busy || !transcript.trim() || !transcriptTitle.trim()) return
+    busy = 'Saving transcript…'
+    try {
+      const source = await uploadTranscript(transcript, transcriptTitle.trim(), projectId)
+      triggerSources()
+      pasting = false
+      transcript = ''
+      transcriptTitle = ''
+      open(source.id)
+      changed()
+    } catch (e) {
+      problem = String(e)
+    } finally {
+      busy = ''
+    }
+  }
   let adding = $state(false),
     url = $state(''),
     title = $state(''),
     problem = $state('')
-  type Edit = { note?: Note; source?: SourcePage; locator?: string; quote?: string }
+  type Edit = { note?: Note; source?: SourcePage; locator?: string; quote?: string; anchor?: SourceAnchor }
   let edit = $state<Edit>()
   const projectId = $derived(project.id)
   const date = new Intl.DateTimeFormat(undefined, { day: 'numeric', month: 'short', year: 'numeric' })
@@ -52,8 +78,8 @@
     revision++
     onchanged?.()
   }
-  function open(id: string, page = 1) {
-    chosen = { id, page }
+  function open(id: string, page?: number, anchor?: SourceAnchor) {
+    chosen = { id, page, anchor }
   }
   function status(source: Source) {
     const extra =
@@ -76,7 +102,8 @@
       scope = projectId
     if (!id) return
     if (kind === 'source') {
-      open(id, pageFor(locator))
+      const anchor = decodeAnchor(locator)
+      open(id, anchor?.page ?? (locator ? pageFor(locator) : undefined), anchor)
       return
     }
     if (kind === 'note') {
@@ -176,22 +203,29 @@
     }
   }
   function savedNote() {
+    reader?.clear()
     edit = undefined
     changed()
   }
 </script>
 
-<div class="library">
+<div class={['library', { reading: !!chosen }]}>
   {#if chosen}
-    {#key chosen.id + ':' + chosen.page}
+    {#key chosen.id}
       <Reader
+        bind:this={reader}
+        initialAnchor={chosen.anchor}
         id={chosen.id}
         initialPage={chosen.page}
         {projectId}
         {changed}
         version={version + revision}
-        back={() => (chosen = undefined)}
-        addNote={(source, quote, locator) => (edit = { source, quote, locator })}
+        back={() =>
+          flush()
+            .then(() => (chosen = undefined))
+            .catch(fail)}
+        editNote={(note) => (edit = { note })}
+        addNote={(source, quote, locator, anchor) => (edit = { source, quote, locator, anchor })}
       />
     {/key}
   {:else}
@@ -216,6 +250,15 @@
           }}
         >
           <Link2 size={15} />Add link
+        </button>
+        <button
+          class="secondary"
+          onclick={() => {
+            pasting = true
+            problem = ''
+          }}
+        >
+          <Transcript size={15} />Paste transcript
         </button>
         <input
           type="file"
@@ -287,7 +330,7 @@
             </div>
           {/each}
         </div>
-        <p class="hint">PDF, EPUB, PPTX, plain text and pictures · Up to 256 MiB per file</p>
+        <p class="hint">PDF, EPUB, PPTX, SRT, VTT, plain text and pictures · Up to 256 MiB per file</p>
       </section>
     {/if}
     {#if notes.length}
@@ -339,7 +382,7 @@
             in a research note.
           </p>
           <button class="secondary" disabled={!!busy} onclick={() => file?.click()}>Choose files</button>
-          <p class="hint">PDF, EPUB, PPTX, TXT, Markdown, PNG and JPEG · Up to 256 MiB each</p>
+          <p class="hint">PDF, EPUB, PPTX, SRT, VTT, TXT, Markdown, PNG and JPEG · Up to 256 MiB each</p>
         </section>
       {/if}
     {/if}
@@ -366,6 +409,35 @@
     {/if}
   {/if}
 </div>
+{#if pasting}
+  <Dialog title="Paste transcript" close={() => (pasting = false)}>
+    <form onsubmit={paste}>
+      <label>
+        Transcript title<input
+          required
+          maxlength="160"
+          placeholder="Earnings call, Q3"
+          bind:value={transcriptTitle}
+        />
+      </label>
+      <label>
+        Transcript text<textarea
+          required
+          rows="9"
+          bind:value={transcript}
+          placeholder="00:01:12 Analyst: What changed this quarter?"></textarea>
+      </label>
+      <p class="muted">
+        Paste plain text, SRT or WebVTT. Keep timecodes and speaker labels to link notes to the original
+        discussion.
+      </p>
+      {#if problem}<p role="alert" class="error">{problem}</p>{/if}
+      <button class="primary" disabled={!!busy || !transcript.trim() || !transcriptTitle.trim()}>
+        Save transcript
+      </button>
+    </form>
+  </Dialog>
+{/if}
 {#if adding}
   <Dialog title="Add link" close={() => (adding = false)}>
     <form onsubmit={link}>
@@ -390,6 +462,7 @@
           url: edit.source.url ?? undefined,
           locator: edit.locator,
           source_id: edit.source.id,
+          source_anchor: edit.anchor,
           source_page: edit.source.pages[0]?.text ? edit.source.pages[0].page : undefined
         }
       : undefined}
@@ -403,6 +476,28 @@
 {/if}
 
 <style>
+  .library.reading {
+    padding: 0;
+    height: 100%;
+    min-height: 0;
+    overflow: hidden;
+    display: flex;
+    flex-direction: column;
+  }
+  .actions {
+    flex-wrap: wrap;
+  }
+  form textarea {
+    width: 100%;
+    min-width: 0;
+    resize: vertical;
+    line-height: 1.5;
+    padding: 8px;
+    background: var(--surface);
+    color: var(--ink);
+    border: 1px solid var(--control-border);
+    border-radius: var(--radius);
+  }
   .library {
     padding: 12px var(--page-gutter) 28px;
     container-type: inline-size;

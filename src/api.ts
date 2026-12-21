@@ -2,6 +2,48 @@ import { invoke, isTauri } from '@tauri-apps/api/core'
 import { listen } from '@tauri-apps/api/event'
 
 export type Project = { id: string; name: string; color: string; item_count?: number }
+export type SourceAnchor = {
+  page: number
+  start?: number
+  end?: number
+  paragraph?: number
+  start_ms?: number
+  end_ms?: number
+  speaker?: string
+  status?: 'exact' | 'moved' | 'ambiguous' | 'missing'
+}
+const anchorFields = ['page', 'start', 'end', 'paragraph', 'start_ms', 'end_ms'] as const
+export function encodeAnchor(anchor: SourceAnchor) {
+  const params = new URLSearchParams()
+  for (const key of anchorFields) {
+    const n = anchor[key]
+    if (n != null && Number.isSafeInteger(n) && n >= 0) params.set(key, String(n))
+  }
+  return params.toString()
+}
+export function decodeAnchor(locator?: string): SourceAnchor | undefined {
+  if (!locator || locator.length > 256) return
+  const legacy =
+    /^(?:(?:page|slide|chapter|section|image)\s+)?([1-9]\d{0,8})(?:\s*·\s*¶([1-9]\d{0,8}))?$/i.exec(
+      locator.trim()
+    )
+  if (legacy) return { page: Number(legacy[1]), paragraph: legacy[2] ? Number(legacy[2]) : undefined }
+  const anchor: SourceAnchor = { page: 0 }
+  const params = new URLSearchParams(locator)
+  for (const [key, value] of params) {
+    const field = anchorFields.find((item) => key === item)
+    if (!field || !/^\d{1,15}$/.test(value) || params.getAll(key).length > 1) return
+    anchor[field] = Number(value)
+  }
+  if (
+    anchor.page < 1 ||
+    anchor.paragraph === 0 ||
+    (anchor.start ?? 0) > (anchor.end ?? Infinity) ||
+    (anchor.start_ms ?? 0) > (anchor.end_ms ?? Infinity)
+  )
+    return
+  return anchor
+}
 export type Reminder = { before_minutes: number } | { at: string }
 export type Deadline = {
   id: string
@@ -44,9 +86,41 @@ export type Change = {
   body?: string
 }
 export const native = isTauri()
+let current: { workspace_id: string; workspace_epoch: string } | undefined
+export function workspaceIdentity() {
+  return current
+}
+let stale = false
+export function lockWorkspace() {
+  if (stale) return
+  stale = true
+  window.dispatchEvent(new Event('tauris-workspace-changed'))
+}
+const staleMessage = 'Workspace changed. Reload Tauris before saving.'
 
 export async function call<T = any>(action: string, args: Record<string, unknown> = {}): Promise<T> {
-  const payload = { operation_id: crypto.randomUUID(), ...args }
+  if (stale && !['hide_window', 'quit_app', 'show_when_ready'].includes(action)) throw new Error(staleMessage)
+  const payload = {
+    operation_id: crypto.randomUUID(),
+    ...args,
+    ...(current ? { workspace_epoch: current.workspace_epoch } : {})
+  }
+  try {
+    const result = await request<T>(action, payload)
+    if (action === 'get_bootstrap') {
+      const { workspace_id, workspace_epoch } = result as { workspace_id: string; workspace_epoch: string }
+      if (current && (workspace_epoch !== current.workspace_epoch || workspace_id !== current.workspace_id))
+        throw new Error(staleMessage)
+      if (workspace_id && workspace_epoch != null) current = { workspace_id, workspace_epoch }
+    }
+    return result
+  } catch (e) {
+    if (String(e).includes(staleMessage)) lockWorkspace()
+    throw e
+  }
+}
+
+async function request<T>(action: string, payload: Record<string, unknown>): Promise<T> {
   if (native) {
     try {
       return await invoke<T>('request', { action, args: payload })

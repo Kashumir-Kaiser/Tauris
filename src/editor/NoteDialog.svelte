@@ -1,7 +1,13 @@
 <script lang="ts">
-  import { onMount, untrack } from 'svelte'
+  import { fromAction } from 'svelte/attachments'
+  import { onMount, onDestroy, untrack } from 'svelte'
   import { X, FileText, Paperclip, Download, NotebookPen, Quote, Clipboard } from '../icons'
-  import { call, notify } from '../api'
+  import { call, notify, encodeAnchor, type SourceAnchor } from '../api'
+  import { createCheckpoint } from '../checkpoints'
+  import { mentions } from '../entities/mentions'
+  import EntityText from '../entities/EntityText.svelte'
+  import EntityTags from '../entities/EntityTags.svelte'
+  import { followUp } from '../sources/notebook'
   import { connections, navigate, type Item } from '../project'
   import { type Note, upload, downloadAttachment, timestamp, detail, fail } from './research'
 
@@ -22,6 +28,7 @@
     prefill?: {
       source_id?: string
       source_page?: number
+      source_anchor?: SourceAnchor
       title?: string
       quote?: string
       url?: string
@@ -101,6 +108,45 @@
     }
   })
 
+  const checkpoint = untrack(() =>
+    createCheckpoint('note', initial?.id ?? crypto.randomUUID(), title || 'New research note')
+  )
+  function payload() {
+    return {
+      document_id: document_id || undefined,
+      source_id: initial?.source_id ?? defaults?.source_id,
+      source_page: initial?.source_page ?? defaults?.source_page,
+      source_anchor:
+        quote === (initial?.quote ?? defaults?.quote ?? '')
+          ? (initial?.source_anchor ?? defaults?.source_anchor)
+          : undefined,
+      project_id,
+      id: note?.id,
+      revision: note?.revision,
+      title: title.trim(),
+      url: url.trim(),
+      author,
+      published,
+      quote,
+      locator,
+      body,
+      summary,
+      attachment,
+      tags: tags
+        .split(',')
+        .map((t) => t.trim())
+        .filter(Boolean)
+    }
+  }
+  function record() {
+    if (!editing) return
+    checkpoint.schedule(() => ({ revision: initial?.revision ?? 0, data: payload() }))
+  }
+  function discard() {
+    void checkpoint.acknowledged()
+    onclose()
+  }
+  onDestroy(() => checkpoint.dispose())
   async function save(event: SubmitEvent) {
     event.preventDefault()
     if (saving || !title.trim() || (!document_id && !project_id)) return
@@ -108,27 +154,9 @@
     saving = true
     try {
       if (selectedFile) attachment = await upload(selectedFile)
-      const saved = await call<Note>('save_research_note', {
-        document_id: document_id || undefined,
-        source_id: note ? undefined : defaults?.source_id,
-        source_page: note ? undefined : defaults?.source_page,
-        project_id,
-        id: note?.id,
-        revision: note?.revision,
-        title: title.trim(),
-        url: url.trim(),
-        author,
-        published,
-        quote,
-        locator,
-        body,
-        summary,
-        attachment,
-        tags: tags
-          .split(',')
-          .map((t) => t.trim())
-          .filter(Boolean)
-      })
+      await checkpoint.capture()
+      const saved = await call<Note>('save_research_note', payload())
+      await checkpoint.acknowledged()
       onsaved(saved)
       notify('Research note saved')
     } catch (e) {
@@ -142,9 +170,9 @@
 <dialog
   bind:this={dialog}
   aria-labelledby="note-dialog-label"
-  oncancel={(event) => (saving ? event.preventDefault() : onclose())}
+  oncancel={(event) => (saving ? event.preventDefault() : discard())}
 >
-  <form onsubmit={save}>
+  <form onsubmit={save} oninput={record}>
     <header>
       <NotebookPen size={17} />
       <strong id="note-dialog-label">
@@ -156,7 +184,7 @@
             ? 'Cited evidence'
             : 'Research note'}
       </strong>
-      <button class="icon" type="button" aria-label="Close note" disabled={saving} onclick={onclose}>
+      <button class="icon" type="button" aria-label="Close note" disabled={saving} onclick={discard}>
         <X size={18} />
       </button>
     </header>
@@ -189,7 +217,11 @@
                 navigate(
                   'source',
                   current!.source_id!,
-                  current!.locator || (current?.source_page ? 'Page ' + current.source_page : undefined),
+                  current!.source_anchor
+                    ? encodeAnchor(current!.source_anchor)
+                    : current?.source_page
+                      ? 'Page ' + current.source_page
+                      : current?.locator,
                   project_id
                 )
               }}
@@ -197,11 +229,24 @@
               <FileText size={14} />Open source
             </button>
           {/if}
+          {#if !readonly && !historical}
+            <EntityTags kind="note" id={current.id} text={current.body || current.quote} />
+            {#if current.source_id && project_id}<button
+                type="button"
+                class="plain"
+                onclick={() => {
+                  onclose()
+                  followUp(project_id!, current!.source_id!, current!.title, undefined, current)
+                }}
+              >
+                Schedule follow-up
+              </button>{/if}
+          {/if}
           {#if current.quote}<blockquote>{current.quote}</blockquote>{/if}
           {#if current.body}<h3>Personal notes</h3>
-            <p>{current.body}</p>{/if}
+            <p><EntityText text={current.body} id={current.id} kind="note" /></p>{/if}
           {#if current.summary}<h3>AI summary</h3>
-            <p>{current.summary}</p>{/if}
+            <p><EntityText text={current.summary} id={current.id} kind="note" /></p>{/if}
           {#if current.attachment}
             <button
               type="button"
@@ -293,8 +338,11 @@
           Page or section<input maxlength="2000" bind:value={locator} placeholder="Page 42, chapter 3…" />
         </label>
         <label>
-          Personal notes<textarea rows="4" bind:value={body} placeholder="What does this tell you?"
-          ></textarea>
+          Personal notes<textarea
+            {@attach fromAction(mentions)}
+            rows="4"
+            bind:value={body}
+            placeholder="What does this tell you?"></textarea>
         </label>
         {#if summary}<label>AI summary<textarea rows="4" bind:value={summary}></textarea></label>{/if}
         <label>Tags<input bind:value={tags} placeholder="Separate tags with commas" /></label>
@@ -309,6 +357,7 @@
               onclick={() => {
                 selectedFile = undefined
                 attachment = null
+                record()
               }}
             >
               <X size={15} />
@@ -327,7 +376,7 @@
     {#if error}<p class="error" role="alert">{error}</p>{/if}
     <footer>
       {#if editing}
-        <button type="button" class="secondary" disabled={saving} onclick={onclose}>Cancel</button>
+        <button type="button" class="secondary" disabled={saving} onclick={discard}>Cancel</button>
         <button class="primary" disabled={saving || !title.trim() || (!document_id && !project_id)}>
           {saving ? 'Saving…' : 'Save note'}
         </button>
@@ -368,7 +417,7 @@
             <Quote size={14} /> Insert citation
           </button>
         {:else}
-          <button type="button" class="primary" onclick={onclose}>Done</button>
+          <button type="button" class="primary" onclick={discard}>Done</button>
         {/if}
       {/if}
     </footer>

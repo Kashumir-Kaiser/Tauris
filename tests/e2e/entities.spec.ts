@@ -1,0 +1,87 @@
+import { expect, test, type Page } from '@playwright/test'
+import { call } from './api'
+
+const button = (page: Page, name: string) => page.getByRole('button', { name, exact: true })
+const code = () => 'T' + crypto.randomUUID().slice(0, 7).toUpperCase()
+
+test('create and find a financial entity, complete a mention and filter related deadlines', async ({
+  page
+}) => {
+  const symbol = code(),
+    name = 'Equity ' + symbol,
+    alias = 'Alias' + symbol
+  await page.goto('/')
+  await button(page, 'Entities').click()
+  await button(page, 'New entity').click()
+  const dialog = page.getByRole('dialog', { name: 'New entity' })
+  await dialog.getByLabel('Entity name').fill(name)
+  await dialog.getByLabel('Symbol').fill(symbol)
+  await dialog.getByLabel('Exchange').fill('NASDAQ')
+  await dialog.getByLabel('Aliases').fill(alias)
+  await dialog.getByLabel('Project').selectOption('personal')
+  await button(page, 'Create entity').click()
+  await expect(page.getByRole('heading', { name })).toBeVisible()
+  await expect(page).toHaveURL(/#entity\//)
+  await page.getByTitle('New deadline (N)').click()
+  const title = page.getByLabel('Deadline title')
+  await title.fill('Review $' + symbol.slice(0, -1))
+  await expect(page.getByRole('option', { name: new RegExp(symbol) })).toBeVisible()
+  await title.press('Enter')
+  const expected = 'Review $NASDAQ:' + symbol
+  await expect(title).toHaveValue(expected + ' ')
+  await page.getByLabel('Due date').fill('2099-02-24')
+  await button(page, 'Create deadline').click()
+  await expect(page.getByRole('dialog')).toHaveCount(0)
+  await page.keyboard.press('Control+k')
+  const search = page.getByRole('dialog', { name: 'Search workspace' })
+  await search.getByRole('searchbox').fill(alias)
+  await search.getByText(name, { exact: true }).click()
+  const activity = page.getByRole('region', { name: 'Research activity' })
+  await activity.getByLabel('Item type').selectOption('deadline')
+  await activity.getByLabel('Status').selectOption('completed')
+  await expect(activity.getByText('No activity matches these filters.')).toBeVisible()
+  await activity.getByLabel('Status').selectOption('open')
+  await expect(activity.locator('strong').filter({ hasText: expected })).toBeVisible()
+  await expect(page.getByRole('complementary').getByText(expected, { exact: true })).toBeVisible()
+  await button(page, 'All entities').click()
+  await page.getByLabel('Search entities').fill(alias)
+  await button(page, 'Open entity ' + name).click()
+  await button(page, 'Edit entity').click()
+  await page.getByLabel('Entity name').fill(name + ' revised')
+  await button(page, 'Save changes').click()
+  await expect(page.getByRole('heading', { name: name + ' revised' })).toBeVisible()
+})
+
+test('manual tags connect a sheet to an entity, with optional project map visibility', async ({ page }) => {
+  await page.goto('/')
+  const symbol = code(),
+    name = 'Industry ' + symbol
+  const { id: project_id } = await call(page, 'save_project', { name: 'Markets ' + symbol, color: '#17694b' })
+  const { id } = await call(page, 'create_entity', { kind: 'sector', name, project_id })
+  const sheet = await call(page, 'create_sheet', { title: 'Forecast ' + symbol, project_id, cells: {} })
+  await page.goto('/?entities#entity/' + id)
+  await button(page, 'Tag item').click()
+  const picker = page.getByRole('dialog', { name: 'Tag item' })
+  await picker.getByRole('searchbox').fill(sheet.title)
+  await picker.getByText(sheet.title, { exact: true }).click()
+  await expect(page.getByText(sheet.title, { exact: true })).toBeVisible()
+  await page.setViewportSize({ width: 390, height: 844 })
+  expect(await page.locator('.pane').evaluate((e) => e.scrollWidth - e.clientWidth)).toBe(0)
+  await page.setViewportSize({ width: 1280, height: 800 })
+  await page.goto('/?entitymap#project/' + project_id)
+  await page
+    .getByRole('navigation', { name: 'Project views' })
+    .getByRole('button', { name: 'Map', exact: true })
+    .click()
+  const card = button(page, 'Entity · ' + name)
+  await expect(card).toBeVisible()
+  await button(page, 'Map filters').click()
+  await page.getByLabel('Show entities').uncheck()
+  await button(page, 'Done').click()
+  await expect(card).toHaveCount(0)
+  await expect(button(page, 'Sheet · ' + sheet.title)).toBeVisible()
+  await button(page, 'Map filters').click()
+  await button(page, 'Clear filters').click()
+  await button(page, 'Done').click()
+  await expect(card).toBeVisible()
+})

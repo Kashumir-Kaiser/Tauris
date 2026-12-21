@@ -68,15 +68,34 @@ fn receive(stream: &mut TcpStream, secret: &str, store: &Store) -> Result<Value>
         "read_document" => Some(("document", &result["id"])),
         "get_issue_context" | "create_issue" | "reply_to_issue" => Some(("issue", &result["id"])),
         "read_project" => Some(("project", &result["project"]["id"])),
-        "import_source" | "read_source" => Some(("source", &result["id"])),
+        "create_entity" => Some(("entity", &result["id"])),
+        "get_entity_context" => Some(("entity", &result["entity"]["id"])),
+        "get_evidence" | "save_research_note" => Some(("note", &result["id"])),
+        "import_source" | "read_source" | "get_source_passage" => Some(("source", &result["id"])),
         "create_sheet" | "read_sheet" => Some(("sheet", &result["id"])),
         _ => None,
     };
     if let Some((kind, Value::String(id))) = target {
-        let url = match std::env::var("TAURIS_WEB_ORIGIN") {
+        let mut url = match std::env::var("TAURIS_WEB_ORIGIN") {
             Ok(origin) => format!("{origin}/#{kind}/{id}"),
             _ => format!("tauris://{kind}/{id}"),
         };
+        if kind == "source" {
+            let anchor = if action == "get_source_passage" {
+                &result["source_anchor"]
+            } else {
+                &result["pages"][0]
+            };
+            if anchor["page"].as_u64().is_some() {
+                let fields = ["page", "paragraph", "start", "end", "start_ms", "end_ms"]
+                    .into_iter()
+                    .filter_map(|key| anchor[key].as_u64().map(|v| format!("{key}={v}")))
+                    .collect::<Vec<_>>()
+                    .join("&");
+                url.push('?');
+                url.push_str(&fields);
+            }
+        }
         result["workspace_url"] = json!(url);
     }
     Ok(result)

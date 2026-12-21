@@ -17,6 +17,7 @@
   } from './icons'
   import More from '@lucide/svelte/icons/ellipsis'
   import Pin from '@lucide/svelte/icons/pin'
+  import Tag from '@lucide/svelte/icons/tag'
   import SheetIcon from '@lucide/svelte/icons/sheet'
   import mark from './mark.svg'
   import type { Project } from './api'
@@ -28,7 +29,8 @@
     { label: 'Projects', icon: Folder },
     { label: 'Documents', icon: Files },
     { label: 'Sheets', icon: SheetIcon },
-    { label: 'Research', icon: BookOpen }
+    { label: 'Research', icon: BookOpen },
+    { label: 'Entities', icon: Tag }
   ] as const
   const secondary = [
     { label: 'Archive', icon: Archive },
@@ -487,7 +489,8 @@
       opacity: 1;
     }
   }
-  @media (max-height: 519px) {
+  /* Reserve two rows for ChatGPT focus and its clear button on the icon rail. */
+  @media (max-height: 559px) {
     .sidebar {
       --nav-row: 28px;
       padding-bottom: 4px;
@@ -507,7 +510,7 @@
       height: 28px;
     }
   }
-  @media (max-height: 439px) {
+  @media (max-height: 459px) {
     .sidebar {
       --nav-row: 26px;
     }
@@ -521,7 +524,7 @@
       margin-top: auto;
     }
   }
-  @media (max-height: 380px) {
+  @media (max-height: 399px) {
     .sidebar {
       --nav-row: 24px;
     }
@@ -532,7 +535,7 @@
       display: none;
     }
   }
-  @media (max-height: 320px) {
+  @media (max-height: 359px) {
     .sidebar {
       --nav-row: 20px;
     }

@@ -30,8 +30,17 @@ Use **Library → Upload files**. Keep the app open while it builds a local sear
 | PowerPoint (.pptx) | Slide text, speaker notes and embedded pictures. OCR is available per picture. For exact layout, upload a PDF export and link it to the deck through **Connections**. |
 | PNG and JPEG | View the picture or run OCR on demand. |
 | EPUB, Markdown and plain text | Search extracted chapters or sections. |
+| Transcripts | Upload SRT or WebVTT (.vtt), or use **Paste transcript** for plain or timed text. Keep speaker names and timecodes to preserve them on notes. |
 | Other files | Keep a local attachment for reference. Text extraction depends on the format. |
 | Research URLs | **Add link** saves a bookmark. Add your notes or quotations, then use **Attach file** for a searchable offline PDF. Tauris never fetches the article automatically. |
+
+**Read and write side by side**
+
+1. Open **Research → Library**, choose a project and open a source. Drag the divider or focus it and use the arrow keys. On narrow screens, switch between **Source**, **Notes** and **Draft**.
+2. Select text in the source if you want to quote it. In **Notes**, choose a note type and write a thought. Press **Ctrl/Cmd + Enter** to save. Each note records its creation time. Select its location to return to the page, paragraph or transcript cue. **Copy link to passage** gives you a local Tauris link.
+3. Choose **Follow-up** to schedule a linked deadline. Use **Cite in draft** on a saved note to insert its citation into a new or existing project document.
+
+Paragraph numbers count nonempty lines of extracted text. They can differ from the printed paragraphs of a multicolumn filing. For a precise citation, select the actual words and check them against the PDF. A transcript needs timecodes in the supplied text to show the time of the call.
 
 Files can be up to 256 MiB each. Larger books may need splitting at 25,000 pages, 256 KiB of text per page or 128 MiB of text per source. Keep an original copy of your files. Local English OCR runs only when requested, and the result is labeled. Verify extracted figures and quotations against the original. ChatGPT can also look at a picture or page on request through [MCP](MCP.md#work-on-a-highlight). Its interpretation can be saved in a linked note.
 
@@ -40,6 +49,13 @@ Files can be up to 256 MiB each. Larger books may need splitting at 25,000 pages
 1. Select text or a figure in a document, or a cell range in a sheet. Choose **Add issue** or use **Ctrl/Cmd + Alt + M** in the document. Describe what needs checking. Use **Add context** to point to supporting work, then **Create issue**.
 2. Choose **Focus for ChatGPT** and ask about the highlighted problem. Focus stays set until you change it or clear it in the sidebar. It gives ChatGPT a starting point when you ask. It does not send a message or limit access to that project.
 3. Read the discussion and any suggested edit. Accept or reject changes in Tauris. Mark the issue resolved separately when satisfied. If the selection has changed, compare **Saved context** with the current text or cells, choose **Reattach**, and request a new suggestion.
+
+## Financial entities
+
+1. Type `$AAPL` or `@FedRate` in a new note to start tracking it immediately. New uppercase symbols become tickers and new named tags become topics. To add details or create a different category, choose **Entities → New entity**. Add a ticker, sector, macro indicator, counterparty or topic. For a ticker, enter its symbol and optionally its exchange. Add aliases to recognize other names.
+2. Type `$AAPL` or `@Inflation` in a draft, note or deadline. Pick a suggestion with the arrow keys and **Enter**. In a draft, **@** also lists citations. Use `$NASDAQ:AAPL` to distinguish exchanges or `@{Federal funds rate}` for a full name. Plain names and aliases suggest tags for you to confirm. Use **Tag item** on the entity page to link existing work.
+3. Press **Ctrl + K** and search by symbol, alias or name. Open the entity to review deadlines and research activity across projects. Filter by project or item type, then by status where available. Follow a passage or **Original source** to check the evidence.
+4. Choose **Connections → Add to project** to include an entity on a project map. Use **Map filters → Show entities** to hide or restore entity cards without removing links.
 
 ## Plan and write
 
@@ -106,11 +122,28 @@ Use **Send test** to check delivery. Focus settings can silence alerts. A sleepi
 
 Protect the workspace and backups with your OS account and disk encryption. Tauris stores files without application-level encryption. Never share `bridge.json` or expose the local browser port publicly.
 
-1. Choose **Back up now**. Copy the entire dated folder from `backups/`, including `tauris.db`, `attachments/` and `manifest.json`.
-2. Place it in the destination workspace’s `backups/` directory. If the original database cannot open, use a new empty workspace via `TAURIS_DATA_DIR`. Keep the damaged copy until you verify recovery.
-3. Start Tauris. In **Settings → Restore points**, select **Restore** for a trusted snapshot. Tauris verifies the database and attachments, backs up your current workspace and disables MCP. Check a draft, citation and attachment before reconnecting.
+### Find a saved version
 
-Tauris makes a safety copy before upgrading an older workspace. Automatic backups include project layouts, source attachments, indexed passages and issue threads. Tauris backs up saved work daily while active. It keeps the latest seven automatic backups, one per week for four weeks and one per month for six months. Manual, pre-restore and secondary copies stay available independently.
+1. Choose **Settings → Recovery → View history**. Pick a save or enter a local date and time. Times include the selected second. The save number identifies the order of commits, even if your system clock changes.
+2. Choose **Preview** to reconstruct a private copy and verify its database, relationships and attachments. **Snapshots** lists complete backups. Verification needs free space for a working copy.
+3. For an individual note, sheet or draft, find its title and choose **Recover item**. Tauris saves a new revision, or a separate copy in Personal if the item is gone. A concurrent edit stops the restore. If a related source is missing, restore the workspace together.
+4. **Restore workspace** takes a safety snapshot, starts a new history and disables MCP. Reopen other windows before editing. Check your work before reconnecting. Earlier histories remain available in the history menu.
+
+**ChatGPT activity** shows completed writes for about 30 days. Filter by the group ID to see related steps. **Before step** previews the version directly before that action while it is in recovery history. Ask ChatGPT to check the receipts and retry any uncertain operation using its original ID and inputs. Tauris can recover only the work it received.
+
+### After a power failure
+
+Tauris commits saved work to local SQLite. A background worker normally copies recent changes into a separate recovery history every two seconds. **Backup pending** indicates that a copy is behind. Use the refresh button to retry. Keep the app open for mirroring. Recovery from a corrupt database is limited to the last usable independent copy.
+
+While editing, Tauris also checkpoints unfinished text and active cells locally. Reopen the same browser profile or installed app to review drafts. Check a draft before applying it or saving a separate copy. A sudden shutdown can lose uncommitted keystrokes. Clearing browser or WebView data removes these draft checkpoints.
+
+If the database cannot open, Tauris starts in **Workspace recovery**. Verify a point, restore it, then restart. Original database files are kept under a separate `damaged-…` folder. To force this screen, quit Tauris and set `TAURIS_RECOVERY=1` for one launch only.
+
+### Keep an independent copy
+
+- **Back up now** produces a portable folder under `backups/`. Copy the whole dated folder, including `tauris.db`, `attachments/` and `manifest.json`. Restore a trusted copy from the destination's `backups/` directory.
+- Choose an existing second-drive folder with `TAURIS_BACKUP_DIR` before launching. It receives complete backups and a separate `history/` folder. If the first drive fails, copy `history/` into a fresh workspace before startup, or use a dated snapshot. A disconnected mirror retries while Tauris is running. Leave extra space for queued changes during extended outages.
+- Tauris retains at least seven days of individual saves while history is active. Daily snapshots keep the latest seven, plus one per week for four weeks and one per month for six months. Manual, pre-upgrade, pre-restore and mirrored snapshots remain separate. A verified local backup precedes each database upgrade.
 
 ## Packaged builds
 
@@ -131,7 +164,8 @@ Set variables before launch. For example, `TAURIS_PORT=4000 ./tauris.sh start` c
 | Variable | Purpose |
 | --- | --- |
 | `TAURIS_DATA_DIR` | Workspace directory. Give the MCP adapter the same absolute path. |
-| `TAURIS_BACKUP_DIR` | Existing absolute directory for extra manual and automatic copies. Prefer a separate drive. |
+| `TAURIS_BACKUP_DIR` | Existing absolute directory for snapshots and recovery history. Prefer a separate drive. |
+| `TAURIS_RECOVERY` | Set to `1` to force recovery mode for this launch. |
 | `TAURIS_PORT` | Browser port on `127.0.0.1`, default `3210`. |
 | `TAURIS_DIST` | Browser asset directory containing the built `index.html`. |
 | `CHROMIUM_PATH` | Browser executable for tests. |
@@ -148,7 +182,7 @@ Run from the project folder. The launcher isolates test data and ignores configu
 | `./tauris.sh test browser` | Browser workflows and contrast |
 | `./tauris.sh test desktop` | Desktop Rust checks and tests |
 | `./tauris.sh test native` | Linux desktop smoke test |
-| `./tauris.sh test perf` | Optimized startup queries, 10,000 deadlines, 50,000 notes and a 30,000-word draft, plus 10,000 project items, 50,000 links and 100,000 indexed pages |
+| `./tauris.sh test perf` | Startup, 10,000 deadlines, 50,000 notes, a 30,000-word draft, 10,000 project items, 50,000 links, 100,000 indexed pages and 10,000 financial entities |
 | `TAURIS_PERF_QUICK=1 ./tauris.sh test perf` | Smaller benchmark dataset |
 
 The Linux smoke test needs the desktop prerequisites, Xvfb, xauth, D-Bus, xdotool, ImageMagick, Tesseract with English data and Python 3.

@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onMount, tick, untrack } from 'svelte'
   import { call, fail, notify, type Deadline } from '../api'
+  import { createCheckpoint } from '../checkpoints'
   import { connections, type Item } from '../project'
   import { MessageSquareText } from '../icons'
   import More from '../editor/More.svelte'
@@ -76,7 +77,41 @@
   let title = $state(''),
     dirty = $state(false),
     inFlight: Promise<void> | undefined,
-    timer: number
+    timer: number,
+    maxWait: number | undefined
+  let checkpoint: ReturnType<typeof createCheckpoint> | undefined
+  function clearTimers() {
+    clearTimeout(timer)
+    clearTimeout(maxWait)
+    maxWait = undefined
+  }
+  // Preserve the formula bar or in-cell input without committing it. Escape
+  // still cancels the edit and removes its temporary recovery record.
+  function checkpointSheet() {
+    const snapshot = sheet
+    const pending = grid?.pendingCell()
+    if (!checkpoint || !snapshot) return
+    if (!pending && !dirty) {
+      void checkpoint.acknowledged()
+      return
+    }
+    checkpoint.schedule(() => {
+      const cells = pending
+        ? { ...snapshot.cells, [pending.key]: { ...snapshot.cells[pending.key], raw: pending.raw } }
+        : snapshot.cells
+      return {
+        revision: snapshot.revision,
+        data: {
+          title: snapshot.title,
+          cells,
+          widths: snapshot.widths,
+          deadline_id: snapshot.deadline_id,
+          active: pending?.key
+        }
+      }
+    })
+  }
+  $effect(checkpointSheet)
   let suggestions = $state.raw<Suggestion[]>([]),
     deadlines = $state.raw<(Deadline | Item)[]>([]),
     query = $state('')
@@ -142,6 +177,7 @@
   async function load() {
     try {
       const s = await call<Sheet>('get_sheet', { id })
+      checkpoint = createCheckpoint('sheet', id, s.title)
       displaySheet(s)
       await call('cache_sheet_values', { id, revision: s.revision, values: calculate(s.cells) })
     } catch (e) {
@@ -153,7 +189,9 @@
     sheet = { ...sheet, ...patch }
     dirty = true
     clearTimeout(timer)
-    timer = window.setTimeout(() => void save().catch(() => {}), 500)
+    const run = () => void save().catch(() => {})
+    timer = window.setTimeout(run, 500)
+    maxWait ??= window.setTimeout(run, 1600)
   }
   function nameChanged() {
     const next = title.trim() || persisted
@@ -168,6 +206,9 @@
     while (dirty && sheet) {
       const snapshot: Sheet = sheet
       try {
+        clearTimers()
+        checkpointSheet()
+        await checkpoint?.capture()
         const { title: name, revision, cells, widths, deadline_id } = snapshot
         const meta = await call<SheetMeta>('save_sheet', {
           id,
@@ -182,6 +223,7 @@
         persisted = base.title
         dirty = sheet !== snapshot
         sheet = dirty ? { ...sheet, revision: meta.revision, updated_at: meta.updated_at } : base
+        if (!dirty && !grid?.isEditing()) await checkpoint?.acknowledged()
         err = ''
       } catch (e) {
         if (!String(e).includes('Revision conflict') || retries++ >= 2) throw e
@@ -197,8 +239,8 @@
     }
   }
   async function save() {
-    clearTimeout(timer)
-    if (inFlight) await inFlight
+    clearTimers()
+    while (inFlight) await inFlight
     if (!dirty) return
     saving = true
     inFlight = drain()
@@ -222,7 +264,8 @@
     busy = true
     try {
       grid?.commit()
-      clearTimeout(timer)
+      clearTimers()
+      if (inFlight) await inFlight.catch(() => {})
       const { cells, widths, deadline_id } = sheet
       const s = await call<Sheet>('create_sheet', {
         title: sheet.title + ' copy',
@@ -233,6 +276,7 @@
         values: calculate(cells)
       })
       displaySheet(s)
+      await checkpoint?.acknowledged()
       onopen(s.id)
     } catch (e) {
       fail(e)
@@ -354,7 +398,8 @@
     window.addEventListener('beforeunload', guard)
     document.addEventListener('visibilitychange', hide)
     return () => {
-      clearTimeout(timer)
+      clearTimers()
+      checkpoint?.dispose()
       window.removeEventListener('beforeunload', guard)
       document.removeEventListener('visibilitychange', hide)
     }

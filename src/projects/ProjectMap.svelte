@@ -4,7 +4,7 @@
   import { Search, List, X, Plus } from '../icons'
   import Network from '@lucide/svelte/icons/network'
   import ListFilter from '@lucide/svelte/icons/list-filter'
-  import { names, kinds, keyOf, fromKey, toKey, detail, type Place } from './items'
+  import { plural, kinds, keyOf, fromKey, toKey, detail, type Place } from './items'
   import { neighborhood } from './layout'
   import Dialog from '../Dialog.svelte'
   import Glyph from './Glyph.svelte'
@@ -34,14 +34,20 @@
     group = $state(''),
     relation = $state(''),
     pinned = $state(false)
+  let entities = $state(true)
+  const hasEntities = $derived(data.items.some((item) => item.kind === 'entity'))
   let mode = $state('connections')
   const lookup = $derived(new Map(data.items.map((item) => [keyOf(item), item])))
   const groups = $derived([...new Set(data.items.map((i) => i.group || '').filter(Boolean))].sort())
   const selection = $derived(lookup.get(active))
-  const filtered = $derived(!!(kind || group || relation || pinned))
+  const filtered = $derived(!!(kind || group || relation || pinned || !entities))
   const edges = $derived(
     data.links
-      .filter((l) => !relation || l.manual === (relation === 'manual'))
+      .filter(
+        (l) =>
+          (entities || (l.from_kind !== 'entity' && l.to_kind !== 'entity')) &&
+          (!relation || l.manual === (relation === 'manual'))
+      )
       .map((e) => ({
         a: fromKey(e),
         b: toKey(e),
@@ -61,6 +67,7 @@
   const items = $derived.by(() => {
     const q = query.trim().toLowerCase()
     return data.items.filter((item) => {
+      if (!entities && item.kind === 'entity') return false
       if (neighborhoodKeys && !neighborhoodKeys.has(keyOf(item))) return false
       if ((pinned && !item.pinned) || (kind && kind !== item.kind) || (group && group !== item.group))
         return false
@@ -73,7 +80,7 @@
     return edges.filter((e) => included.has(e.a) && included.has(e.b))
   })
   const reset = $derived(
-    JSON.stringify([query, mode, relation, kind, group, pinned, depth, depth ? active : ''])
+    JSON.stringify([query, mode, relation, kind, group, pinned, entities, depth, depth ? active : ''])
   )
   function dismiss(event: KeyboardEvent) {
     if (
@@ -90,6 +97,7 @@
     query = ''
     kind = ''
     group = ''
+    entities = true
     pinned = false
     relation = ''
     depth = 0
@@ -230,9 +238,14 @@
   <Dialog title="Map filters" close={() => (menu = false)}>
     <div class="settings">
       <label>
-        Item type<select bind:value={kind}>
+        Item type<select
+          bind:value={kind}
+          onchange={(e) => {
+            if (e.currentTarget.value === 'entity') entities = true
+          }}
+        >
           <option value="">All types</option>{#each kinds as type}<option value={type}>
-              {names[type]}s
+              {plural(type)}
             </option>{/each}
         </select>
       </label>
@@ -252,6 +265,15 @@
           </option>
         </select>
       </label>
+      {#if hasEntities}<label class="pinned">
+          <input
+            type="checkbox"
+            bind:checked={entities}
+            onchange={(e) => {
+              if (!e.currentTarget.checked && kind === 'entity') kind = ''
+            }}
+          />Show entities
+        </label>{/if}
       <label class="pinned"><input type="checkbox" bind:checked={pinned} />Pinned only</label>
     </div>
     <footer>

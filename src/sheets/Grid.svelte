@@ -281,6 +281,9 @@
   export function isEditing() {
     return !!editing && draft !== (cell?.raw ?? '')
   }
+  export function pendingCell() {
+    return isEditing() ? { key: active, raw: draft } : undefined
+  }
   export function commit() {
     if (!editing) return
     if (isEditing()) edit({ [active]: { ...cell, raw: draft } })

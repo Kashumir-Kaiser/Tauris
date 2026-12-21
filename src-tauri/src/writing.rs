@@ -242,7 +242,16 @@ fn create_document(db: &Connection, args: &Value) -> Result<Value> {
         "INSERT INTO documents(id,title,project_id,word_target,updated_at) VALUES(?,?,?,?,?)",
         params![id, title, args["project_id"].as_str(), target, now()],
     )?;
-    initialize_draft(db, &id)?;
+    if args["content"].is_null() {
+        initialize_draft(db, &id)?;
+    } else {
+        save_document(
+            db,
+            &id,
+            &json!({"revision":0,"content":args["content"]}),
+            "user",
+        )?;
+    }
     get_document(db, &id)
 }
 
@@ -556,7 +565,7 @@ fn inspect_node(
             ensure!(
                 matches!(
                     kind,
-                    "document" | "sheet" | "deadline" | "note" | "source" | "issue"
+                    "document" | "sheet" | "deadline" | "note" | "source" | "issue" | "entity"
                 ),
                 "Unknown link type"
             );
@@ -757,42 +766,6 @@ fn snapshot(db: &Connection, evidence_id: &str) -> Result<Value> {
     Ok(serde_json::from_str(&body)?)
 }
 
-// A page-bound quotation must occur verbatim in the indexed passage. Keep
-// source-only references possible for images or handwritten transcripts.
-fn note_source(db: &Connection, args: &Value, note: &mut Value) -> Result<()> {
-    for field in ["source_id", "source_page"] {
-        if let Some(value) = args.get(field) {
-            note[field] = value.clone();
-        }
-    }
-    if note["source_page"].is_null() {
-        if !note["source_id"].is_null() {
-            required(note, "source_id")?;
-        }
-        return Ok(());
-    }
-    let id = required(note, "source_id")?;
-    let page = note["source_page"]
-        .as_i64()
-        .filter(|n| *n >= 1)
-        .context("Choose a source page starting at 1")?;
-    let quote = note["quote"].as_str().unwrap_or_default();
-    let (locator, found): (String, bool) = db
-        .prepare_cached(
-            "SELECT locator, instr(text,?3)>0 FROM source_pages WHERE id=?1 AND page=?2",
-        )?
-        .query_row(params![id, page, quote], |r| Ok((r.get(0)?, r.get(1)?)))
-        .context("Open and index this source page before citing it")?;
-    ensure!(
-        quote.is_empty() || found,
-        "Quote must match the source page exactly"
-    );
-    if note["locator"].as_str().is_none_or(|s| s.trim().is_empty()) {
-        note["locator"] = json!(locator);
-    }
-    Ok(())
-}
-
 fn save_note(db: &Connection, args: &Value, actor: &str) -> Result<Value> {
     let title = required(args, "title")?.trim();
     ensure!(title.chars().count() <= 500, "Use a shorter note title");
@@ -872,7 +845,7 @@ fn save_note(db: &Connection, args: &Value, actor: &str) -> Result<Value> {
         }
         note[key] = json!(value);
     }
-    note_source(db, args, &mut note)?;
+    crate::sources::anchors::save(db, args, &mut note)?;
     let mut details = String::new();
     for key in fields {
         details.push_str(note[key].as_str().unwrap_or_default());
@@ -934,6 +907,7 @@ fn save_note(db: &Connection, args: &Value, actor: &str) -> Result<Value> {
             note["locator"].as_str().unwrap_or_default(),
         )?;
     }
+    crate::sources::anchors::scrub(&mut note);
     Ok(note)
 }
 
@@ -970,6 +944,12 @@ fn notes(db: &Connection, id: Option<&str>, args: &Value, unbounded: bool) -> Re
     };
     let project = args["project_id"].as_str();
     let note_id = args["id"].as_str();
+    let source = args["source_id"].as_str();
+    let filter_source = if source.is_some() {
+        "AND json_extract(e.snapshot,'$.source_id')=?5"
+    } else {
+        ""
+    };
     let selected = if note_id.is_some() { "AND n.id=?4" } else { "" };
     let membership = if project.is_some() {
         "AND n.id IN (SELECT item_id FROM project_items WHERE project_id=?3 AND kind='note')"
@@ -980,18 +960,27 @@ fn notes(db: &Connection, id: Option<&str>, args: &Value, unbounded: bool) -> Re
         "SELECT e.snapshot,n.document_id,n.deadline_id,n.project_id
          FROM research_notes n JOIN evidence_revisions e ON e.id=n.evidence_id
          LEFT JOIN deadlines d ON d.id=n.deadline_id
-         WHERE d.status IS NOT 'trashed' {scope} {matching} {membership} {selected}
-         ORDER BY n.updated_at DESC, n.seq DESC LIMIT ?5 OFFSET ?6"
+         WHERE d.status IS NOT 'trashed' {scope} {matching} {membership} {selected} {filter_source}
+         ORDER BY n.updated_at DESC, n.seq DESC LIMIT ?6 OFFSET ?7"
     ))?;
     let rows = stmt.query_map(
-        params![id, tokens, project, note_id, limit, offset],
+        params![id, tokens, project, note_id, source, limit, offset],
         note_row,
     )?;
-    Ok(Value::Array(rows.collect::<rusqlite::Result<Vec<_>>>()?))
+    let mut rows = rows.collect::<rusqlite::Result<Vec<_>>>()?;
+    for row in &mut rows {
+        if unbounded {
+            crate::sources::anchors::scrub(row);
+        } else {
+            crate::sources::anchors::resolve(db, row)?;
+        }
+    }
+    Ok(Value::Array(rows))
 }
 
 fn evidence(db: &Connection, evidence_id: &str) -> Result<Value> {
     let mut note = snapshot(db, evidence_id)?;
+    crate::sources::anchors::resolve(db, &mut note)?;
     let mut stmt=db.prepare_cached(
         "SELECT d.id,d.title,b.block_id,d.deadline_id FROM citations c JOIN document_blocks b ON b.version=c.block_version
           JOIN draft_fts f ON f.rowid=b.version JOIN documents d ON d.id=b.document_id
@@ -1045,9 +1034,11 @@ fn trail(db: &Connection, id: &str) -> Result<Value> {
     let mut rows = stmt.query([id])?;
     let mut citations = vec![];
     while let Some(row) = rows.next()? {
+        let mut proof: Value = serde_json::from_str(row.get_ref(3)?.as_str()?)?;
+        crate::sources::anchors::scrub(&mut proof);
         citations.push(json!({
             "block_id":row.get::<_,String>(0)?,"evidence_id":row.get::<_,String>(1)?,
-            "passage":row.get::<_,String>(2)?,"evidence":serde_json::from_str::<Value>(row.get_ref(3)?.as_str()?)?
+            "passage":row.get::<_,String>(2)?,"evidence":proof
         }));
     }
     let mut stmt = db.prepare_cached(
@@ -1214,7 +1205,7 @@ fn proposal_blocks(db: &Connection, text: &str) -> Result<Vec<Value>> {
 
 // ProseMirror counts UTF-16 code units, not UTF-8 bytes. Reject a split
 // surrogate, invalid selection, or a replacement spanning an inline atom.
-fn byte_at(text: &str, offset: i64) -> Result<usize> {
+pub(crate) fn byte_at(text: &str, offset: i64) -> Result<usize> {
     let mut units = 0;
     for (byte, ch) in text.char_indices() {
         if units == offset {
@@ -1498,6 +1489,7 @@ pub fn handle(db: &Connection, action: &str, args: &Value, actor: &str) -> Resul
                     | "create_document"
                     | "read_document"
                     | "search_research"
+                    | "list_source_notes"
                     | "propose_document_edit"
                     | "get_evidence"
                     | "get_research_trail"
@@ -1506,8 +1498,12 @@ pub fn handle(db: &Connection, action: &str, args: &Value, actor: &str) -> Resul
         );
     }
     match action {
-        "create_document" => return create_document(db, args),
+        "create_document" if actor == "user" => return create_document(db, args),
         "save_research_note" => return save_note(db, args, actor),
+        "list_source_notes" => {
+            required(args, "source_id")?;
+            return notes(db, document_id(args)?, args, false);
+        }
         "list_notes" | "search_research" => return notes(db, document_id(args)?, args, false),
         "get_evidence" => {
             let evidence_id = required(args, "evidence_id")?;

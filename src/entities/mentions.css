@@ -1,0 +1,49 @@
+.entity-suggestions {
+  position: fixed;
+  z-index: 300;
+  display: grid;
+  gap: 2px;
+  width: min(326px, calc(100vw - 12px));
+  padding: 4px;
+  max-height: min(34dvh, 224px);
+  overflow: auto;
+  overscroll-behavior: contain;
+  border: 1px solid var(--control-border);
+  background: var(--surface);
+  color: var(--ink);
+  border-radius: var(--radius);
+  box-shadow: 0 6px 26px #132c2630;
+  font:
+    13px/1.5 Inter,
+    system-ui,
+    sans-serif;
+}
+.entity-suggestions button {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  min-width: 0;
+  text-align: left;
+  padding: 6px 8px;
+  border-radius: 4px;
+}
+.entity-suggestions button[aria-selected='true'] {
+  background: var(--tint);
+}
+.entity-suggestions button:hover {
+  background: var(--hover);
+}
+.entity-suggestions strong,
+.entity-suggestions span {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.entity-suggestions strong {
+  font-weight: 560;
+  color: var(--accent);
+}
+.entity-suggestions span {
+  font-size: 12px;
+  color: var(--muted);
+}

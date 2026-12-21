@@ -1,5 +1,7 @@
 <script lang="ts">
   import { onMount, tick, untrack } from 'svelte'
+  import { createCheckpoint } from './checkpoints'
+  import { entitySuggestions } from './editor/entitySuggestions'
   import { Editor } from '@tiptap/core'
   import {
     ArrowLeft,
@@ -52,6 +54,8 @@
 
   let {
     deadline,
+    embedded = false,
+    onready,
     issueId,
     projectId,
     locator,
@@ -68,6 +72,8 @@
     onopen
   }: {
     deadline: Deadline
+    embedded?: boolean
+    onready?: () => void
     issueId?: string
     projectId?: string
     locator?: string
@@ -86,6 +92,8 @@
   type Menu = 'link' | 'block' | 'cite'
   type Panel = 'notes' | 'suggestions' | 'history' | 'issues'
   const deadline_id = untrack(() => deadline.id)
+  const checkpoint = untrack(() => createCheckpoint('document', deadline.id, deadline.title))
+  let entities: ReturnType<typeof entitySuggestions> | undefined
   const cursorKey = 'tauris-cursor-' + deadline_id
   let container: HTMLDivElement
   let paper: HTMLDivElement
@@ -265,8 +273,8 @@
   }
 
   onMount(() => {
-    panel = pane.clientWidth > 825 || initialNote ? 'notes' : null
-    showOutline = pane.clientWidth >= 1180
+    panel = (!embedded && pane.clientWidth > 825) || initialNote ? 'notes' : null
+    showOutline = !embedded && pane.clientWidth >= 1180
     call<Draft>('read_document', { deadline_id })
       .then((draft) => {
         if (disposed) return
@@ -300,6 +308,7 @@
             },
             handleKeyDown(view, e) {
               if (e.isComposing) return false
+              if (entities?.keydown(e)) return true
               const element = e.target as HTMLElement
               if (element.dataset.target && ['Enter', ' '].includes(e.key)) {
                 followItem(element)
@@ -360,6 +369,8 @@
           }
         })
         editor = instance
+        entities = entitySuggestions(instance)
+        onready?.()
         baseline = snapshot(instance.state.doc).nodes
         words = draft.word_count
         revision = draft.revision
@@ -411,6 +422,7 @@
       window.removeEventListener('beforeunload', beforeUnload)
       document.removeEventListener('visibilitychange', onHide)
       clearTimers()
+      checkpoint.dispose()
       editor?.destroy()
       if (focusMode) onfocus?.(false)
     }
@@ -505,6 +517,7 @@
   }
   function scheduleSave() {
     dirty = true
+    checkpoint.schedule(() => ({ revision, data: editor!.getJSON() }))
     const save = () => {
       void saveOnce().catch(fail)
     }
@@ -522,13 +535,17 @@
         clearTimers()
         const doc = editor.state.doc
         const { nodes, blocks, order } = snapshot(doc, baseline)
+        await checkpoint.capture()
         const ack = await call<Draft>('save_document', { deadline_id, revision, blocks, order })
         revision = ack.revision
         words = ack.word_count
         baseline = nodes
         dirty = editor.state.doc !== doc
         saveError = ''
-        if (!dirty) count(editor)
+        if (!dirty) {
+          count(editor)
+          await checkpoint.acknowledged()
+        }
       }
     } catch (e) {
       saveError = String(e)
@@ -615,6 +632,11 @@
       .querySelector<HTMLElement>('[data-id="' + CSS.escape(id) + '"]')
       ?.scrollIntoView({ block: 'center', behavior: 'instant' })
   }
+  export function insertCitation(note: Note) {
+    if (!editor || busy || editor.isActive('codeBlock')) return false
+    cite(note)
+    return true
+  }
   function cite(note: Note) {
     evidence = undefined
     if (!editor || busy) return
@@ -651,6 +673,7 @@
       words = latest.word_count
       count(editor)
       dirty = false
+      await checkpoint.acknowledged()
       saveError = ''
     } catch (e) {
       fail(e)
@@ -767,14 +790,26 @@
 
 <div class="draft" bind:this={pane}>
   <header class="draft-top">
-    <button class="icon mobile-menu" title="Open navigation" aria-label="Open navigation" onclick={onmenu}>
-      <PanelLeft size={18} />
+    {#if !embedded}<button
+        class="icon mobile-menu"
+        title="Open navigation"
+        aria-label="Open navigation"
+        onclick={onmenu}
+      >
+        <PanelLeft size={18} />
+      </button>
+    {/if}<button
+      class="icon"
+      aria-label={embedded ? 'Switch document' : 'Back'}
+      title={embedded ? 'Switch document' : 'Back'}
+      onclick={onback}
+    >
+      <ArrowLeft size={18} />
     </button>
-    <button class="icon" aria-label="Back" title="Back" onclick={onback}><ArrowLeft size={18} /></button>
     <button
       class="draft-title"
-      aria-label={deadline.due_local ? undefined : 'Edit document'}
-      title={deadline.due_local ? 'Edit deadline' : 'Edit document'}
+      aria-label={embedded ? 'Open full document' : deadline.due_local ? undefined : 'Edit document'}
+      title={embedded ? 'Open full document' : deadline.due_local ? 'Edit deadline' : 'Edit document'}
       onclick={onedit}
     >
       <strong>{deadline.title}</strong>
@@ -783,7 +818,7 @@
     <span class={['save-state', { failed: !!saveError }]} aria-live="polite">
       {#if saveError}Save failed{:else if saving || dirty}Saving…{:else if editor}<CheckCheck
           size={15}
-        /><span>Saved</span>{:else}Loading…{/if}
+        /><span>Saved locally</span>{:else}Loading…{/if}
     </span>
     <div class="flex-fill"></div>
     {#if !focusMode}
@@ -821,15 +856,15 @@
         <NotebookText size={16} /><span>Research</span>
       </button>
     {/if}
-    <button
-      type="button"
-      class="icon"
-      aria-label={deadline.due_local ? 'Sheets for this deadline' : 'Sheets'}
-      title={deadline.due_local ? 'Sheets for this deadline' : 'Sheets'}
-      onclick={onsheets}
-    >
-      <Sheet size={17} />
-    </button>
+    {#if !embedded}<button
+        type="button"
+        class="icon"
+        aria-label={deadline.due_local ? 'Sheets for this deadline' : 'Sheets'}
+        title={deadline.due_local ? 'Sheets for this deadline' : 'Sheets'}
+        onclick={onsheets}
+      >
+        <Sheet size={17} />
+      </button>{/if}
     <div class="export">
       <button
         bind:this={exportButton}
@@ -941,11 +976,12 @@
     {/if}
     <div class="paper-scroll" bind:this={paper}>
       <div class="paper">
-        <button class="edit-due" onclick={onedit}>
-          {#if deadline.due_local}<CalendarDays size={13} /> Due {due}{:else}Edit document{/if}<PenLine
-            size={13}
-          />
-        </button>
+        {#if !embedded}<button class="edit-due" onclick={onedit}>
+            {#if deadline.due_local}<CalendarDays size={13} /> Due {due}{:else}Edit document{/if}<PenLine
+              size={13}
+            />
+          </button>
+        {/if}
         <h1>{deadline.title}</h1>
         {#if loadError}<p role="alert">{loadError}</p>{/if}
         <div bind:this={container}></div>
@@ -1057,6 +1093,7 @@
     {editor}
     mode={menu}
     onlink={openPicker}
+    onentity={(id, label) => linkItem({ id, label, kind: 'entity' })}
     onissue={() => void issuePanel?.create()}
     onfigure={() => (showFigure = true)}
     deadlineId={deadline_id}

@@ -193,3 +193,32 @@ for (const theme of ['dark', 'light'] as const) {
     }
   })
 }
+
+for (const theme of ['dark', 'light'] as const) {
+  test(theme + ' research, automatic backlinks and recovery history stay readable', async ({ page }) => {
+    await page.goto('/')
+    await call(page, 'set_preferences', { theme })
+    await page.reload()
+    const button = (name: string) => page.getByRole('button', { name, exact: true })
+    await button('Research').click()
+    await button('Library').click()
+    await button('Paste transcript').click()
+    const symbol = 'TRUS' + crypto.randomUUID().slice(0, 6).toUpperCase()
+    await page.getByLabel('Transcript title').fill('Investor call ' + symbol)
+    await page.getByLabel('Transcript text').fill('00:01:52 CFO: Sales grew 8% at ' + symbol + '.')
+    await button('Save transcript').click()
+    await expect(page.locator('.words')).toContainText(symbol)
+    await page.getByLabel('Quick note').fill('Reconcile $' + symbol + ' sales with the filing.')
+    await button('Add note').click()
+    const tagged = page.locator('.notes article').getByRole('button', { name: '$' + symbol, exact: true })
+    await expect(tagged).toBeVisible()
+    await checkContrast(page, 'reading and notebook')
+    await tagged.click()
+    await expect(page.getByRole('region', { name: 'Research activity' })).toBeVisible()
+    await checkContrast(page, 'entity activity')
+    await button('Settings').click()
+    await button('View history').click()
+    await expect(button('Preview').first()).toBeVisible()
+    await checkContrast(page, 'recovery')
+  })
+}

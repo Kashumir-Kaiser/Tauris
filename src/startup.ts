@@ -21,6 +21,9 @@ export type TodayData = {
 }
 
 export type Bootstrap = {
+  recovery_only?: boolean
+  workspace_id: string
+  workspace_epoch: string
   projects: Project[]
   focus: { kind: string; id: string; title: string } | null
   theme: Theme | null

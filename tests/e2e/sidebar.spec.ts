@@ -48,12 +48,22 @@ test('project shortcuts fit around fixed controls with long names and an active 
   for (const mode of ['Minimize sidebar', 'Expand sidebar']) {
     for (const [width, height] of [
       [851, 520],
+      [851, 559],
+      [851, 560],
       [1060, 640],
       [1280, 720],
       [1366, 768],
       [1920, 1080],
+      [912, 460],
+      [912, 459],
       [912, 440],
-      [900, 361]
+      [912, 400],
+      [912, 399],
+      [900, 361],
+      [900, 360],
+      [900, 359],
+      [900, 340],
+      [900, 320]
     ]) {
       await page.setViewportSize({ width, height })
       await fits(page)

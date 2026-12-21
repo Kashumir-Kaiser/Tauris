@@ -604,6 +604,7 @@ pub fn handle(db: &Connection, action: &str, args: &Value, actor: &str) -> Resul
             "list_sheets" => &["deadline_id", "project_id"],
             "read_sheet" => &["id", "range"],
             "create_sheet" => &[
+                "entity_ids",
                 "operation_id",
                 "title",
                 "deadline_id",

@@ -1,11 +1,13 @@
 import { call, native, notify } from '../api'
+export type { SourceAnchor } from '../api'
 import { download } from '../editor/research'
 
 export type Source = {
   id: string
   title: string
   name: string
-  format: 'pdf' | 'pptx' | 'epub' | 'txt' | 'md' | 'png' | 'jpg' | 'url' | 'file'
+  format:
+    'pdf' | 'pptx' | 'epub' | 'txt' | 'md' | 'png' | 'jpg' | 'srt' | 'vtt' | 'transcript' | 'url' | 'file'
   size: number
   attachment_id: string | null
   url: string | null
@@ -14,9 +16,15 @@ export type Source = {
   page_count: number
   updated_at: string
 }
-export type Passage = { page: number; locator: string; text: string }
+export type Cue = { start_ms?: number; end_ms?: number; speaker?: string }
+export type Passage = Cue & {
+  page: number
+  locator: string
+  text: string
+  paragraphs?: { number: number; start: number; end: number }[]
+}
 export type SourcePage = Source & { pages: Passage[] }
-export type Match = { id: string; title: string; page: number; locator: string; snippet: string }
+export type Match = Cue & { id: string; title: string; page: number; locator: string; snippet: string }
 export type Input = { size: number; get: (start: number, end: number) => Promise<Uint8Array<ArrayBuffer>> }
 export const chunkSize = 1024 * 1024
 
@@ -29,7 +37,12 @@ export function base64(blob: Blob): Promise<string> {
   })
 }
 
-export async function uploadSource(file: File, project_id: string, progress: (percent: number) => void) {
+export async function uploadSource(
+  file: File,
+  project_id: string,
+  progress: (percent: number) => void,
+  title?: string
+) {
   if (!file.size || file.size > 256 * chunkSize) throw new Error('Choose a nonempty file up to 256 MiB.')
   const { upload_id } = await call<{ upload_id: string }>('begin_source_upload', {
     name: file.name,
@@ -48,7 +61,7 @@ export async function uploadSource(file: File, project_id: string, progress: (pe
       offset = next.offset
       progress(Math.floor((100 * offset) / file.size))
     }
-    return await call<Source>('finish_source_upload', { upload_id, project_id })
+    return await call<Source>('finish_source_upload', { upload_id, project_id, title })
   } catch (e) {
     await call('cancel_source_upload', { upload_id }).catch(() => {})
     throw e
@@ -103,10 +116,27 @@ export const labelFor = (format: Source['format']) =>
     jpg: 'Image',
     txt: 'Section',
     md: 'Section',
+    srt: 'Cue',
+    vtt: 'Cue',
+    transcript: 'Cue',
     url: 'Link',
     file: 'File'
   })[format]
 export function pageFor(locator?: string) {
-  const match = locator?.match(/\d+/)
-  return match ? Math.min(25000, Math.max(1, Number(match[0]))) : 1
+  const match = locator
+    ?.trim()
+    .match(/^(?:(?:page|p\.|slide|section|chapter|image|cue)\s+|page=)?(\d+)(?=\s|&|$)/i)
+  return match ? Math.min(25000, Math.max(1, Number(match[1]))) : 1
+}
+
+// Use the normal chunked upload path so pasted material keeps the same
+// immutable original, deduplication and offline indexing as a local file.
+export async function uploadTranscript(text: string, title: string, projectId: string): Promise<Source> {
+  if (!text.trim()) throw new Error('Paste a transcript first.')
+  const name = title.trim() || 'Transcript'
+  const file = new File([text], 'Transcript.transcript', { type: 'text/plain' })
+  const saved = await uploadSource(file, projectId, () => {}, name)
+  const { triggerSources } = await import('./tasks')
+  triggerSources()
+  return saved
 }
