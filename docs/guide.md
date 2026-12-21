@@ -61,7 +61,7 @@ Files can be up to 256 MiB each. Larger books may need splitting at 25,000 pages
 
 | Task | How |
 | --- | --- |
-| Create | Press **N** outside the editor. Choose a project, due date, optional time, time zone, word target and reminders. Creating from **Today** opens the draft. Use **+** beside **Quick access** to add a project. |
+| Create | Press **N** outside text fields and spreadsheets. Turn it off under **Settings → New deadline shortcut** on this device. Choose a project, due date, optional time, time zone, word target and reminders. Creating from **Today** opens the draft. Use **+** beside **Quick access** to add a project. |
 | Schedule | Drag a deadline in **Calendar**, or focus it and press **Shift + Left/Right** for one day or **Shift + Up/Down** for one week. Add a work session to reserve writing time. |
 | Find | **Ctrl/Cmd + K** searches projects, deadlines, drafts, sheet titles, notes, issues and indexed passages. Click a deadline to open its draft. |
 | Write | Type **/** at the start of a paragraph to insert a block. Tauris autosaves. **Ctrl/Cmd + S** saves immediately. **Version history** restores earlier drafts as new revisions. |
@@ -77,7 +77,7 @@ Switch themes with the sun or moon. **Settings → Appearance** offers **Light**
 
 Choose **Sheets** in the sidebar. Start with a blank sheet, import data or use one of five templates. Each template opens a new editable copy with sample figures. Opening **Sheets for this deadline** from a draft links new sheets to that deadline.
 
-- **Enter data.** Click a cell and type, or double-click to edit its contents. Press **Enter** to move down and **Tab** to move right. The formula bar shows the stored entry. Start a formula with `=` and use `$` to lock references, as in `=A2*$B$1`. Prefix a literal formula with an apostrophe.
+- **Enter data.** Click a cell and type, or double-click to edit its contents. Arrow keys move between cells. **Enter** commits and moves down. While editing in a cell, **Tab** commits and moves right, and **Shift + Tab** commits and moves left. From the grid or formula bar, **Tab** and **Shift + Tab** move to the next or previous control. **Escape** cancels a cell edit. The formula bar shows the stored entry. Start a formula with `=` and use `$` to lock references, as in `=A2*$B$1`. Prefix a literal formula with an apostrophe.
 - **Work with ranges.** Drag over cells or enter a range such as `A1:C12` in the address box. Copy and paste tabular data, drag column borders to resize, or select a source row and the rows below it and choose **Fill down**. Sort moves only the selected columns. Use **Ctrl/Cmd + Z** to undo.
 - **Run calculations.** Open **Functions** to search by name or category. Use `=NPV(8%,B3:B7)+B2` with the initial investment in B2 as a negative amount. For dated payments, use `=XIRR(B2:B7,A2:A7)` with ISO dates such as `2027-01-01`. Match interest rates to payment periods. Currency and accounting use USD. Formatting changes display precision. Use `ROUND` when the underlying amounts must be rounded.
 - **Find X.** In **Loan calculator**, set the target cell to `B7`, target value to `100`, and changing cell to `B3`. Choose **Solve** to preview a principal of about $1,161.89. Nothing changes until you choose **Apply**. Goal Seek varies one numeric input. For a formula with several roots, try a different starting value.
@@ -169,6 +169,18 @@ Set variables before launch. For example, `TAURIS_PORT=4000 ./tauris.sh start` c
 | `TAURIS_PORT` | Browser port on `127.0.0.1`, default `3210`. |
 | `TAURIS_DIST` | Browser asset directory containing the built `index.html`. |
 | `CHROMIUM_PATH` | Browser executable for tests. |
+
+## Local audit
+
+From the project directory in Bash, run `./tauris.sh audit`. Use the same prerequisites as the [portable tests](#tests). The first run installs Lighthouse and axe in a separate folder, checks for Chrome, Edge or Chromium and downloads a Playwright browser if needed. To use a specific browser, set `CHROMIUM_PATH` to the executable. Normal launches and Windows builds skip these tools.
+
+Open **`reports/audit/index.html`** after the command finishes. A nonzero exit status means a check failed. The report links to individual Lighthouse runs, axe results including manual review items, dependency findings, machine-readable results and comparisons. Reports use synthetic data in temporary workspaces. They stay on this computer and are ignored by Git.
+
+- **Performance.** Run on an idle machine. Lighthouse measures the median of three cold navigations to Today per device on the optimized local web server. The desktop target is 95 and mobile is 90. Both require a largest contentful paint of at most 2.5 seconds, at most 200 ms of blocking and zero layout shift. Separate Chromium checks measure cold and warm transfers, JavaScript heap usage and spreadsheet readiness. The spreadsheet benchmark uses 500, 5,000 and 50,000 cells and separates calculation, edits, formatting and reuse. The workspace checks include 10,000 deadlines, 50,000 notes and a 30,000-word document. Allow several minutes for the full run. For native startup use the [Windows measurements](windows.md#measure-launch-time).
+- **Privacy.** HTML, API replies and live updates are never cached. A browser may keep versioned application assets. The workspace intentionally blocks indexing. The report preserves the raw SEO score and verifies that indexing is disabled while checking all other applicable rules.
+- **Dependencies.** Online audits check public npm package versions with the registry and public crates.io versions against OSV. Maintenance notices are separate from security findings. For disconnected use, run `./tauris.sh audit --offline` after an online run. This requires the tools and build dependencies to be cached. Advisory entries apply only to matching lockfiles, show their age and are marked stale after seven days. An unavailable check is reported explicitly. The 0.3.1 review flagged unmaintained date and time packages (`chrono` and `chrono-tz`) and Linux desktop dependencies (`zbus_names`, `zvariant` and `zvariant_derive`). Recheck these when updating time zone support or the desktop runtime.
+- **Comparisons.** A successful online audit saves a baseline for this operating system, architecture and Chromium major release. Review measured changes alongside the absolute targets. Offline runs and failures leave that baseline intact. Keep the audit folder to preserve the baseline and advisory cache.
+- **Accessibility.** Automated checks cover WCAG 2.2 A and AA rules, keyboard navigation and both themes. For a release, also verify the calendar, grid, project map, reader and recovery flows with a screen reader and keyboard at 200% zoom.
 
 ## Tests
 

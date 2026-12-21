@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { untrack } from 'svelte'
+  import { tick, untrack } from 'svelte'
   import {
     ArrowRight,
     ArrowUpRight,
@@ -48,6 +48,47 @@
   } = $props()
   const start = (day: string) => new Date(+day.slice(0, 4), +day.slice(5, 7) - 1, 1, 12)
   let month = $state(untrack(() => start(today)))
+  // The dashboard always uses US English. Format the whole month without
+  // initializing ICU or parsing the same date strings again on each update.
+  const weekdays = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday']
+  const months = [
+    'January',
+    'February',
+    'March',
+    'April',
+    'May',
+    'June',
+    'July',
+    'August',
+    'September',
+    'October',
+    'November',
+    'December'
+  ]
+  function dayLabel(date: Date) {
+    return (
+      weekdays[date.getDay()] +
+      ', ' +
+      months[date.getMonth()] +
+      ' ' +
+      date.getDate() +
+      ', ' +
+      date.getFullYear()
+    )
+  }
+  const offsets: Record<string, number> = { ArrowLeft: -1, ArrowRight: 1, ArrowUp: -7, ArrowDown: 7 }
+  let cursor = $state('')
+  const first = $derived(dateKey(month))
+  const tabDay = $derived([cursor, today].find((date) => date.startsWith(first.slice(0, 7))) ?? first)
+  async function move(event: KeyboardEvent, date: string) {
+    if (!offsets[event.key] || event.altKey || event.metaKey || event.ctrlKey) return
+    event.preventDefault()
+    const grid = (event.currentTarget as HTMLElement).parentElement
+    cursor = dateKey(addDays(dayOf(date), offsets[event.key]))
+    if (!cursor.startsWith(first.slice(0, 7))) month = start(cursor)
+    await tick()
+    grid?.querySelector<HTMLButtonElement>('[tabindex="0"]')?.focus()
+  }
   const seed = untrack(() => (initial?.day === today ? initial : undefined))
   let data = $state.raw<TodayData | undefined>(seed)
   let dots = $state.raw<Record<string, string>>(seed?.dots ?? {})
@@ -60,9 +101,10 @@
   const days = $derived.by(() => {
     const offset = (month.getDay() + 6) % 7
     const last = new Date(month.getFullYear(), month.getMonth() + 1, 0).getDate()
-    return Array.from({ length: Math.ceil((offset + last) / 7) * 7 }, (_, i) =>
-      dateKey(addDays(month, i - offset))
-    )
+    return Array.from({ length: Math.ceil((offset + last) / 7) * 7 }, (_, i) => {
+      const day = addDays(month, i - offset)
+      return { date: dateKey(day), label: dayLabel(day), outside: day.getMonth() !== month.getMonth() }
+    })
   })
   const isOverdue = (item: Deadline) =>
     item.due_utc ? Date.parse(item.due_utc) < Date.now() : item.due_local < today
@@ -109,12 +151,7 @@
     <h1>Today</h1>
     <time datetime={today}>
       {#if dark}<Moon size={14} />{:else}<Sun size={14} />{/if}
-      {dayOf(today).toLocaleDateString('en-US', {
-        weekday: 'long',
-        month: 'long',
-        day: 'numeric',
-        year: 'numeric'
-      })}
+      {dayLabel(dayOf(today))}
     </time>
   </header>
   {#if ready}
@@ -224,11 +261,19 @@
           </section>
         {/if}
       </section>
-      <aside>
+      <aside aria-label="Calendar and reminders">
         <section class="cal" aria-label="Mini calendar">
           <div class="cal-head">
-            <button class="month" title="Return to this month" onclick={() => (month = start(today))}>
-              {month.toLocaleDateString('en-US', { month: 'long', year: 'numeric' })}
+            <button
+              class="month"
+              aria-live="polite"
+              title="Return to this month"
+              onclick={() => {
+                cursor = ''
+                month = start(today)
+              }}
+            >
+              {months[month.getMonth()] + ' ' + month.getFullYear()}
             </button>
             <div class="spacer"></div>
             <button class="icon" aria-label="Previous month" onclick={() => shift(-1)}>
@@ -240,12 +285,14 @@
           </div>
           <div class="grid">
             {#each ['M', 'T', 'W', 'T', 'F', 'S', 'S'] as day}<span>{day}</span>{/each}
-            {#each days as date}
+            {#each days as { date, label, outside }}
               <button
-                class={{ outside: !date.startsWith(dateKey(month).slice(0, 7)), current: date === today }}
+                class={{ outside, current: date === today }}
                 title={date}
-                aria-label={'Open calendar on ' + date + (dots[date] ? ', deadlines scheduled' : '')}
+                aria-label={'Open calendar on ' + label + (dots[date] ? ', deadlines scheduled' : '')}
                 aria-current={date === today ? 'date' : undefined}
+                tabindex={date === tabDay ? 0 : -1}
+                onkeydown={(event) => move(event, date)}
                 onclick={() => calendar(date)}
               >
                 {+date.slice(-2)}

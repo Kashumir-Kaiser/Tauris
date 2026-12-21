@@ -1,7 +1,7 @@
 //! Workspace recovery is a local, user-only operation. Reconstruct everything
 //! in a disposable directory before acquiring the live writer for activation.
 use super::*;
-use rusqlite::{backup::Progress, MAIN_DB};
+use rusqlite::{backup::NO_PROGRESS, MAIN_DB};
 use std::{
     sync::{atomic::Ordering, Arc},
     time::Duration,
@@ -521,11 +521,7 @@ impl Store {
         drop(stage.db);
         db.flush_prepared_statement_cache();
         _exclusive.flush_prepared_statement_cache();
-        db.restore(
-            MAIN_DB,
-            stage.temp.path().join("tauris.db"),
-            None::<fn(Progress)>,
-        )?;
+        db.restore(MAIN_DB, stage.temp.path().join("tauris.db"), NO_PROGRESS)?;
         self.assistant_enabled.store(false, Ordering::SeqCst);
         configure(&db)?;
         journal::init(&db)?;

@@ -1,4 +1,5 @@
 import { address, position, cellLimit, type Point, type Cell, type Cells, type Sheet } from './model'
+import { reuseFormattedValues } from './snapshot'
 
 export type Patch = Record<string, Cell | undefined>
 export type Edits = Partial<Pick<Sheet, 'title' | 'deadline_id' | 'deadline_title' | 'cells' | 'widths'>>
@@ -37,6 +38,7 @@ export function changed(cells: Cells, patch: Patch): Cells {
     }
   }
   if (Object.keys(next).length > cellLimit) throw new Error('A sheet can hold 50,000 populated cells.')
+  reuseFormattedValues(cells, next, patch)
   return next
 }
 

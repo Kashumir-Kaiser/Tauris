@@ -11,6 +11,8 @@ Usage: ./tauris.sh [command] [target]
   build          Build the optimized browser app and MCP adapter.
   build desktop  Package the app for this computer.
   build mcp      Build just the MCP adapter.
+  audit          Run the complete local audit and write reports/audit/index.html.
+  audit --offline  Use cached packages and advisory results without network access.
   test           Run portable checks, unit tests, MCP and browser tests.
   test quick     Run type checks and unit tests without a browser.
   test mcp       Test the MCP adapter against a temporary workspace.
@@ -33,6 +35,9 @@ prepare_ui() {
   local key
   key=$(node scripts/cache-key.mjs)
   if [[ ! -f node_modules/.bin/vite || ! -f node_modules/.tauris-deps || $(<node_modules/.tauris-deps) != "$key" ]]; then
+    if [[ $action == audit/--offline && -d node_modules ]]; then
+      die 'The app dependency cache is out of date. Run ./tauris.sh audit online first.'
+    fi
     printf 'Installing dependencies from package-lock.json…\n'
     npm ci --include=dev --prefer-offline --no-fund --no-audit
     printf '%s\n' "$key" >node_modules/.tauris-deps
@@ -72,8 +77,7 @@ mcp_test() {
   TAURIS_TEST_BIN="$bin" "$python" tests/mcp_smoke.py
 }
 
-browser_test() {
-  build_ui
+find_browser() {
   if [[ -z ${CHROMIUM_PATH:-} ]]; then
     local browser
     for browser in chromium chromium-browser google-chrome google-chrome-stable; do
@@ -84,6 +88,11 @@ browser_test() {
       fi
     done
   fi
+}
+
+browser_test() {
+  build_ui
+  find_browser
   if [[ -z ${CHROMIUM_PATH:-} ]]; then
     node_modules/.bin/playwright install --only-shell chromium
   fi
@@ -121,19 +130,40 @@ if ! command -v cargo >/dev/null; then
   done
 fi
 case "$action" in
-  start/web|start/desktop|build/web|build/desktop|test/all|test/quick|test/browser|test/native) ui=true ;;
+  audit/|audit/--offline|start/web|start/desktop|build/web|build/desktop|test/all|test/quick|test/browser|test/native) ui=true ;;
   build/mcp|test/mcp|test/desktop|test/perf) ui=false ;;
   *) usage >&2; exit 2 ;;
 esac
 need cargo 'Install stable Rust from https://rustup.rs/.'
 manifest=(--manifest-path src-tauri/Cargo.toml --locked)
 portable=("${manifest[@]}" --no-default-features)
-if [[ $command_name == test ]]; then
-  unset TAURIS_DATA_DIR TAURIS_BACKUP_DIR TAURIS_PORT TAURIS_DIST TAURIS_RECOVERY
+if [[ $action == audit/--offline ]]; then
+  export CARGO_NET_OFFLINE=true npm_config_offline=true
+fi
+if [[ $command_name == test || $command_name == audit ]]; then
+  unset TAURIS_DATA_DIR TAURIS_BACKUP_DIR TAURIS_PORT TAURIS_DIST TAURIS_RECOVERY TAURIS_TEST_CHILD_WORKSPACE
 fi
 if [[ $ui == true ]]; then prepare_ui; fi
 
 case "$action" in
+  audit/*)
+    # Keep analysis dependencies outside the app install and Windows package.
+    key=$(node scripts/cache-key.mjs audit)
+    stamp=scripts/audit/node_modules/.tauris-audit
+    if [[ ! -f $stamp || $(<"$stamp") != "$key" || ! -f scripts/audit/node_modules/axe-core/axe.min.js || ! -f scripts/audit/node_modules/lighthouse/cli/index.js ]]; then
+      if [[ $action == audit/--offline && -d scripts/audit/node_modules ]]; then
+        die 'The audit tool cache is out of date. Run ./tauris.sh audit online first.'
+      fi
+      npm ci --prefix scripts/audit --ignore-scripts --prefer-offline --no-audit --no-fund
+      printf '%s\n' "$key" > "$stamp"
+    fi
+    find_browser
+    export TAURIS_AUDIT_BASH="$BASH"
+    if command -v cygpath >/dev/null; then
+      TAURIS_AUDIT_BASH=$(cygpath -w "$BASH")
+      if [[ -n ${CHROMIUM_PATH:-} ]]; then CHROMIUM_PATH=$(cygpath -w "$CHROMIUM_PATH"); fi
+    fi
+    exec node scripts/audit/run.mjs ${target:+"$target"} ;;
   start/web)
     build_ui
     export TAURIS_DIST="${TAURIS_DIST:-$PWD/dist}"

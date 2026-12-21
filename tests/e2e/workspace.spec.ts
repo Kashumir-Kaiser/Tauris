@@ -1,5 +1,42 @@
 import { expect, test } from '@playwright/test'
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
+
+test('production bootstrap keeps data private and caches only versioned assets', async ({
+  page,
+  request
+}) => {
+  const firstCall = page.waitForResponse((response) => new URL(response.url()).pathname === '/api')
+  const root = await page.goto('/')
+  const headers = root!.headers()
+  expect(headers['cache-control']).toBe('no-store')
+  expect(headers['x-robots-tag']).toContain('noindex')
+  await expect(page.locator('meta[name="robots"]')).toHaveAttribute('content', /\bnoindex\b/)
+  const api = await firstCall
+  expect(api.ok()).toBe(true)
+  expect(api.headers()['cache-control']).toBe('no-store')
+
+  // Hash the inline bytes as parsed, including line endings from Windows checkouts.
+  const theme = await page.locator('head script:not([src])').textContent()
+  expect(theme).toContain('tauris-theme')
+  const hash = createHash('sha256').update(theme!).digest('base64')
+  const scripts = headers['content-security-policy']
+    .split(';')
+    .find((rule) => rule.trim().startsWith('script-src '))
+  expect(scripts).toContain("'sha256-" + hash + "'")
+  expect(scripts).not.toContain("'unsafe-inline'")
+
+  const entry = await page.locator('script[type="module"][src]').getAttribute('src')
+  expect(entry).toMatch(/^\/assets\/.+-[\w-]{8}\.js$/)
+  const asset = await request.get(entry!, { headers: { 'Accept-Encoding': 'gzip' } })
+  expect(asset.ok()).toBe(true)
+  expect(asset.headers()['content-encoding']).toBe('gzip')
+  expect(asset.headers()['vary']).toMatch(/accept-encoding/i)
+  expect(asset.headers()['cache-control']).toContain('private')
+  expect(asset.headers()['cache-control']).toContain('immutable')
+  const missing = await request.get('/assets/missing-12345678.js')
+  expect(missing.status()).toBe(404)
+  expect(missing.headers()['cache-control']).toBe('no-store')
+})
 
 test('create a project, type and search a draft, complete and recover its deadline', async ({ page }) => {
   const suffix = randomUUID().slice(0, 8)
@@ -38,6 +75,7 @@ test('create a project, type and search a draft, complete and recover its deadli
   await page.getByRole('button', { name: project, exact: true }).click()
   await page.getByText(title, { exact: true }).click()
   await expect(draft).toHaveText(body)
+  await expect(page).toHaveTitle('Document · Tauris')
 })
 
 test('narrow display keeps navigation, search and deadline creation in reach', async ({ page }) => {
@@ -60,6 +98,7 @@ test('local API rejects requests from other origins', async ({ request }) => {
     data: { action: 'get_context', args: {} }
   })
   expect(result.status()).toBe(403)
+  expect(result.headers()['cache-control']).toBe('no-store')
 })
 
 test('a new document opens immediately and is searchable without a deadline', async ({ page }) => {

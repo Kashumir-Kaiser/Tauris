@@ -4,6 +4,7 @@
   import { call, fail, type SourceAnchor } from '../api'
   import { createCheckpoint } from '../checkpoints'
   import EntityText from '../entities/EntityText.svelte'
+  import type { Tag } from '../entities/model'
   import { mentions } from '../entities/mentions'
   import { timestamp, type Note } from '../editor/research'
   import { CalendarDays, ChevronRight, Quote, X, BookOpen, FileText } from '../icons'
@@ -15,6 +16,8 @@
     projectId,
     clip,
     notes,
+    tags,
+    filter = $bindable(),
     loading,
     more,
     loadMore,
@@ -28,6 +31,8 @@
     projectId: string
     clip: Clip
     notes: Note[]
+    tags: Record<string, Tag[]>
+    filter: 'all' | 'quotes'
     loading: boolean
     more: boolean
     loadMore: () => void
@@ -41,11 +46,9 @@
     title = $state(''),
     kind = $state('Observation'),
     pinned = $state<Clip>(),
-    busy = $state(false),
-    filter = $state('all')
+    busy = $state(false)
   let current = $derived(pinned ?? clip)
   let checkpoint = untrack(() => createCheckpoint('note', crypto.randomUUID(), source.title))
-  let entries = $derived(filter === 'quotes' ? notes.filter((note) => note.quote) : notes)
   let field: HTMLTextAreaElement
   function payload() {
     return {
@@ -189,11 +192,11 @@
   </form>
   <div class="tabs">
     <button aria-pressed={filter === 'all'} onclick={() => (filter = 'all')}>
-      All notes <small>{notes.length}{more ? '+' : ''}</small>
+      All notes {#if filter === 'all'}<small>{notes.length}{more ? '+' : ''}</small>{/if}
     </button>
     <button aria-pressed={filter === 'quotes'} onclick={() => (filter = 'quotes')}>Highlights</button>
   </div>
-  {#each entries as n (n.id)}
+  {#each notes as n (n.id)}
     <article>
       <div class="meta">
         <time datetime={n.created_at}>{timestamp(n.created_at)}</time>
@@ -204,7 +207,7 @@
         {#if n.title !== source.title}<strong>{n.title}</strong>{/if}
         {#if n.quote}<blockquote>{n.quote}</blockquote>{/if}
         {#if n.body || n.summary}<p>
-            <EntityText text={n.body || n.summary || ''} kind="note" id={n.id} />
+            <EntityText text={n.body || n.summary || ''} entities={tags[n.id] ?? []} />
           </p>{/if}
         {#if !n.quote && !n.body && !n.summary && n.title === source.title}<strong>
             {n.title}<ChevronRight size={14} />
@@ -324,6 +327,7 @@
   }
   .location,
   .relocate {
+    min-height: 24px;
     font-size: 12px;
     min-width: 0;
     justify-content: start;
@@ -347,6 +351,7 @@
     padding-bottom: 5px;
   }
   .tabs button {
+    min-height: 24px;
     padding: 5px 7px;
     color: var(--muted);
     border-radius: 5px;
@@ -368,6 +373,7 @@
   }
   .entry {
     position: relative;
+    min-height: 24px;
     display: grid;
     grid-template-columns: minmax(0, 1fr);
     text-align: left;

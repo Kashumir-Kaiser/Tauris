@@ -1,4 +1,4 @@
-import { colNames, cellLimit, position as coordinates } from './model'
+import { colNames, cellLimit, position as coordinates, type Cell } from './model'
 
 // Only this grammar can reach the evaluator. No JS expressions, dynamic names,
 // external sheets or workbook paths are part of the language.
@@ -148,13 +148,35 @@ function parse(source: string): Expression {
 
 // Reuse parsed syntax across edits and goal-seek samples, never previous values.
 const cache = new Map<string, Expression>()
+// A fixed FIFO avoids repeatedly scanning deleted Map entries on large imports.
+const order: string[] = []
+let oldest = 0
 export function compile(raw: string): Expression {
   const source = raw.trim()
   if (!source.startsWith('=')) fail('#ERROR!')
   const hit = cache.get(source)
   if (hit) return hit
   const parsed = parse(source.slice(1))
-  if (cache.size >= 2048) cache.delete(cache.keys().next().value!)
+  if (order.length < 2048) order.push(source)
+  else {
+    cache.delete(order[oldest])
+    order[oldest] = source
+    oldest = (oldest + 1) % order.length
+  }
   cache.set(source, parsed)
   return parsed
+}
+
+// A data edit retains the other cell objects even if their syntax has fallen
+// out of the shared FIFO. Keep one short expression per live cell and verify
+// its text because callers of calculate() may also mutate a cell in place.
+const syntax = new WeakMap<Cell, { raw: string; expression: Expression }>()
+export function compileCell(cell: Cell): Expression {
+  const raw = cell.raw
+  if (raw.length > 128) return compile(raw)
+  const hit = syntax.get(cell)
+  if (hit?.raw === raw) return hit.expression
+  const expression = compile(raw)
+  syntax.set(cell, { raw, expression })
+  return expression
 }

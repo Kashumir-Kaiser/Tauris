@@ -131,7 +131,7 @@ for (const theme of ['dark', 'light'] as const) {
     await expect(page.locator('.themes')).toBeVisible()
     await checkContrast(page, 'settings')
     await nav('Projects').click()
-    const openProject = page.getByRole('button', { name: 'Open project ' + project, exact: true })
+    const openProject = page.getByRole('button', { name: 'Open project ' + project })
     await expect(openProject).toBeVisible()
     await checkContrast(page, 'projects')
     await openProject.click()

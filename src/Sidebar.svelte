@@ -42,6 +42,7 @@
     selectedProject,
     projects,
     preferences,
+    ready,
     mobile = $bindable(),
     attention,
     go,
@@ -55,6 +56,7 @@
     selectedProject: string
     projects: Project[]
     preferences: SidebarPreferences
+    ready: boolean
     mobile: boolean
     attention?: { title: string }
     go: (page: Destination | 'Project', id?: string) => void
@@ -73,27 +75,29 @@
   const toggleLabel = $derived(preferences.collapsed ? 'Expand sidebar' : 'Minimize sidebar')
   const activePage = $derived(page === 'Sheet' ? 'Sheets' : page === 'Editor' ? 'Documents' : page)
   const modifier = navigator.platform.includes('Mac') ? '⌘' : 'Ctrl'
-  let closeButton: HTMLButtonElement
-  let drawer: HTMLElement
+  let closeButton = $state<HTMLButtonElement>()
+  let drawer = $state<HTMLElement>()
 
+  const narrow = matchMedia('(max-width:850px)')
+  let compact = $state(narrow.matches)
   onMount(() => {
-    const narrow = matchMedia('(max-width:850px)')
     const resize = () => {
-      if (!narrow.matches) mobile = false
+      compact = narrow.matches
+      if (!compact) mobile = false
     }
     narrow.addEventListener('change', resize)
     return () => narrow.removeEventListener('change', resize)
   })
 
   $effect(() => {
-    if (!mobile) return
+    if (!mobile || !closeButton) return
     closeButton.focus()
     return () => {
       void tick().then(() => {
         if (
           !mobile &&
           !document.querySelector('dialog[open]') &&
-          (document.activeElement === document.body || drawer.contains(document.activeElement))
+          (document.activeElement === document.body || drawer?.contains(document.activeElement))
         )
           document.querySelector<HTMLButtonElement>('main [aria-label="Open navigation"]')?.focus()
       })
@@ -101,7 +105,7 @@
   })
 
   function keyboard(event: KeyboardEvent) {
-    if (!mobile || event.key !== 'Tab' || document.querySelector('dialog[open]')) return
+    if (!mobile || !drawer || event.key !== 'Tab' || document.querySelector('dialog[open]')) return
     const buttons = [...drawer.querySelectorAll<HTMLButtonElement>('button:not(:disabled)')].filter(
       (el) => el.getClientRects().length
     )
@@ -121,123 +125,127 @@
 
 {#if mobile}<button class="veil" tabindex="-1" aria-label="Close menu" onclick={() => (mobile = false)}
   ></button>{/if}
-<aside class="sidebar" bind:this={drawer} aria-label="Sidebar" style:--row={rowHeight + 'px'}>
-  <div class="brand">
-    <img src={mark} width="23" height="23" alt="" /> <span>Tauris</span>
-    <button
-      class="icon desktop-toggle"
-      aria-label={toggleLabel}
-      aria-expanded={!preferences.collapsed}
-      title={toggleLabel + ' (' + modifier + ' + \\)'}
-      onmousedown={(event) => event.preventDefault()}
-      onclick={toggle}
-    >
-      <PanelLeft size={17} />
-    </button>
-    <button
-      bind:this={closeButton}
-      class="icon mobile-x"
-      aria-label="Close navigation"
-      onclick={() => (mobile = false)}
-    >
-      <X size={18} />
-    </button>
-  </div>
-  <button
-    class="row search-btn"
-    aria-label="Search workspace"
-    data-tip={'Search · ' + modifier + ' K'}
-    onclick={search}
-  >
-    <Search size={16} /><span>Search</span><kbd>{modifier} K</kbd>
-  </button>
-  {#snippet nav(items: typeof primary | typeof secondary, label: string)}
-    <nav aria-label={label}>
-      {#each items as item}
-        <button
-          class={['row', { active: activePage === item.label }]}
-          aria-current={activePage === item.label ? 'page' : undefined}
-          aria-label={item.label}
-          data-tip={item.label}
-          onclick={() => go(item.label)}
-        >
-          <item.icon size={17} /><span>{item.label}</span>
-        </button>
-      {/each}
-    </nav>
-  {/snippet}
-  {@render nav(primary, 'Workspace')}
-  <div class="project-label">
-    <span>Quick access</span>
-    <button
-      class="icon"
-      data-tip="New project"
-      title="New project"
-      aria-label="New project"
-      onclick={() => showProject()}
-    >
-      <Plus size={16} />
-    </button>
-  </div>
-  <div class="projects" bind:clientHeight={space}>
-    {#each visible as project (project.id)}
-      {const current = $derived(page === 'Project' && selectedProject === project.id)}
-      <div class={['project-nav', { active: current }]}>
-        <button
-          class="row"
-          data-tip={project.name}
-          title={project.name}
-          aria-label={project.name}
-          aria-current={current ? 'page' : undefined}
-          onclick={() => go('Project', project.id)}
-        >
-          <i class="project-dot project-tone" style:--project={project.color}></i>
-          <span class="clip">{project.name}</span>
-          {#if preferences.pinned.includes(project.id)}<Pin class="pin" size={12} />{/if}
-        </button>
-        <button
-          class="icon project-edit"
-          title={'Edit ' + project.name}
-          aria-label={'Edit ' + project.name}
-          onclick={() => showProject(project)}
-        >
-          <PencilLine size={14} />
-        </button>
-      </div>
-    {/each}
-    <button
-      class="row all-projects"
-      data-tip="All projects"
-      aria-label={page === 'Project' ? 'Browse all projects' : 'All projects'}
-      onclick={() => go('Projects')}
-    >
-      <More size={17} /><span>All projects</span>
-    </button>
-  </div>
-  {#if attention}
-    <div class="chat-focus">
+{#if !compact || mobile}
+  <aside class="sidebar" bind:this={drawer} aria-label="Sidebar" style:--row={rowHeight + 'px'}>
+    <div class="brand">
+      <img src={mark} width="23" height="23" alt="" /> <span>Tauris</span>
       <button
-        class="row"
-        aria-label={'ChatGPT focus · ' + attention.title}
-        data-tip={'ChatGPT focus · ' + attention.title}
-        title={'ChatGPT focus · ' + attention.title}
-        onclick={openFocus}
+        class="icon desktop-toggle"
+        aria-label={toggleLabel}
+        aria-expanded={!preferences.collapsed}
+        title={toggleLabel + ' (' + modifier + ' + \\)'}
+        onmousedown={(event) => event.preventDefault()}
+        onclick={toggle}
       >
-        <Sparkles size={16} /><span class="clip">{attention.title}</span>
+        <PanelLeft size={17} />
       </button>
       <button
-        class="icon"
-        data-tip="Clear ChatGPT focus"
-        aria-label="Clear ChatGPT focus"
-        title="Clear ChatGPT focus"
-        onclick={clearFocus}
+        bind:this={closeButton}
+        class="icon mobile-x"
+        aria-label="Close navigation"
+        onclick={() => (mobile = false)}
       >
-        <X size={14} />
+        <X size={18} />
       </button>
     </div>
-  {/if}
-  {@render nav(secondary, 'Utilities')}
-</aside>
+    <button
+      class="row search-btn"
+      aria-label={'Search ' + modifier + ' K'}
+      aria-keyshortcuts={modifier === '⌘' ? 'Meta+k' : 'Control+k'}
+      title="Search workspace"
+      data-tip={'Search · ' + modifier + ' K'}
+      onclick={search}
+    >
+      <Search size={16} /><span>Search</span>{' '}<kbd>{modifier} K</kbd>
+    </button>
+    {#snippet nav(items: typeof primary | typeof secondary, label: string)}
+      <nav aria-label={label}>
+        {#each items as item}
+          <button
+            class={['row', { active: activePage === item.label }]}
+            aria-current={activePage === item.label ? 'page' : undefined}
+            aria-label={item.label}
+            data-tip={item.label}
+            onclick={() => go(item.label)}
+          >
+            <item.icon size={17} /><span>{item.label}</span>
+          </button>
+        {/each}
+      </nav>
+    {/snippet}
+    {@render nav(primary, 'Workspace')}
+    <div class="project-label">
+      <span>Quick access</span>
+      <button
+        class="icon"
+        data-tip="New project"
+        title="New project"
+        aria-label="New project"
+        onclick={() => showProject()}
+      >
+        <Plus size={16} />
+      </button>
+    </div>
+    <div class="projects" bind:clientHeight={space} style:visibility={ready && space ? undefined : 'hidden'}>
+      {#each visible as project (project.id)}
+        {const current = $derived(page === 'Project' && selectedProject === project.id)}
+        <div class={['project-nav', { active: current }]}>
+          <button
+            class="row"
+            data-tip={project.name}
+            title={project.name}
+            aria-label={project.name}
+            aria-current={current ? 'page' : undefined}
+            onclick={() => go('Project', project.id)}
+          >
+            <i class="project-dot project-tone" style:--project={project.color}></i>
+            <span class="clip">{project.name}</span>
+            {#if preferences.pinned.includes(project.id)}<Pin class="pin" size={12} />{/if}
+          </button>
+          <button
+            class="icon project-edit"
+            title={'Edit ' + project.name}
+            aria-label={'Edit ' + project.name}
+            onclick={() => showProject(project)}
+          >
+            <PencilLine size={14} />
+          </button>
+        </div>
+      {/each}
+      <button
+        class="row all-projects"
+        data-tip="All projects"
+        aria-label={page === 'Project' ? 'Browse all projects' : 'All projects'}
+        onclick={() => go('Projects')}
+      >
+        <More size={17} /><span>All projects</span>
+      </button>
+    </div>
+    {#if attention}
+      <div class="chat-focus">
+        <button
+          class="row"
+          aria-label={'ChatGPT focus · ' + attention.title}
+          data-tip={'ChatGPT focus · ' + attention.title}
+          title={'ChatGPT focus · ' + attention.title}
+          onclick={openFocus}
+        >
+          <Sparkles size={16} /><span class="clip">{attention.title}</span>
+        </button>
+        <button
+          class="icon"
+          data-tip="Clear ChatGPT focus"
+          aria-label="Clear ChatGPT focus"
+          title="Clear ChatGPT focus"
+          onclick={clearFocus}
+        >
+          <X size={14} />
+        </button>
+      </div>
+    {/if}
+    {@render nav(secondary, 'Utilities')}
+  </aside>
+{/if}
 
 <style>
   .sidebar {

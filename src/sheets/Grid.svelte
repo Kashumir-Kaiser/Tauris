@@ -37,9 +37,12 @@
     type Edits,
     type Patch
   } from './operations'
-  import { calculate, functions } from './engine'
+  import { functions } from './engine'
+  import { snapshotValues } from './snapshot'
   import { parseDelimited } from './io'
   import MessageSquarePlus from '@lucide/svelte/icons/message-square-plus'
+  import Keyboard from '@lucide/svelte/icons/keyboard'
+  import SquareFunction from '@lucide/svelte/icons/square-function'
   import Network from '@lucide/svelte/icons/network'
   import type { Issue } from '../issues/model'
   import type { Figure } from './figure'
@@ -64,7 +67,7 @@
     onsend: (range: string, kind: Figure['kind']) => void
   } = $props()
   let cells = $derived(sheet.cells),
-    values = $derived(calculate(cells)),
+    values = $derived(snapshotValues(cells)),
     extent = $derived(used(cells))
   let start = $state<Point>({ row: 0, col: 0 }),
     end = $state<Point>({ row: 0, col: 0 })
@@ -76,7 +79,7 @@
     moving = $state(false)
   let entry = $state<HTMLInputElement>(),
     view: HTMLDivElement
-  let dialog = $state<'solve' | 'functions' | 'chart' | 'sort' | 'image' | null>(null),
+  let dialog = $state<'solve' | 'functions' | 'chart' | 'sort' | 'image' | 'shortcuts' | null>(null),
     hasHeader = $state(false)
   const rowHeight = 30,
     gutter = 48,
@@ -107,6 +110,15 @@
       Math.min(columns - 1, Math.max(0, offsets.findLastIndex((n) => n < x + width) + 1))
     )
   )
+  // Keep an offscreen selection anchor in the accessibility tree without
+  // rendering all the cells between the viewport and its original position.
+  function includeAnchor(indices: number[], anchor: number) {
+    if (anchor < indices[0]) return [anchor, ...indices]
+    if (anchor > indices[indices.length - 1]) return [...indices, anchor]
+    return indices
+  }
+  const mountedRows = $derived(includeAnchor(visibleRows, start.row))
+  const mountedCols = $derived(includeAnchor(visibleCols, start.col))
   // Restrict overlays to the mounted grid window, even for broad ranges.
   let issueRanges = $derived(
     issueRows.flatMap((i) => {
@@ -117,7 +129,6 @@
   )
   let highlights = $derived.by(() => {
     const marks = new Map<string, Issue>()
-    const active = issueActive
     for (const area of issueRanges) {
       const top = Math.max(area.top, visibleRows[0]),
         bottom = Math.min(area.bottom, visibleRows.at(-1)!)
@@ -126,8 +137,14 @@
       for (let r = top; r <= bottom; r++)
         for (let c = left; c <= right; c++) {
           const key = address(r, c)
-          if (!marks.has(key) || area.issue.id === active) marks.set(key, area.issue)
+          if (!marks.has(key) || area.issue.id === issueActive) marks.set(key, area.issue)
         }
+    }
+    if (!marks.has(active)) {
+      const anchor = issueRanges.find(
+        (r) => start.row >= r.top && start.row <= r.bottom && start.col >= r.left && start.col <= r.right
+      )
+      if (anchor) marks.set(active, anchor.issue)
     }
     return marks
   })
@@ -144,8 +161,19 @@
   let metrics = $derived.by(() => {
     let sum = 0,
       count = 0
-    if (selected.size > 1) {
-      for (const [id, v] of Object.entries(values)) {
+    // Keep small drag selections independent of workbook size. Large,
+    // potentially sparse selections only need the populated cells.
+    if (selected.size > 1 && selected.size <= 1024) {
+      forRange(selected, (id) => {
+        const value = values[id]
+        if (typeof value === 'number') {
+          sum += value
+          count++
+        }
+      })
+    } else if (selected.size > 1) {
+      for (const id in values) {
+        const v = values[id]
         if (typeof v !== 'number') continue
         const { row, col } = position(id)
         if (inBox(row, col)) {
@@ -390,7 +418,7 @@
   function keys(e: KeyboardEvent) {
     const mod = e.ctrlKey || e.metaKey,
       key = e.key.toLowerCase()
-    if (e.isComposing) return
+    if (e.isComposing || (e.target !== view && e.currentTarget === view && e.target !== entry)) return
     if (mod && key === 's') {
       e.preventDefault()
       void onsave()
@@ -398,7 +426,22 @@
         .catch(fail)
       return
     }
-    if (key === 'escape') {
+    // A spreadsheet is one Tab stop. Only a live in-cell editor consumes
+    // Tab to commit and advance. Formula-bar Tab follows normal focus order.
+    if (key === 'tab' && editing !== 'cell') return
+    if (!editing && key === 'enter' && e.altKey && highlights.has(active)) {
+      e.preventDefault()
+      onissue(highlights.get(active)?.id)
+    } else if (!editing && key === ' ' && (mod || e.shiftKey)) {
+      e.preventDefault()
+      if (mod) pickHeader(start.col)
+      else pickHeader(0, start.row)
+    } else if (!editing && e.altKey && e.shiftKey && (key === 'arrowleft' || key === 'arrowright')) {
+      e.preventDefault()
+      const w = offsets[start.col + 1] - offsets[start.col]
+      const value = Math.max(56, Math.min(480, w + (key === 'arrowleft' ? -8 : 8)))
+      onedit({ widths: { ...sheet.widths, [start.col]: value } })
+    } else if (key === 'escape') {
       e.preventDefault()
       editing = null
       select(start)
@@ -692,7 +735,9 @@
       if (e.key === 'Escape') view.focus()
     }}
   />
-  <button title="Insert function" aria-label="Insert function" onclick={() => show('functions')}>ƒx</button>
+  <button title="Insert function" aria-label="Insert function" onclick={() => show('functions')}>
+    <SquareFunction size={17} />
+  </button>
   <input
     spellcheck="false"
     aria-label="Formula bar"
@@ -717,8 +762,9 @@
   aria-label="Spreadsheet"
   aria-activedescendant={'cell-' + active}
   tabindex="0"
-  aria-rowcount={rows}
-  aria-colcount={columns}
+  aria-rowcount={rows + 1}
+  aria-colcount={columns + 1}
+  aria-describedby="sheet-selection"
   aria-multiselectable="true"
   bind:this={view}
   bind:clientHeight={height}
@@ -727,29 +773,32 @@
     x = view.scrollLeft
     y = view.scrollTop
   }}
+  onfocus={() => reveal(start)}
   onkeydown={keys}
   oncopy={(e) => copy(e)}
   oncut={(e) => copy(e, true)}
   onpaste={paste}
 >
   <div class="world" style:width={offsets[columns] + 'px'} style:height={(rows + 1) * rowHeight + 'px'}>
-    <div class="head" role="row">
-      <button
-        class="corner"
-        tabindex="-1"
-        title="Select used range"
-        aria-label="Select used range"
-        onclick={() => {
-          commit()
-          start = { row: 0, col: 0 }
-          end = extent
-          view.focus()
-        }}
-      ></button>
-      {#each visibleCols as c (c)}
+    <div class="head" role="row" aria-rowindex={1}>
+      <div class="corner" role="columnheader" aria-colindex={1}>
+        <button
+          tabindex="-1"
+          title="Select used range"
+          aria-label="Select used range"
+          onclick={() => {
+            commit()
+            start = { row: 0, col: 0 }
+            end = extent
+            view.focus()
+          }}
+        ></button>
+      </div>
+      {#each mountedCols as c (c)}
         <div
           class={['col', { lit: c >= selected.left && c <= selected.right }]}
           role="columnheader"
+          aria-colindex={c + 2}
           style:left={offsets[c] + 'px'}
           style:width={offsets[c + 1] - offsets[c] + 'px'}
         >
@@ -764,22 +813,28 @@
         </div>
       {/each}
     </div>
-    {#each visibleRows as r (r)}
-      <div class="row" role="row" aria-rowindex={r + 1} style:top={(r + 1) * rowHeight + 'px'}>
-        <div class={['num', { lit: r >= selected.top && r <= selected.bottom }]} role="rowheader">
+    {#each mountedRows as r (r)}
+      <div class="row" role="row" aria-rowindex={r + 2} style:top={(r + 1) * rowHeight + 'px'}>
+        <div
+          class={['num', { lit: r >= selected.top && r <= selected.bottom }]}
+          role="rowheader"
+          aria-colindex={1}
+        >
           <button tabindex="-1" onclick={() => pickHeader(0, r)}>{r + 1}</button>
         </div>
-        {#each visibleCols as c (c)}
+        {#each r === start.row ? mountedCols : visibleCols as c (c)}
           {const k = $derived(address(r, c))}
           {const v = $derived(values[k])}
           {const item = $derived(cells[k])}
           {const highlight = $derived(highlights.get(k))}
           {const selectedCell = $derived(inBox(r, c))}
+          {const formatted = $derived(display(v, item))}
           <div
             class={[
               'cell',
               {
                 active: k === active,
+                editing: k === active && editing === 'cell',
                 highlighted: !!highlight,
                 current: !!highlight && highlight.id === issueActive,
                 numeric: typeof v === 'number',
@@ -792,9 +847,16 @@
             tabindex="-1"
             role="gridcell"
             data-cell={k}
-            aria-label={k}
+            aria-label={[
+              k,
+              formatted || (item?.image ? '' : 'Blank'),
+              item?.image?.name,
+              highlight && 'Issue, Alt+Enter'
+            ]
+              .filter(Boolean)
+              .join(', ')}
             aria-selected={selectedCell}
-            aria-colindex={c + 1}
+            aria-colindex={c + 2}
             title={item?.raw ?? ''}
             style:left={offsets[c] + 'px'}
             style:width={offsets[c + 1] - offsets[c] + 'px'}
@@ -808,6 +870,7 @@
             {#if highlight}
               <button
                 class="issue-dot"
+                tabindex="-1"
                 title={highlight.body.slice(0, 160)}
                 aria-label={'Open issue at ' + k}
                 onpointerdown={(e) => e.stopPropagation()}
@@ -818,33 +881,32 @@
                 }}
               ></button>
             {/if}
-            {#if item?.image}<Thumbnail image={item.image} />{/if}
-            {display(v, item)}
+            {#if k === active && editing === 'cell'}
+              <input
+                class="entry"
+                bind:this={entry}
+                bind:value={draft}
+                spellcheck="false"
+                maxlength="4096"
+                aria-label={'Edit ' + active}
+                style:width={Math.max(
+                  offsets[start.col + 1] - offsets[start.col],
+                  Math.min(540, 12 + draft.length * 8, width - gutter)
+                ) + 'px'}
+                onblur={commit}
+              />
+            {:else}
+              {#if item?.image}<Thumbnail image={item.image} />{/if}
+              {formatted}
+            {/if}
           </div>
         {/each}
       </div>
     {/each}
-    {#if editing === 'cell'}
-      <input
-        class="entry"
-        bind:this={entry}
-        bind:value={draft}
-        spellcheck="false"
-        maxlength="4096"
-        aria-label={'Edit ' + active}
-        style:top={(start.row + 1) * rowHeight + 'px'}
-        style:left={offsets[start.col] + 'px'}
-        style:width={Math.max(
-          offsets[start.col + 1] - offsets[start.col],
-          Math.min(540, 12 + draft.length * 8, width - gutter)
-        ) + 'px'}
-        onblur={commit}
-      />
-    {/if}
   </div>
 </div>
 <footer>
-  <span class="address">{selected.range}</span>
+  <span id="sheet-selection" class="address" aria-live="polite" aria-atomic="true">{selected.range}</span>
   {#if hint}<span class="clip">{hint}</span>
   {:else if cell?.image}<button onclick={() => show('image')} class="clip">
       View picture · {cell.image.name}
@@ -863,8 +925,41 @@
       <span class="clip">Sum <strong>{display(metrics.sum, { raw: '', format: 'number' })}</strong></span>
     {/if}
   {/if}
+  <button
+    class="shortcuts"
+    title="Keyboard shortcuts"
+    aria-label="Keyboard shortcuts"
+    onclick={() => show('shortcuts')}
+  >
+    <Keyboard size={16} /><span class="hint-extra">Shortcuts</span>
+  </button>
 </footer>
-{#if dialog === 'functions' || dialog === 'solve'}
+{#if dialog === 'shortcuts'}
+  <Dialog title="Keyboard shortcuts" {close}>
+    <dl class="keys">
+      <dt>Arrow keys</dt>
+      <dd>Move between cells</dd>
+      <dt>Shift + arrows</dt>
+      <dd>Extend selection</dd>
+      <dt>Tab / Shift + Tab</dt>
+      <dd>Leave the grid, or save an in-cell edit and move across</dd>
+      <dt>Enter / Shift + Enter</dt>
+      <dd>Save and move down or up</dd>
+      <dt>F2 / Escape</dt>
+      <dd>Edit cell or cancel editing</dd>
+      <dt>Shift + Space</dt>
+      <dd>Select row</dd>
+      <dt>Ctrl + Space</dt>
+      <dd>Select column</dd>
+      <dt>Alt + Shift + ← / →</dt>
+      <dd>Resize column</dd>
+      <dt>Alt + Enter</dt>
+      <dd>Open the issue at this cell</dd>
+      <dt>Ctrl + Alt + M</dt>
+      <dd>Add an issue</dd>
+    </dl>
+  </Dialog>
+{:else if dialog === 'functions' || dialog === 'solve'}
   <FormulaDialog
     mode={dialog}
     {cells}
@@ -948,7 +1043,6 @@
   }
   .formula button {
     width: 32px;
-    font: italic 600 17px var(--serif);
     color: var(--muted);
     height: 27px;
     border-radius: 5px;
@@ -1008,6 +1102,7 @@
     display: block;
   }
   .corner::after {
+    pointer-events: none;
     content: '';
     position: absolute;
     right: 5px;
@@ -1016,6 +1111,7 @@
     border-width: 0 0 9px 9px;
     border-color: transparent transparent var(--control-border) transparent;
   }
+  .corner button,
   .col button,
   .num button {
     width: 100%;
@@ -1024,15 +1120,15 @@
   }
   .col .resizer {
     position: absolute;
-    right: -3px;
+    right: 0;
     top: 0;
-    width: 8px;
+    width: 24px;
     z-index: 1;
     cursor: col-resize;
     touch-action: none;
   }
   .resizer:hover {
-    background: var(--accent);
+    box-shadow: inset -3px 0 var(--accent);
   }
   .lit,
   .col:hover,
@@ -1081,8 +1177,8 @@
     position: absolute;
     right: 1px;
     top: 1px;
-    width: 18px;
-    height: 19px;
+    width: 24px;
+    height: 24px;
     padding: 0;
     align-items: flex-start;
     justify-content: flex-end;
@@ -1121,7 +1217,11 @@
   .fault {
     color: var(--danger);
   }
+  .cell.editing {
+    overflow: visible;
+  }
   .entry {
+    left: 0;
     z-index: 4;
     font-size: 13px;
     border-radius: 0;
@@ -1136,6 +1236,28 @@
     border-top: 1px solid var(--line);
     min-height: 32px;
     gap: 16px;
+  }
+  .shortcuts {
+    margin-left: auto;
+    min-height: 24px;
+    padding-inline: 5px;
+    flex: none;
+  }
+  .shortcuts:hover {
+    color: var(--accent);
+  }
+  .keys {
+    display: grid;
+    grid-template-columns: minmax(100px, auto) 1fr;
+    gap: 8px 16px;
+    font-size: 13px;
+  }
+  .keys dd {
+    margin: 0;
+    color: var(--muted);
+  }
+  .keys dt {
+    font-weight: 570;
   }
   .address,
   footer strong {

@@ -299,6 +299,13 @@ fn tag(db: &Connection, kind: &str, id: &str, entity_id: &str, add: bool) -> Res
     Ok(())
 }
 
+fn tag_row(r: &Row<'_>) -> rusqlite::Result<Value> {
+    let mut e = entity(r)?;
+    e["manual"] = json!(r.get::<_, bool>(9)?);
+    e["automatic"] = json!(r.get::<_, bool>(10)?);
+    Ok(e)
+}
+
 fn tags(db: &Connection, kind: &str, id: &str) -> Result<Value> {
     ensure!(
         projects::exists(db, kind, id)?,
@@ -311,14 +318,54 @@ fn tags(db: &Connection, kind: &str, id: &str) -> Result<Value> {
         ) SELECT {FIELDS},refs.explicit,refs.automatic FROM refs CROSS JOIN entities e ON e.id=refs.entity_id
           ORDER BY e.name COLLATE NOCASE,e.id LIMIT 500"))?;
     let rows = q
-        .query_map([kind, id], |r| {
-            let mut e = entity(r)?;
-            e["manual"] = json!(r.get::<_, bool>(9)?);
-            e["automatic"] = json!(r.get::<_, bool>(10)?);
-            Ok(e)
-        })?
+        .query_map([kind, id], tag_row)?
         .collect::<rusqlite::Result<_>>()?;
     Ok(Value::Array(rows))
+}
+
+// A notebook page needs only direct mentions and manual tags. Drive both
+// indexes from the small set of visible IDs, including when a note was
+// moved to the trash between fetching the page and requesting its tags.
+fn note_tags(db: &Connection, args: &Value) -> Result<Value> {
+    ensure!(text(args, "kind")? == "note", "Choose notebook notes");
+    let ids = args["ids"].as_array().context("Supply note IDs")?;
+    ensure!(ids.len() <= 80, "Request up to 80 notes at once");
+    let mut grouped: HashMap<&str, Vec<Value>> = HashMap::new();
+    for item in ids {
+        let id = item
+            .as_str()
+            .filter(|s| !s.is_empty() && s.len() <= 128)
+            .context("Invalid note ID")?;
+        grouped.entry(id).or_default();
+    }
+    let mut q = db.prepare_cached(&format!(
+        "WITH visible AS MATERIALIZED (
+             SELECT n.id FROM research_notes n LEFT JOIN deadlines d ON d.id=n.deadline_id
+             WHERE n.id IN (SELECT value FROM json_each(?1)) AND d.status IS NOT 'trashed'
+         ), refs AS (
+             SELECT t.item_id,t.entity_id,1 explicit FROM visible n
+                 CROSS JOIN entity_tags t ON t.kind='note' AND t.item_id=n.id
+             UNION ALL
+             SELECT m.item_id,m.entity_id,0 FROM visible n
+                 CROSS JOIN entity_mentions m ON m.kind='note' AND m.item_id=n.id
+                 WHERE m.entity_id IS NOT NULL
+         ), combined AS (
+             SELECT item_id,entity_id,max(explicit) manual,min(explicit)=0 automatic
+             FROM refs GROUP BY item_id,entity_id
+         )
+         SELECT {FIELDS},r.manual,r.automatic,r.item_id FROM combined r
+         CROSS JOIN entities e ON e.id=r.entity_id
+         ORDER BY r.item_id,e.name COLLATE NOCASE,e.id"
+    ))?;
+    let mut rows = q.query([args["ids"].to_string()])?;
+    while let Some(row) = rows.next()? {
+        if let Some(tags) = grouped.get_mut(row.get_ref(11)?.as_str()?) {
+            if tags.len() < 500 {
+                tags.push(tag_row(row)?);
+            }
+        }
+    }
+    Ok(serde_json::to_value(grouped)?)
 }
 
 pub fn handle(db: &Connection, action: &str, a: &Value, actor: &str) -> Result<Value> {
@@ -330,6 +377,7 @@ pub fn handle(db: &Connection, action: &str, a: &Value, actor: &str) -> Result<V
         "get_entity_context" => context(db, a),
         "suggest_entities" => suggest(db, text(a, "text")?),
         "list_entity_tags" => tags(db, text(a, "kind")?, text(a, "id")?),
+        "list_entity_tags_batch" if actor == "user" => note_tags(db, a),
         "tag_entity" | "untag_entity" => {
             ensure!(
                 action == "tag_entity" || actor == "user",
@@ -386,7 +434,8 @@ fn context(db: &Connection, a: &Value) -> Result<Value> {
     let upcoming = timeline("1", "ASC");
     let past = timeline("0", "DESC");
     let sql=format!("{filter}
-        SELECT json_object('total',(SELECT count(*) FROM hits),'upcoming',{upcoming},'past',{past},
+        SELECT json_object('total',(SELECT count(*) FROM hits),'deadline_total',(SELECT count(*) FROM agenda),
+         'upcoming',{upcoming},'past',{past},
          'projects',json((SELECT json_group_array(json_object('id',p.id,'name',p.name,'color',p.color))
              FROM projects p WHERE p.id IN (
                SELECT project_id FROM project_items WHERE kind='entity' AND item_id=?1
@@ -1074,6 +1123,56 @@ fn infer(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn notebook_tag_batches_match_single_reads_and_hide_trashed_items() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let db = crate::Store::open(dir.path())?;
+        let call = |name: &str, args: Value| db.call(name, args, "user");
+        let d = call(
+            "create_deadline",
+            json!({"title":"Call","due_local":"2099-01-01","timezone":"UTC"}),
+        )?;
+        let a = call(
+            "save_research_note",
+            json!({"title":"A","deadline_id":d["id"],"body":"$ACME and @FedRate"}),
+        )?;
+        let b = call(
+            "save_research_note",
+            json!({"title":"B","project_id":"personal","body":"$ACME"}),
+        )?;
+        let ticker = call("search_entities", json!({"query":"ACME"}))?[0]["id"].clone();
+        call(
+            "tag_entity",
+            json!({"kind":"note","id":a["id"],"entity_id":ticker}),
+        )?;
+        let args = json!({"kind":"note","ids":[a["id"],b["id"],a["id"],"missing"]});
+        let batch = call("list_entity_tags_batch", args.clone())?;
+        for note in [&a, &b] {
+            let single = call("list_entity_tags", json!({"kind":"note","id":note["id"]}))?;
+            assert_eq!(batch[note["id"].as_str().unwrap()], single);
+        }
+        assert_eq!(batch["missing"], json!([]));
+        let activity = call("get_entity_context", json!({"id":ticker}))?;
+        assert_eq!(activity["deadline_total"], 1);
+        assert_eq!(activity["upcoming"][0]["id"], d["id"]);
+        call(
+            "update_deadline",
+            json!({"id":d["id"],"revision":1,"status":"trashed"}),
+        )?;
+        let after = call("list_entity_tags_batch", args.clone())?;
+        assert_eq!(after[a["id"].as_str().unwrap()], json!([]));
+        assert!(call(
+            "list_entity_tags_batch",
+            json!({"kind":"note","ids":vec!["id";81]})
+        )
+        .is_err());
+        call("set_preferences", json!({"assistant":true}))?;
+        assert!(db
+            .call("list_entity_tags_batch", args, "assistant")
+            .is_err());
+        Ok(())
+    }
 
     #[test]
     fn upgrade_populated_v3_and_resume_after_one_row() -> Result<()> {

@@ -25,7 +25,7 @@
   import SheetIcon from '@lucide/svelte/icons/sheet'
   import Dialog from '../Dialog.svelte'
   import Grid from './Grid.svelte'
-  import { calculate } from './engine'
+  import { snapshotValues } from './snapshot'
   import { buildFigure, type Figure } from './figure'
   import { reconcile, type Edits } from './operations'
   import type { Sheet, SheetMeta } from './model'
@@ -119,6 +119,7 @@
     sending = $state.raw<Figure>()
   let issuePanel = $state<IssuePanel>()
   let issueRows = $state.raw<Issue[]>([])
+  let openIssueCount = $derived(issueRows.filter((i) => i.status !== 'resolved').length)
   let issueActive = $state<string>()
   let showIssues = $state(false)
   let workspace = $state<HTMLDivElement>()
@@ -179,7 +180,7 @@
       const s = await call<Sheet>('get_sheet', { id })
       checkpoint = createCheckpoint('sheet', id, s.title)
       displaySheet(s)
-      await call('cache_sheet_values', { id, revision: s.revision, values: calculate(s.cells) })
+      await call('cache_sheet_values', { id, revision: s.revision, values: snapshotValues(s.cells) })
     } catch (e) {
       if (!sheet) loadError = String(e)
     }
@@ -217,7 +218,7 @@
           deadline_id,
           cells,
           widths,
-          values: calculate(cells)
+          values: snapshotValues(cells)
         })
         base = { ...snapshot, ...meta }
         persisted = base.title
@@ -273,7 +274,7 @@
         deadline_id,
         cells,
         widths,
-        values: calculate(cells)
+        values: snapshotValues(cells)
       })
       displaySheet(s)
       await checkpoint?.acknowledged()
@@ -342,7 +343,11 @@
       if (accept) {
         displaySheet(updated)
         grid?.resetHistory()
-        await call('cache_sheet_values', { id, revision: updated.revision, values: calculate(updated.cells) })
+        await call('cache_sheet_values', {
+          id,
+          revision: updated.revision,
+          values: snapshotValues(updated.cells)
+        })
       }
       await listProposals()
       if (!suggestions.length) dialog = null
@@ -375,7 +380,7 @@
       grid?.commit()
       const current = sheet
       const { sheetBlob } = await import('./io')
-      const blob = await sheetBlob(current, calculate(current.cells), format)
+      const blob = await sheetBlob(current, snapshotValues(current.cells), format)
       await download(current.title + '.' + format, blob)
       dialog = null
     } catch (e) {
@@ -415,7 +420,7 @@
     } else if (e.key === 'Escape' && showIssues) showIssues = false
   }}
 />
-<svelte:head><title>{sheet?.title ?? 'Sheet'} · Tauris</title></svelte:head>
+<svelte:head><title>Sheet · Tauris</title></svelte:head>
 {#if !sheet}
   <div class="loader">
     {loadError || 'Opening sheet…'}{#if loadError}<button class="secondary" onclick={onback}>
@@ -424,6 +429,7 @@
   </div>
 {:else}
   <div class="workspace" bind:this={workspace} bind:clientWidth={width}>
+    <h1>{sheet.title}</h1>
     <header>
       <button class="icon menu" title="Open navigation" aria-label="Open navigation" onclick={onmenu}>
         <PanelLeft size={18} />
@@ -455,7 +461,11 @@
           <button
             class={action.linked ? 'doc' : 'icon'}
             title={action.name}
-            aria-label={action.name}
+            aria-label={action.linked && sheet.deadline_title
+              ? action.name + ' · ' + sheet.deadline_title
+              : action.count
+                ? action.name + ' ' + action.count
+                : action.name}
             onclick={action.run}
           >
             <action.icon size={action.linked ? 15 : 17} />
@@ -467,13 +477,11 @@
       <button
         class="icon"
         title="Issues"
-        aria-label="Issues"
+        aria-label={openIssueCount ? 'Issues ' + openIssueCount : 'Issues'}
         aria-pressed={showIssues}
         onclick={() => (showIssues = !showIssues)}
       >
-        <MessageSquareText size={17} />{#if issueRows.some((i) => i.status !== 'resolved')}<b>
-            {issueRows.filter((i) => i.status !== 'resolved').length}
-          </b>{/if}
+        <MessageSquareText size={17} />{#if openIssueCount}<b>{openIssueCount}</b>{/if}
       </button>
       <button
         class={compact ? 'icon' : 'primary'}
@@ -643,6 +651,14 @@
   .icon[aria-pressed='true'] {
     background: var(--tint);
     color: var(--accent);
+  }
+  h1 {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
   }
   .workspace {
     height: 100%;

@@ -14,8 +14,9 @@ function include(path) {
 }
 
 hash.update(JSON.stringify([process.platform, process.arch, process.versions.node]))
-include('package.json')
-include('package-lock.json')
+const prefix = process.argv[2] === 'audit' ? 'scripts/audit/' : ''
+include(prefix + 'package.json')
+include(prefix + 'package-lock.json')
 
 if (process.argv[2] === 'web') {
   for (const path of [

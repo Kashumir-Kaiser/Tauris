@@ -41,8 +41,8 @@ export async function buildFigure(sheet: Sheet, range: string, kind: Figure['kin
     if (!sheet.cells[key]?.image || w * h !== 1) throw new Error('Select one cell containing a picture.')
     return { ...result, image: sheet.cells[key].image! }
   }
-  const { calculate } = await import('./engine')
-  const values = calculate(sheet.cells)
+  const { snapshotValues } = await import('./snapshot')
+  const values = snapshotValues(sheet.cells)
   await call('cache_sheet_values', { id: sheet.id, revision: sheet.revision, values })
   for (let r = top; r < top + h; r++) {
     const keys = Array.from({ length: w }, (_, i) => address(r, left + i))

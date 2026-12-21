@@ -24,11 +24,10 @@
   import Sidebar from './Sidebar.svelte'
   import { readSidebar, saveSidebar } from './sidebar'
   import { lastOpen, type Bootstrap, type TodayData } from './startup'
-  import WorkspaceSearch, { type Hit } from './WorkspaceSearch.svelte'
+  import type { Hit } from './WorkspaceSearch.svelte'
   import { type Kind, type Target, type Item, navigate } from './project'
   import { startSources, triggerSources, renderSourceImage } from './sources/tasks'
   import Dashboard from './Dashboard.svelte'
-  import Library from './Library.svelte'
   import Dialog from './Dialog.svelte'
 
   type Page =
@@ -84,6 +83,29 @@
     error = $state(''),
     loaded = $state(false)
   const sidebar = $state(readSidebar())
+  const shortcutKey = 'tauris-deadline-shortcut'
+  let deadlineShortcut = $state(true)
+  let main = $state<HTMLElement>()
+  onMount(() => {
+    try {
+      deadlineShortcut = localStorage.getItem(shortcutKey) !== 'off'
+    } catch {
+      // This window can still change shortcuts without browser storage.
+    }
+    const syncShortcut = (e: StorageEvent) => {
+      if (e.key === shortcutKey || e.key === null) deadlineShortcut = e.newValue !== 'off'
+    }
+    window.addEventListener('storage', syncShortcut)
+    return () => window.removeEventListener('storage', syncShortcut)
+  })
+  function toggleDeadlineShortcut() {
+    deadlineShortcut = !deadlineShortcut
+    try {
+      localStorage.setItem(shortcutKey, deadlineShortcut ? 'on' : 'off')
+    } catch {
+      notify('Shortcut changed for this window only. Browser storage is unavailable.')
+    }
+  }
   let initialToday = $state.raw<TodayData | null>(null)
   let focus = $state(false),
     mobile = $state(false)
@@ -106,9 +128,11 @@
   $effect(() => {
     if (!theme) return
     const root = document.documentElement
-    root.dataset.theme = dark ? 'dark' : 'light'
+    const mode = dark ? 'dark' : 'light'
+    if (root.dataset.theme !== mode) root.dataset.theme = mode
     const chrome = document.querySelector<HTMLMetaElement>('meta[name="theme-color"]')
-    if (chrome) chrome.content = getComputedStyle(root).getPropertyValue('--bg').trim()
+    // Match --bg without forcing style resolution during the initial render.
+    if (chrome) chrome.content = dark ? '#151918' : '#fcfcfa'
     try {
       localStorage.setItem('tauris-theme', theme)
     } catch {
@@ -552,7 +576,7 @@
     popup = 'search'
   }
   function shortcut(e: KeyboardEvent) {
-    if (!loaded || stale || emergency) return
+    if (!loaded || stale || emergency || e.isComposing) return
     if (e.defaultPrevented || document.querySelector('dialog[open]')) return
     if ((e.metaKey || e.ctrlKey) && e.key === '\\' && !focus && matchMedia('(min-width:851px)').matches) {
       e.preventDefault()
@@ -575,7 +599,7 @@
       (e.target as Element)?.closest('input,textarea,select,[contenteditable]')
     )
       return
-    if (page !== 'Sheet' && e.key.toLowerCase() === 'n') {
+    if (deadlineShortcut && page !== 'Sheet' && e.key.toLowerCase() === 'n') {
       e.preventDefault()
       create()
     }
@@ -773,7 +797,9 @@
 </script>
 
 <svelte:window onkeydown={shortcut} />
-<svelte:head><title>{deadline?.title || visibleTitle} · Tauris</title></svelte:head>
+<svelte:head>
+  <title>{emergency ? 'Recovery' : page === 'Editor' ? 'Document' : page} · Tauris</title>
+</svelte:head>
 
 {#if emergency}
   {#await import('./Emergency.svelte') then { default: Emergency }}
@@ -784,6 +810,9 @@
     class={['shell', { collapsed: sidebar.collapsed, focused: focus, mobile }]}
     inert={(!loaded && !error) || stale}
   >
+    {#if !mobile}
+      <button class="primary skip-main" onclick={() => main?.focus()}>Skip to main content</button>
+    {/if}
     <Sidebar
       {page}
       {projects}
@@ -793,6 +822,7 @@
       {search}
       {showProject}
       preferences={sidebar}
+      ready={loaded}
       bind:mobile
       toggle={toggleSidebar}
       openFocus={showFocus}
@@ -801,7 +831,7 @@
           .then(() => loadProjects())
           .catch(fail)}
     />
-    <main inert={mobile}>
+    <main bind:this={main} tabindex="-1" inert={mobile}>
       {#if page !== 'Editor' && page !== 'Sheet'}
         <header class="topbar">
           <button class="icon mobile-toggle" aria-label="Open navigation" onclick={() => (mobile = true)}>
@@ -835,8 +865,14 @@
           >
             <Bell size={18} />
           </button>
-          <button class="primary new" onclick={() => create()} title="New deadline (N)">
-            <Plus size={16} />New<span class="long-label">deadline</span>
+          <button
+            class="primary new"
+            onclick={() => create()}
+            aria-label="New deadline"
+            aria-keyshortcuts={deadlineShortcut ? 'N' : undefined}
+            title={deadlineShortcut ? 'New deadline (N)' : 'New deadline'}
+          >
+            <Plus size={16} />New{' '}<span class="long-label">deadline</span>
           </button>
         </header>
       {/if}
@@ -846,7 +882,7 @@
             <CircleAlert />{error}<button class="primary" onclick={() => location.reload()}>Retry</button>
           </div>
         {:else if !loaded}
-          <div class="loader">Opening Tauris…</div>
+          <div class="loader" role="status">Opening Tauris…</div>
         {:else if page === 'Today'}
           <Dashboard
             initial={initialToday}
@@ -967,23 +1003,32 @@
           {/await}
         {:else if page === 'Settings'}
           {#await import('./Settings.svelte') then { default: Preferences }}
-            <Preferences {version} activeTheme={theme ?? 'system'} {themeSaving} {setTheme} />
+            <Preferences
+              {version}
+              activeTheme={theme ?? 'system'}
+              {themeSaving}
+              {setTheme}
+              {deadlineShortcut}
+              {toggleDeadlineShortcut}
+            />
           {/await}
         {:else}
-          {#key visibleTitle}
-            <Library
-              {projects}
-              title={visibleTitle}
-              project={''}
-              archive={page === 'Archive'}
-              {version}
-              {today}
-              {open}
-              {edit}
-              {setStatus}
-              {create}
-            />
-          {/key}
+          {#await import('./Library.svelte') then { default: Library }}
+            {#key visibleTitle}
+              <Library
+                {projects}
+                title={visibleTitle}
+                project={''}
+                archive={page === 'Archive'}
+                {version}
+                {today}
+                {open}
+                {edit}
+                {setStatus}
+                {create}
+              />
+            {/key}
+          {/await}
         {/if}
       </div>
     </main>
@@ -1085,7 +1130,9 @@
     </form>
   </Dialog>
 {:else if popup === 'search'}
-  <WorkspaceSearch close={() => (popup = null)} {openHit} />
+  {#await import('./WorkspaceSearch.svelte') then { default: WorkspaceSearch }}
+    <WorkspaceSearch close={() => (popup = null)} {openHit} />
+  {/await}
 {:else if popup === 'activity'}
   <Dialog title="Reminders & activity" close={() => (popup = null)}>
     <h3 class="eyebrow">Scheduled reminders</h3>

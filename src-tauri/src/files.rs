@@ -1,7 +1,7 @@
 use super::*;
 use base64::{engine::general_purpose::STANDARD, Engine};
 use chrono::Datelike;
-use rusqlite::MAIN_DB;
+use rusqlite::{backup::NO_PROGRESS, MAIN_DB};
 use std::io::{Read, Write};
 use std::time::{Duration, SystemTime};
 
@@ -230,7 +230,7 @@ impl Archive {
         let tx = db.unchecked_transaction()?;
         let schema = schema_version(&tx)?;
         let attachments = ids(&tx)?;
-        tx.backup(MAIN_DB, &path, None)?;
+        tx.backup(MAIN_DB, &path, NO_PROGRESS)?;
         tx.commit()?;
         recovery::validate_sqlite(&Connection::open_with_flags(
             &path,
@@ -431,7 +431,7 @@ pub(super) fn stage_backup(dir: &Path, name: &str, temp: &Path) -> Result<PathBu
         );
     }
     let target = temp.join("tauris.db");
-    src.backup(MAIN_DB, &target, None)?;
+    src.backup(MAIN_DB, &target, NO_PROGRESS)?;
     let staged = Connection::open(target)?;
     staged.pragma_update(None, "foreign_keys", true)?;
     migrate(&staged, version)?;

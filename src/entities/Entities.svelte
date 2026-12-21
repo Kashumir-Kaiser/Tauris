@@ -108,21 +108,24 @@
       <div class="row head"><span>Name</span><span>Type</span><span>Mention</span><span>Updated</span></div>
       <div aria-busy={loading}>
         {#each rows.slice(0, size) as entity (entity.id)}
-          <button
-            class="row"
-            onclick={() => navigate('entity', entity.id)}
-            aria-label={'Open entity ' + entity.name}
-            title={entity.name + ' · ' + entityToken(entity)}
-          >
+          <div class="row result">
             <span>
-              <strong>{entity.name}</strong>{#if entity.aliases.length}<small>
+              <button
+                onclick={() => navigate('entity', entity.id)}
+                aria-label={'Open entity ' + entity.name}
+                aria-describedby={'mention-' + entity.id}
+                title={entity.name + ' · ' + entityToken(entity)}
+              >
+                {entity.name}
+              </button>
+              {#if entity.aliases.length}<small>
                   {entity.aliases.join(' · ')}
                 </small>{/if}
             </span>
             <span>{categories[entity.kind]}</span>
-            <b>{entityToken(entity)}</b>
+            <b id={'mention-' + entity.id}>{entityToken(entity)}</b>
             <span>{dateLabel(entity.updated_at)}</span>
-          </button>
+          </div>
         {/each}
       </div>
     {/if}
@@ -216,7 +219,7 @@
   }
   .row span,
   small,
-  strong,
+  .result button,
   b {
     overflow: hidden;
     text-overflow: ellipsis;
@@ -229,15 +232,27 @@
     color: var(--accent);
     font-weight: 550;
   }
-  strong,
+  .result button,
   small {
     display: block;
   }
-  strong {
+  .result {
+    position: relative;
+  }
+  .result button {
+    width: 100%;
+    min-height: 24px;
+    text-align: left;
     font-weight: 550;
     color: var(--ink);
   }
-  button.row:hover {
+  .result button::after {
+    content: '';
+    position: absolute;
+    inset: 0;
+  }
+  .result:hover,
+  .result:focus-within {
     background: var(--hover);
   }
   small,

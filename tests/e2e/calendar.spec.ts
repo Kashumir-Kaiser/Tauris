@@ -15,7 +15,8 @@ test('schedule a deadline, move it, plan a work session and open its draft', asy
   const a = active!.slice(0, 8) + '14'
   const b = active!.slice(0, 8) + '15'
   const day = (value: string) => calendar.locator('[data-drop="' + value + '"]')
-  const deadline = (value: string) => day(value).getByRole('button', { name: 'Deadline · ' + title })
+  const deadline = (value: string) =>
+    day(value).getByRole('button', { name: new RegExp('^Deadline · .*' + title) })
   const modal = page.getByRole('dialog')
   await page.getByTitle('New deadline (N)').click()
   await expect(modal.locator('input[type=date]')).toHaveValue(active!)
@@ -46,7 +47,7 @@ test('schedule a deadline, move it, plan a work session and open its draft', asy
     .first()
     .fill(active + 'T10:00')
   await modal.getByRole('button', { name: 'Schedule session' }).click()
-  const session = calendar.getByRole('button', { name: 'Work session · ' + title })
+  const session = calendar.getByRole('button', { name: new RegExp('^Work session · .*' + title) })
   await expect(session).toBeVisible()
   await byName('Sessions').click()
   await expect(session).toHaveCount(0)
@@ -78,5 +79,5 @@ test('a narrow month fits seven days and opens the agenda for a busy day', async
     await planner.locator('.calendar-body').evaluate((node) => node.scrollWidth - node.clientWidth)
   ).toBe(0)
   await count.click()
-  await expect(planner.getByRole('button', { name: 'Deadline · ' + title })).toBeVisible()
+  await expect(planner.getByRole('button', { name: new RegExp('^Deadline · .*' + title) })).toBeVisible()
 })

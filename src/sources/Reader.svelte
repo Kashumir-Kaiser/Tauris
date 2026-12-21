@@ -4,7 +4,17 @@
   import EmbeddedDraft from './EmbeddedDraft.svelte'
   import EntityTags from '../entities/EntityTags.svelte'
   import type { Note } from '../editor/research'
-  import { preferences, remember, followUp, clipFor, selectedClip, highlighted, type Clip } from './notebook'
+  import {
+    preferences,
+    remember,
+    followUp,
+    clipFor,
+    selectedClip,
+    highlighted,
+    loadNoteBatch,
+    type NoteBatch,
+    type Clip
+  } from './notebook'
   import { call, fail, notify, native, encodeAnchor, type SourceAnchor } from '../api'
   import { connections, focusItem, navigate, type Item } from '../project'
   import {
@@ -57,9 +67,13 @@
   let panelWidth = $state(0)
   let pending = $state.raw<Note>()
   let embedded = $state<EmbeddedDraft>()
-  let notes = $state.raw<Note[]>([]),
-    notesBusy = $state(false),
-    count = $state(80)
+  type Feed = NoteBatch & { version: number; project: string }
+  let feeds = $state.raw<Partial<Record<'all' | 'quotes', Feed>>>({})
+  let filter = $state<'all' | 'quotes'>('all'),
+    notesBusy = $state(false)
+  let noteRequest: AbortController | undefined
+  const feed = $derived(feeds[filter]?.project === projectId ? feeds[filter] : undefined)
+  const notes = $derived(feed?.notes ?? [])
   let anchor = $state.raw<SourceAnchor>()
   let selected = $state.raw<Clip>()
   let page = $state(untrack(() => initialAnchor?.page ?? initialPage ?? saved.page))
@@ -129,22 +143,52 @@
       live = false
     }
   })
+  async function loadNotes(append = false) {
+    const current = feed
+    if (append && (notesBusy || !current?.next)) return
+    noteRequest?.abort()
+    if (!append && current?.version === version) {
+      notesBusy = false
+      return
+    }
+    noteRequest = new AbortController()
+    const { signal } = noteRequest
+    const tab = filter,
+      revision = version
+    const scope = { project_id: projectId, source_id: id, highlights_only: tab === 'quotes' }
+    notesBusy = true
+    try {
+      // Appending reads just the next page. After a change, refresh the
+      // previously visible depth in place, retaining keyed DOM and scroll.
+      const list = new Map<string, Note>()
+      if (append && current) for (const note of current.notes) list.set(note.id, note)
+      const tags = { ...(append ? current?.tags : {}) }
+      let next = append ? (current?.next ?? null) : null
+      const previousDepth = current?.notes.length ?? 0
+      do {
+        const batch = await loadNoteBatch(scope, next, signal)
+        signal.throwIfAborted()
+        for (const note of batch.notes) list.set(note.id, note)
+        Object.assign(tags, batch.tags)
+        next = batch.next
+      } while (!append && next && list.size < previousDepth)
+      feeds = {
+        ...feeds,
+        [tab]: { project: scope.project_id, version: revision, notes: [...list.values()], tags, next }
+      }
+    } catch (e) {
+      if (!signal.aborted) fail(e)
+    } finally {
+      if (!signal.aborted) notesBusy = false
+    }
+  }
   $effect(() => {
     void version
-    let live = true
-    const args = { project_id: projectId, source_id: id, limit: count }
-    notesBusy = true
-    call<Note[]>('list_notes', args)
-      .then((rows) => {
-        if (live) notes = rows
-      })
-      .catch(fail)
-      .finally(() => {
-        if (live) notesBusy = false
-      })
-    return () => {
-      live = false
-    }
+    void projectId
+    void id
+    void filter
+    untrack(() => void loadNotes())
+    return () => noteRequest?.abort()
   })
   function setSplit(value: number) {
     split = Math.min(70, Math.max(30, value))
@@ -609,14 +653,13 @@
           {jump}
           {clear}
           loading={notesBusy}
-          more={notes.length === count && count < 500}
-          loadMore={() => (count = Math.min(500, count + 80))}
+          tags={feed?.tags ?? {}}
+          bind:filter
+          more={!!feed?.next}
+          loadMore={() => void loadNotes(true)}
           edit={editNote}
           oncite={cite}
-          onsave={(note) => {
-            notes = [note, ...notes.filter((n) => n.id !== note.id)]
-            changed()
-          }}
+          onsave={changed}
         />
       </div>
       {#if mode === 'draft'}

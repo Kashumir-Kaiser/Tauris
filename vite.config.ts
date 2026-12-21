@@ -2,6 +2,40 @@ import { defineConfig, type Plugin } from 'vite'
 import { svelte } from '@sveltejs/vite-plugin-svelte'
 import { readdirSync, readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
+import { gzipSync } from 'node:zlib'
+
+// The local host can serve the first paint without a script round trip or
+// runtime compression. Tauri uses the same assets directly from its bundle.
+function startupAssets(): Plugin {
+  return {
+    name: 'tauris-startup',
+    apply: 'build',
+    transformIndexHtml: {
+      order: 'post',
+      handler(html) {
+        const script = readFileSync('public/appearance.js', 'utf8').replaceAll('\r\n', '\n')
+        return html.replace('<script src="/appearance.js"></script>', () => '<script>' + script + '</script>')
+      }
+    },
+    generateBundle: {
+      order: 'post',
+      handler(_, output) {
+        const entry = output['index.html']
+        if (entry?.type !== 'asset') return
+        for (const [, name] of String(entry.source).matchAll(
+          /(?:href|src)="\/(assets\/[^"]+\.(?:css|js))"/g
+        )) {
+          const file = output[name]
+          if (!file) continue
+          const bytes = file.type === 'asset' ? file.source : file.code
+          if (bytes.length >= 1024) {
+            this.emitFile({ type: 'asset', fileName: name + '.gz', source: gzipSync(bytes) })
+          }
+        }
+      }
+    }
+  }
+}
 
 // The PDF reader and OCR worker resolve these files by name. Keep an explicit
 // allowlist for development and emit the same local assets in packaged builds.
@@ -50,7 +84,7 @@ function readingAssets(): Plugin {
 }
 
 export default defineConfig({
-  plugins: [svelte(), readingAssets()],
+  plugins: [svelte(), readingAssets(), startupAssets()],
   server: { host: '127.0.0.1', port: 1420, strictPort: true },
   build: {
     target: ['es2022', 'safari16'],

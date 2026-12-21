@@ -53,7 +53,7 @@
   <Glyph kind={item.kind} />
   <div>
     <small>{detail(item)}</small>
-    <h3>{item.title}</h3>
+    <h2 tabindex="-1">{item.title}</h2>
   </div>
   <button class="icon" title="Close" aria-label="Close details" onclick={close}><X size={16} /></button>
 </div>
@@ -112,9 +112,16 @@
   <b>Connections · {links.length}</b>
   <button onclick={() => connections(item.kind, item.id, projectId)}>Add link</button>
 </div>
+<span hidden id="map-incoming">Incoming link</span>
+<span hidden id="map-outgoing">Outgoing link</span>
 {#each links.slice(0, limit) as { target, edge, incoming }}
   <div class="link">
-    <button class="neighbor" title={'Show ' + target.title + ' on map'} onclick={() => select(keyOf(target))}>
+    <button
+      class="neighbor"
+      title={'Show ' + target.title + ' on map'}
+      aria-describedby={incoming ? 'map-incoming' : 'map-outgoing'}
+      onclick={() => select(keyOf(target))}
+    >
       <Glyph kind={target.kind} size={13} />
       <span>
         <strong class="clip">{target.label || target.title}</strong>
@@ -158,7 +165,7 @@
     min-width: 0;
     overflow-wrap: anywhere;
   }
-  h3 {
+  h2 {
     font-size: 15px;
     line-height: 1.32;
     font-weight: 600;

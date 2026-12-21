@@ -252,6 +252,10 @@
         data-map-key={card.id}
         class={['card', { selected: active === card.id, pinned: !!card.item.pinned, movable: !grouping }]}
         aria-pressed={active === card.id}
+        aria-keyshortcuts={grouping
+          ? undefined
+          : 'Shift+ArrowLeft Shift+ArrowRight Shift+ArrowUp Shift+ArrowDown'}
+        aria-describedby={grouping ? undefined : 'map-move-help'}
         title={card.item.title}
         aria-label={names[card.item.kind] + ' · ' + (card.item.label || card.item.title)}
         style:width={cardWidth + 'px'}
@@ -288,12 +292,12 @@
       <Scan size={16} />
     </button>
   </div>
-  <span class="hint">
+  <span class="hint" id="map-move-help">
     {grouping
       ? 'Use Connections view to move items.'
       : z < 0.58
         ? 'Zoom in to see labels.'
-        : 'Drag to move · Scroll to zoom'}
+        : 'Drag or use Shift + arrows to move · Scroll to zoom'}
   </span>
 </div>
 

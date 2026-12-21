@@ -35,6 +35,7 @@ Open a filing beside a [research notebook](docs/guide.md#books-lectures-and-save
 | `./tauris.sh build` | Build the web app and MCP adapter |
 | `./tauris.sh test` | Run checks, unit tests, MCP and browser tests |
 | `./tauris.sh test quick` | Check types and run unit tests |
+| `./tauris.sh audit` | Write the [local audit](docs/guide.md#local-audit) to `reports/audit/index.html` |
 | `./tauris.sh start desktop` | Run the desktop app |
 | `./tauris.sh help` | Show all commands |
 

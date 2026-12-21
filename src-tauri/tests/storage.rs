@@ -44,6 +44,52 @@ fn restore(store: &Store, name: &Value) -> Result<Value> {
 }
 
 #[test]
+fn patched_sqlite_restores_a_v3_workspace_with_searchable_notes() -> Result<()> {
+    // Guard the actual runtime library, including builds where the linker
+    // could substitute an older system SQLite for the bundled copy.
+    assert!(
+        rusqlite::version_number() >= 3_054_001,
+        "SQLite {}",
+        rusqlite::version()
+    );
+    let dir = tempfile::tempdir()?;
+    let database = dir.path().join("tauris.db");
+    rusqlite::Connection::open(&database)?
+        .execute_batch(include_str!("fixtures/workspace-v3.sql"))?;
+    let store = Store::open(dir.path())?;
+    let backups = store.call("list_backups", json!({}), "user")?;
+    let name = &backups[0];
+    let snapshot = dir
+        .path()
+        .join("backups")
+        .join(name.as_str().context("missing snapshot")?)
+        .join("tauris.db");
+    let before = fs::read(&snapshot)?;
+    deadline(&store, "After upgrade")?;
+    restore(&store, name)?;
+    assert_eq!(fs::read(&snapshot)?, before);
+    drop(store);
+
+    let store = Store::open(dir.path())?;
+    let tasks = store.call("list_deadlines", json!({}), "user")?;
+    assert_eq!(tasks.as_array().unwrap().len(), 1);
+    assert_eq!(tasks[0]["title"], "Results $ACME");
+    let notes = store.call("list_notes", json!({"query":"margins"}), "user")?;
+    assert_eq!(notes[0]["title"], "Annual report");
+    assert_eq!(notes[0]["document_id"], tasks[0]["document_id"]);
+    let search = store.call("search_workspace", json!({"query":"revenue"}), "user")?;
+    assert_eq!(search[0]["deadline_id"], tasks[0]["id"]);
+    let point = store.call("protect_now", json!({}), "user")?;
+    let preview = store.call(
+        "preview_point",
+        json!({"sequence":point["sequence"]}),
+        "user",
+    )?;
+    assert_eq!(preview["counts"]["notes"], 1);
+    Ok(())
+}
+
+#[test]
 fn portable_backup_preserves_cited_attachment_and_pre_restore_recovery() -> Result<()> {
     let destination = tempfile::tempdir()?;
     let (archive_name, task, original, updated, hash) = {

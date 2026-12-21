@@ -156,7 +156,7 @@ test('MCP proposals preserve in-progress edits and link an approved chart to the
     .toMatchObject({ revision, values_available: true, cells: { B4: { raw: '=SUM(B2:B3)', value: 9 } } })
   await page.locator('nav').getByRole('button', { name: 'Sheets', exact: true }).click()
   await page.getByRole('button', { name: 'Open ' + title, exact: true }).click()
-  const cell = (name: string) => page.getByRole('gridcell', { name, exact: true })
+  const cell = (name: string) => page.getByRole('gridcell', { name: new RegExp('^' + name + ', ') })
   const edits = page.getByRole('button', { name: 'Suggested edits' })
   const review = page.getByRole('dialog', { name: 'Suggested edits' })
   const accept = review.getByRole('button', { name: 'Accept changes' })

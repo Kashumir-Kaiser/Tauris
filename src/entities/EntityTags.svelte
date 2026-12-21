@@ -133,6 +133,7 @@
   }
   button {
     color: inherit;
+    min-height: 24px;
     border-radius: 5px;
     padding: 3px 6px;
     max-width: 100%;
@@ -149,6 +150,7 @@
     text-decoration: underline;
   }
   button.remove {
+    min-width: 24px;
     padding: 4px 5px 4px 0;
     flex: none;
   }

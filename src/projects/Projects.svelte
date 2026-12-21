@@ -237,17 +237,18 @@
         <article class="project-tone" style:--project={p.color}>
           <button
             class="project"
-            aria-label={'Open project ' + p.name}
+            aria-label={'Open project ' +
+              p.name +
+              (p.item_count != null ? ' · ' + p.item_count + (p.item_count === 1 ? ' item' : ' items') : '')}
             title={p.name}
             onclick={() => onproject(p.id)}
           >
             <span class="folder"><Folder size={16} /></span>
             <strong class="clip">{p.name}</strong>
-            <small>
-              {p.item_count != null
-                ? p.item_count + ' ' + (p.item_count === 1 ? 'item' : 'items')
-                : 'Open project'}
-            </small>
+            {#if p.item_count != null}<small>
+                {p.item_count}
+                {p.item_count === 1 ? 'item' : 'items'}
+              </small>{/if}
             <ArrowUpRight size={14} />
           </button>
           {@render projectPin(p)}
@@ -297,7 +298,7 @@
           <div class="spacer"></div>
           <button
             class="secondary focus"
-            aria-label="Focus project for ChatGPT"
+            aria-label="Focus for ChatGPT"
             title="Focus project for ChatGPT"
             onclick={() => focusItem('project', projectId).catch(fail)}
           >

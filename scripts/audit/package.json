@@ -1,0 +1,9 @@
+{
+  "name": "tauris-local-audit",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "axe-core": "4.14.1",
+    "lighthouse": "13.9.1"
+  }
+}

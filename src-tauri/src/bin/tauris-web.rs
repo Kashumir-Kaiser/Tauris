@@ -2,7 +2,7 @@
 use anyhow::Result;
 use axum::{
     extract::{DefaultBodyLimit, State},
-    http::{HeaderMap, StatusCode},
+    http::{HeaderMap, HeaderValue, StatusCode, Uri},
     response::{
         sse::{Event, KeepAlive},
         Sse,
@@ -10,8 +10,10 @@ use axum::{
     routing::{get, post},
     Json, Router,
 };
+use base64::{engine::general_purpose::STANDARD, Engine};
 use serde::Deserialize;
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
 use std::{convert::Infallible, sync::Arc, time::Duration};
 use tauris::Store;
 use tower_http::services::ServeDir;
@@ -71,6 +73,35 @@ async fn changes(
     });
     state.attached.notify_one();
     Ok(Sse::new(stream).keep_alive(KeepAlive::default()))
+}
+
+// Only Vite's content-addressed assets survive an upgrade. Never cache
+// workspace responses, live events, entry HTML, reader data or errors.
+fn immutable_asset(path: &str, status: StatusCode) -> bool {
+    if !status.is_success() {
+        return false;
+    }
+    let Some((stem, ext)) = path
+        .strip_prefix("/assets/")
+        .and_then(|name| name.rsplit_once('.'))
+    else {
+        return false;
+    };
+    !stem.contains('/')
+        && matches!(ext, "js" | "css" | "woff2" | "svg")
+        && stem.len() > 9
+        && stem.as_bytes()[stem.len() - 9] == b'-'
+        && stem.as_bytes()[stem.len() - 8..]
+            .iter()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-'))
+}
+
+fn policy() -> HeaderValue {
+    // Only this pre-paint script may run inline. Normalize Windows checkouts
+    // the same way as the HTML parser and the production Vite transform.
+    let script = include_str!("../../../public/appearance.js").replace("\r\n", "\n");
+    let hash = STANDARD.encode(Sha256::digest(script.as_bytes()));
+    HeaderValue::from_str(&format!("default-src 'self'; script-src 'self' 'wasm-unsafe-eval' 'sha256-{hash}'; worker-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; frame-ancestors 'none'; object-src 'none'; base-uri 'none'; form-action 'none'")).expect("valid static CSP")
 }
 
 #[tokio::main]
@@ -152,16 +183,62 @@ async fn main() -> Result<()> {
     if !assets.join("index.html").is_file() {
         eprintln!("Frontend unavailable. Run npm run build for the browser UI.");
     }
-    let app=Router::new().route("/api",post(request)).route("/changes",get(changes))
-        .layer(DefaultBodyLimit::max(48*1024*1024)).fallback_service(ServeDir::new(assets)).with_state(state)
-        .layer(axum::middleware::map_response(|mut response:axum::response::Response| async {
-            let headers=response.headers_mut();
-            headers.insert("content-security-policy",axum::http::HeaderValue::from_static("default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; frame-ancestors 'none'; object-src 'none'; base-uri 'none'; form-action 'none'"));
-            headers.insert("x-content-type-options",axum::http::HeaderValue::from_static("nosniff"));
-            headers.insert("cache-control",axum::http::HeaderValue::from_static("no-store"));
-            response
-        }));
+    let csp = policy();
+    let app = Router::new()
+        .route("/api", post(request))
+        .route("/changes", get(changes))
+        .layer(DefaultBodyLimit::max(48 * 1024 * 1024))
+        .fallback_service(ServeDir::new(assets).precompressed_gzip())
+        .with_state(state)
+        .layer(axum::middleware::map_response(
+            move |uri: Uri, mut response: axum::response::Response| {
+                let immutable = immutable_asset(uri.path(), response.status());
+                let headers = response.headers_mut();
+                headers.insert("content-security-policy", csp.clone());
+                headers.insert(
+                    "x-content-type-options",
+                    HeaderValue::from_static("nosniff"),
+                );
+                headers.insert("referrer-policy", HeaderValue::from_static("no-referrer"));
+                headers.insert(
+                    "x-robots-tag",
+                    HeaderValue::from_static("noindex, nofollow, noarchive"),
+                );
+                if immutable {
+                    headers.insert(
+                        "cache-control",
+                        HeaderValue::from_static("private, max-age=31536000, immutable"),
+                    );
+                    headers.append("vary", HeaderValue::from_static("Accept-Encoding"));
+                } else {
+                    headers.insert("cache-control", HeaderValue::from_static("no-store"));
+                }
+                std::future::ready(response)
+            },
+        ));
     println!("Tauris is running on http://{host}");
     axum::serve(server, app).await?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn cache_only_successful_fingerprinted_assets() {
+        let hashed = "/assets/index-DU_jH-zj.js";
+        assert!(immutable_asset(hashed, StatusCode::OK));
+        assert!(!immutable_asset(hashed, StatusCode::NOT_FOUND));
+        for path in [
+            "/",
+            "/api",
+            "/changes",
+            "/reader/pdf.worker.mjs",
+            "/assets/app.js",
+            "/assets/x-aaaaaaaa.html",
+            "/assets/sub/x-12345678.css",
+        ] {
+            assert!(!immutable_asset(path, StatusCode::OK), "{path}");
+        }
+    }
 }

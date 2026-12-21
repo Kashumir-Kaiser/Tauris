@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { untrack } from 'svelte'
+  import { tick, untrack } from 'svelte'
   import type { ProjectData, Item, Kind } from '../project'
   import { Search, List, X, Plus } from '../icons'
   import Network from '@lucide/svelte/icons/network'
@@ -35,6 +35,17 @@
     relation = $state(''),
     pinned = $state(false)
   let entities = $state(true)
+  let browseButton: HTMLButtonElement
+  let aside = $state<HTMLElement>()
+  let returnFocus: HTMLElement | undefined
+  const panelId = $props.id()
+  async function toggleBrowse() {
+    browse = !browse
+    listLimit = 50
+    await tick()
+    if (browse) aside?.querySelector('h2')?.focus()
+    else browseButton?.focus()
+  }
   const hasEntities = $derived(data.items.some((item) => item.kind === 'entity'))
   let mode = $state('connections')
   const lookup = $derived(new Map(data.items.map((item) => [keyOf(item), item])))
@@ -90,7 +101,7 @@
       (event.target instanceof HTMLElement && event.target.matches('input,textarea,select'))
     )
       return
-    if (browse) browse = false
+    if (browse) void toggleBrowse()
     else if (active) choose('')
   }
   function clear() {
@@ -103,6 +114,14 @@
     depth = 0
   }
   function choose(id: string, center = false) {
+    const source = document.activeElement
+    const moveFocus =
+      browse ||
+      !!aside?.contains(source) ||
+      center ||
+      (source instanceof HTMLElement && source.hasAttribute('data-map-key'))
+    if (id && !aside?.contains(source) && source instanceof HTMLElement) returnFocus = source
+    if (browse) returnFocus = browseButton
     browse = false
     if (!id) depth = 0
     if (id && center) {
@@ -110,6 +129,12 @@
       jump++
     }
     active = id
+    if (moveFocus)
+      void tick().then(() => {
+        if (id) aside?.querySelector('h2')?.focus()
+        else if (returnFocus?.isConnected && returnFocus !== document.body) returnFocus.focus()
+        else browseButton?.focus()
+      })
   }
 </script>
 
@@ -146,14 +171,13 @@
       <ListFilter size={15} /><span>Filters</span>{#if filtered}<b>•</b>{/if}
     </button>
     <button
+      bind:this={browseButton}
       class={['tool', { applied: browse }]}
       aria-label="Browse map items"
       title="Browse map items"
-      aria-pressed={browse}
-      onclick={() => {
-        browse = !browse
-        listLimit = 50
-      }}
+      aria-expanded={browse}
+      aria-controls={browse ? panelId : undefined}
+      onclick={toggleBrowse}
     >
       <List size={16} /><span>Items</span>
     </button>
@@ -163,7 +187,7 @@
       {items.length === 1 ? 'item' : 'items'} · {links.length}
       {links.length === 1 ? 'connection' : 'connections'}
     </small>
-    <button class="secondary" title="Add existing item" aria-label="Add existing item" onclick={add}>
+    <button class="secondary" title="Add existing item" aria-label="Add item to project" onclick={add}>
       <Plus size={14} /><span>Add item</span>
     </button>
   </div>
@@ -194,11 +218,11 @@
       {/if}
     </div>
     {#if browse || selection}
-      <aside>
+      <aside id={panelId} bind:this={aside} aria-label={browse ? 'Map items' : 'Item details'}>
         {#if browse}
           <div class="browse-title">
-            <h3>Items · {items.length}</h3>
-            <button class="icon" aria-label="Close list" onclick={() => (browse = false)}>
+            <h2 tabindex="-1">Items · {items.length}</h2>
+            <button class="icon" aria-label="Close list" onclick={toggleBrowse}>
               <X size={16} />
             </button>
           </div>
@@ -371,6 +395,9 @@
   .browse-title {
     justify-content: space-between;
     margin-bottom: 8px;
+  }
+  .browse-title h2 {
+    font-size: 15px;
   }
   .result-item {
     width: 100%;

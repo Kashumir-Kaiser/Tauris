@@ -36,6 +36,7 @@ export type Context = {
   projects: Project[]
   upcoming?: Reference[]
   past?: Reference[]
+  deadline_total: number
   total: number
   next_offset: number | null
 }

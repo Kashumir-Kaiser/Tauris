@@ -1,6 +1,40 @@
 import type { Note } from '../editor/research'
+import type { Tag } from '../entities/model'
 import type { Passage, SourceAnchor } from './files'
-import { encodeAnchor } from '../api'
+import { call, encodeAnchor } from '../api'
+
+export const notePageSize = 80
+type Cursor = { updated_at: string; seq: number }
+type Page = { items: Note[]; next_cursor: Cursor | null }
+export type NoteBatch = {
+  notes: Note[]
+  tags: Record<string, Tag[]>
+  next: Cursor | null
+}
+
+// Keep notes and their tags together. Cancelled reads never replace a newer
+// filter or mix references from an earlier project with the current one.
+export async function loadNoteBatch(
+  scope: { source_id: string; project_id: string; highlights_only: boolean },
+  cursor: Cursor | null,
+  signal: AbortSignal
+): Promise<NoteBatch> {
+  const { items, next_cursor } = await call<Page>('list_notes', {
+    ...scope,
+    notebook_page: true,
+    cursor,
+    limit: notePageSize
+  })
+  signal.throwIfAborted()
+  const ids = items
+    .filter((note) => /@|\$[\p{N}_.:-]*\p{L}/u.test(note.body || note.summary || ''))
+    .map((note) => note.id)
+  const tags = ids.length
+    ? await call<Record<string, Tag[]>>('list_entity_tags_batch', { kind: 'note', ids })
+    : {}
+  signal.throwIfAborted()
+  return { notes: items, next: next_cursor, tags }
+}
 
 export type Clip = { anchor: SourceAnchor; quote: string; locator: string }
 export function clipFor(passage: Passage, start?: number, end?: number): Clip {

@@ -808,7 +808,11 @@
     </button>
     <button
       class="draft-title"
-      aria-label={embedded ? 'Open full document' : deadline.due_local ? undefined : 'Edit document'}
+      aria-label={embedded
+        ? 'Open full document · ' + deadline.title + (deadline.due_local ? ' Due ' + due : '')
+        : deadline.due_local
+          ? undefined
+          : 'Edit document · ' + deadline.title}
       title={embedded ? 'Open full document' : deadline.due_local ? 'Edit deadline' : 'Edit document'}
       onclick={onedit}
     >

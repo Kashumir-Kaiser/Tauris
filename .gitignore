@@ -8,3 +8,6 @@
 /test-results/
 /playwright-report/
 __pycache__/
+
+/scripts/audit/node_modules/
+/reports/audit/

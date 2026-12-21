@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { calculate, functions, isSafeFormula, solve, toExcelFormula } from './engine'
+import { compile, compileCell } from './formula-parser'
 import type { Cells } from './model'
 
 function sheet(entries: Record<string, string | number>): Cells {
@@ -8,6 +9,20 @@ function sheet(entries: Record<string, string | number>): Cells {
 const values = (entries: Record<string, string | number>) => calculate(sheet(entries))
 
 describe('formula evaluation', () => {
+  it('retains only syntax for unchanged cells beyond the shared cache and rechecks mutable input', () => {
+    const cells = sheet({ A1: 2, B1: '=A1+17' })
+    const syntax = compileCell(cells.B1)
+    expect(calculate(cells).B1).toBe(19)
+    for (let i = 0; i < 2100; i++) compile('=B1+' + i)
+    expect(compileCell(cells.B1)).toBe(syntax)
+    expect(calculate({ ...cells, A1: { raw: '3' } }).B1).toBe(20)
+    cells.B1.raw = '=A1*2'
+    expect(calculate(cells).B1).toBe(4)
+    cells.B1.raw = '=B1'
+    expect(calculate(cells).B1).toBe('#CYCLE!')
+    cells.B1.raw = '=' + '1+'.repeat(300) + '1'
+    expect(calculate(cells).B1).toBe('#LIMIT!')
+  })
   it('resolves forward references, absolute ranges, percentages, exponents and escaped strings', () => {
     const cells = sheet({
       C1: '=SUM($A1:B$2)*1.5e1%',

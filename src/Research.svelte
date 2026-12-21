@@ -59,6 +59,7 @@
 {:else}
   <div class="library-pane">
     <header>
+      <h1>Research library</h1>
       <button class="secondary" onclick={() => switchProject()}><ArrowLeft size={15} />All notes</button>
       <select
         aria-label="Library project"
@@ -98,6 +99,14 @@
     gap: 10px;
     padding: 8px var(--page-gutter);
     border-bottom: 1px solid var(--line);
+  }
+  h1 {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    white-space: nowrap;
+    clip-path: inset(50%);
   }
   select {
     max-width: 320px;

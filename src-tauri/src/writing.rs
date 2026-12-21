@@ -923,6 +923,59 @@ fn note_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Value> {
     Ok(note)
 }
 
+// Internal reader pages use the same ordering as list_notes. A timestamp
+// plus sequence boundary stays stable when new notes arrive during paging.
+fn notebook_page(db: &Connection, args: &Value) -> Result<Value> {
+    let source = required(args, "source_id")?;
+    let project = required(args, "project_id")?;
+    let limit = args["limit"].as_i64().unwrap_or(80).clamp(1, 80) as usize;
+    let cursor = &args["cursor"];
+    let before = if cursor.is_null() {
+        None
+    } else {
+        Some((
+            required(cursor, "updated_at")?,
+            cursor["seq"]
+                .as_i64()
+                .context("Invalid notebook position")?,
+        ))
+    };
+    let mut stmt = db.prepare_cached(
+        "SELECT e.snapshot,n.document_id,n.deadline_id,n.project_id,n.updated_at,n.seq
+         FROM research_notes n JOIN evidence_revisions e ON e.id=n.evidence_id
+         LEFT JOIN deadlines d ON d.id=n.deadline_id
+         WHERE json_extract(e.snapshot,'$.source_id')=?1 AND d.status IS NOT 'trashed'
+           AND EXISTS(SELECT 1 FROM project_items p
+               WHERE p.project_id=?2 AND p.kind='note' AND p.item_id=n.id)
+           AND (?3 IS NULL OR (n.updated_at,n.seq)<(?3,?4))
+           AND (NOT ?5 OR json_extract(e.snapshot,'$.quote')!='')
+         ORDER BY n.updated_at DESC,n.seq DESC LIMIT ?6",
+    )?;
+    let mut rows = stmt.query(params![
+        source,
+        project,
+        before.map(|v| v.0),
+        before.map(|v| v.1),
+        args["highlights_only"] == true,
+        limit + 1,
+    ])?;
+    let mut items = Vec::with_capacity(limit);
+    let mut next = Value::Null;
+    while let Some(row) = rows.next()? {
+        let mut note = note_row(row)?;
+        crate::sources::anchors::resolve(db, &mut note)?;
+        items.push(note);
+        if items.len() == limit {
+            let position = json!({"updated_at":row.get::<_,String>(4)?,"seq":row.get::<_,i64>(5)?});
+            if rows.next()?.is_some() {
+                next = position;
+            }
+            break;
+        }
+    }
+    Ok(json!({"items":items,"next_cursor":next}))
+}
+
 fn notes(db: &Connection, id: Option<&str>, args: &Value, unbounded: bool) -> Result<Value> {
     let (limit, offset) = if unbounded { (-1, 0) } else { page(args) };
     let query = args["query"].as_str().unwrap_or_default().trim();
@@ -1504,6 +1557,9 @@ pub fn handle(db: &Connection, action: &str, args: &Value, actor: &str) -> Resul
             required(args, "source_id")?;
             return notes(db, document_id(args)?, args, false);
         }
+        "list_notes" if actor == "user" && args["notebook_page"] == true => {
+            return notebook_page(db, args)
+        }
         "list_notes" | "search_research" => return notes(db, document_id(args)?, args, false),
         "get_evidence" => {
             let evidence_id = required(args, "evidence_id")?;
@@ -1561,6 +1617,56 @@ mod tests {
 
     fn paragraph(id: &str, text: &str) -> Value {
         json!({"type":"paragraph","attrs":{"id":id},"content":[{"type":"text","text":text}]})
+    }
+
+    #[test]
+    fn notebook_pages_handle_ties_filters_and_concurrent_inserts() -> Result<()> {
+        let db = Connection::open_in_memory()?;
+        crate::migrate(&db, 0)?;
+        db.execute_batch(
+            "WITH RECURSIVE rows(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM rows WHERE n<503)
+             INSERT INTO research_notes(seq,id,revision,evidence_id,updated_at,project_id)
+             SELECT n,'n'||n,1,'e'||n,'2026-03-01','personal' FROM rows;
+             INSERT INTO evidence_revisions
+             SELECT evidence_id,id,json_object('id',id,'source_id',CASE WHEN seq=502 THEN 'other' ELSE 'call' END,
+                 'quote',CASE WHEN seq<=80 THEN 'Quoted' ELSE '' END) FROM research_notes;
+             DELETE FROM project_items WHERE kind='note' AND item_id='n503';",
+        )?;
+        let mut args = json!({"source_id":"call","project_id":"personal","notebook_page":true});
+        let mut ids = Vec::new();
+        loop {
+            let page = run(&db, "list_notes", args.clone(), "user")?;
+            let batch = page["items"].as_array().unwrap();
+            assert_eq!(batch.len(), (501 - ids.len()).min(80));
+            ids.extend(
+                batch
+                    .iter()
+                    .map(|note| note["id"].as_str().unwrap().to_owned()),
+            );
+            if ids.len() == 80 {
+                db.execute(
+                    "INSERT INTO project_items(project_id,kind,item_id)
+                    VALUES('personal','note','n503')",
+                    [],
+                )?;
+            }
+            if page["next_cursor"].is_null() {
+                break;
+            }
+            args["cursor"] = page["next_cursor"].clone();
+        }
+        assert_eq!(
+            ids,
+            (1..=501).rev().map(|i| format!("n{i}")).collect::<Vec<_>>()
+        );
+        args["cursor"] = Value::Null;
+        args["highlights_only"] = json!(true);
+        let highlights = run(&db, "list_notes", args.clone(), "user")?;
+        assert_eq!(highlights["items"].as_array().unwrap().len(), 80);
+        assert_eq!(highlights["items"][0]["id"], "n80");
+        assert!(highlights["next_cursor"].is_null());
+        assert!(run(&db, "list_source_notes", args, "assistant")?.is_array());
+        Ok(())
     }
 
     #[test]

@@ -212,11 +212,12 @@
         run: onfigure
       },
       {
-        name: 'Insert citation',
+        name: 'Cite a source',
+        title: 'Insert citation',
+        caption: 'Cite',
         group: 'insert',
         icon: BookOpen,
         priority: 9,
-        caption: 'Cite',
         captionWidth: 62,
         run: () => onmenu('cite')
       },

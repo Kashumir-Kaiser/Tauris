@@ -7,6 +7,7 @@ use base64::{engine::general_purpose::STANDARD, Engine};
 use chrono::Utc;
 use flate2::{read::ZlibDecoder, write::ZlibEncoder, Compression};
 use rusqlite::{
+    backup::NO_PROGRESS,
     config::DbConfig,
     params, params_from_iter,
     types::{Value as Sql, ValueRef},
@@ -226,7 +227,7 @@ fn atom(value: ValueRef<'_>) -> rusqlite::Result<Value> {
         ValueRef::Null => Value::Null,
         ValueRef::Integer(i) => json!(i),
         ValueRef::Real(f) => json!({"real":f.to_bits()}),
-        ValueRef::Text(s) => json!(std::str::from_utf8(s).map_err(rusqlite::Error::Utf8Error)?),
+        ValueRef::Text(s) => json!(std::str::from_utf8(s)?),
         ValueRef::Blob(b) => json!({"bytes":STANDARD.encode(b)}),
     })
 }
@@ -537,7 +538,7 @@ fn cleanup(dir: &Path) -> Result<()> {
 fn baseline(dir: &Path, live: &Connection, s: &Head, p: &Path, history: &Connection) -> Result<()> {
     let stage = scratch(p)?;
     let target = stage.path().join("base.db");
-    live.backup(MAIN_DB, &target, None)?;
+    live.backup(MAIN_DB, &target, NO_PROGRESS)?;
     let base = Connection::open(&target)?;
     ensure!(
         state(&base)?.digest == s.digest,

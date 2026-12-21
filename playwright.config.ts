@@ -1,7 +1,16 @@
 import { defineConfig } from '@playwright/test'
-import { mkdtempSync } from 'node:fs'
+import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+// Each process owns only the directory it created. Playwright stops the host before exit.
+const dataDir = mkdtempSync(join(tmpdir(), 'tauris-test-'))
+process.once('exit', () => {
+  try {
+    rmSync(dataDir, { recursive: true, force: true, maxRetries: 3 })
+  } catch {
+    console.warn('Could not remove the temporary browser workspace at ' + dataDir)
+  }
+})
 const port = process.env.TAURIS_TEST_PORT || '3298'
 const baseURL = 'http://127.0.0.1:' + port
 export default defineConfig({
@@ -16,7 +25,7 @@ export default defineConfig({
     env: {
       TAURIS_DIST: join(process.cwd(), 'dist'),
       TAURIS_BACKUP_DIR: '',
-      TAURIS_DATA_DIR: mkdtempSync(join(tmpdir(), 'tauris-test-')),
+      TAURIS_DATA_DIR: dataDir,
       TAURIS_PORT: port
     }
   }

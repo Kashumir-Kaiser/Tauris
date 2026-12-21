@@ -48,6 +48,7 @@
   const projectNames = $derived(new Map(projects.map((p) => [p.id, p.name])))
   const pageSize = 40
   const active = $derived(Boolean(kind || project || status))
+  const includesAgenda = $derived(!status && (!kind || kind === 'deadline'))
   const statuses: Record<string, string[]> = {
     deadline: ['open', 'completed', 'archived'],
     issue: ['open', 'in_review', 'resolved'],
@@ -61,6 +62,7 @@
       project_id: project || undefined,
       kind: kind || undefined,
       status: status || undefined,
+      today: dateKey(new Date()),
       limit: pageSize,
       offset
     }
@@ -75,6 +77,7 @@
           return
         }
         data = result
+        if (includesAgenda) deadlines = result
       })
       .catch((e) => {
         if (!stale) error = String(e)
@@ -87,6 +90,8 @@
     }
   })
   $effect(() => {
+    // Only a kind or status filter can hide part of the project agenda.
+    if (includesAgenda) return
     void revision
     void version
     let stale = false
@@ -344,9 +349,9 @@
           </section>
         {/if}
       {/each}
-      {#if deadlines && deadlines.total > 0}
+      {#if deadlines && deadlines.deadline_total > 0}
         <button class="text" onclick={() => filters('deadline', project)}>
-          View deadlines ({deadlines.total})
+          View deadlines ({deadlines.deadline_total})
         </button>
       {/if}
       <section>
@@ -480,6 +485,10 @@
   }
   .controls .text {
     margin-left: 3px;
+  }
+  .text,
+  .snippet {
+    min-height: 24px;
   }
   article {
     display: grid;

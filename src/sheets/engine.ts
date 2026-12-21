@@ -3,6 +3,7 @@ import { signature } from './formula-catalog'
 import { findRoot } from './formula-finance'
 import {
   compile,
+  compileCell,
   fail,
   Fault,
   finite,
@@ -102,7 +103,8 @@ function evaluator(
     const cached = saved ?? constant?.get(id)
     if (cached instanceof Fault) throw cached
     if (cached !== undefined) return cached
-    const raw = cells[id]?.raw
+    const cell = cells[id]
+    const raw = cell?.raw
     if (!raw) return ''
     if (active.size >= 64) throw new Pending([...active, id])
     const before = changing
@@ -110,7 +112,7 @@ function evaluator(
     let value: Scalar | Fault
     try {
       if (raw.trimStart().startsWith('=')) {
-        value = expressions.get(raw) ?? scalar(visit(compile(raw), 0))
+        value = expressions.get(raw) ?? scalar(visit(compileCell(cell), 0))
         // Identical same-sheet formulas share the same absolute dependencies.
         if (!variable && typeof value !== 'string') expressions.set(raw, value)
       } else value = literal(raw)

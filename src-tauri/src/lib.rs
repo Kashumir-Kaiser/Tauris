@@ -64,6 +64,7 @@ const READ: &[&str] = &[
     "search_entities",
     "get_entity_context",
     "list_entity_tags",
+    "list_entity_tags_batch",
     "suggest_entities",
     "list_source_notes",
     "get_source_passage",
@@ -394,8 +395,15 @@ impl Store {
         let result = match action {
             "get_operation_status" => recovery::operations(&tx, &args, actor)?,
             "get_recovery_status" => self.protection(&tx, actor)?,
-            "search_entities" | "get_entity_context" | "list_entity_tags" | "suggest_entities"
-            | "create_entity" | "update_entity" | "tag_entity" | "untag_entity"
+            "search_entities"
+            | "get_entity_context"
+            | "list_entity_tags"
+            | "list_entity_tags_batch"
+            | "suggest_entities"
+            | "create_entity"
+            | "update_entity"
+            | "tag_entity"
+            | "untag_entity"
             | "reindex_entities" => entities::handle(&tx, action, &args, actor)?,
             "get_today" => schedule::today(&tx, &args, args["dots_only"] == true)?,
             "get_bootstrap" => {

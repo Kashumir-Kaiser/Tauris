@@ -70,6 +70,7 @@
   let reload = $state(0)
   let work = $state<{ date: string; hour?: number; session?: Session }>()
   let jumpTo = $state('')
+  let focusAgenda = false
   let today = $derived(dateKey(now))
   let days = $derived(visibleDays(selected, view))
   let from = $derived(days[0])
@@ -162,12 +163,22 @@
     if (!jumpTo || loading || view !== 'Agenda') return
     const key = jumpTo
     jumpTo = ''
-    tick().then(() =>
-      calendar
-        ?.querySelector<HTMLElement>('[data-agenda="' + key + '"]')
-        ?.scrollIntoView({ block: 'nearest' })
-    )
+    const focusDate = focusAgenda
+    focusAgenda = false
+    tick().then(() => {
+      const row = calendar?.querySelector<HTMLElement>('[data-agenda="' + key + '"]')
+      row?.scrollIntoView({ block: 'nearest' })
+      if (focusDate && document.activeElement === document.body)
+        row?.querySelector<HTMLButtonElement>('.agenda-date')?.focus()
+    })
   })
+
+  function viewDay(key: string) {
+    selected = key
+    view = 'Agenda'
+    focusAgenda = true
+    jumpTo = key
+  }
 
   function step(direction: number) {
     selected = view === 'Week' ? shift(selected, 7 * direction) : moveMonth(selected, direction)
@@ -235,6 +246,7 @@
       })
       deadlines = deadlines.map((d) => (d.id === updated.id ? updated : d))
       onchanged(deadline, updated)
+      return updated
     } catch (problem) {
       notify(String(problem), true)
       reload++
@@ -246,11 +258,18 @@
   async function eventKeydown(event: KeyboardEvent, deadline?: Deadline) {
     if (!deadline || !event.shiftKey || !offsets[event.key]) return
     event.preventDefault()
-    await reschedule(deadline, shift(deadline.due_local, offsets[event.key]))
+    const next = shift(deadline.due_local, offsets[event.key])
+    const updated = await reschedule(deadline, next)
+    if (!updated || !calendar?.isConnected) return
+    if (document.activeElement !== document.body && document.activeElement !== event.target) return
+    selected = next
     await tick()
-    if (document.activeElement === document.body) {
-      calendar?.querySelector<HTMLElement>('[data-deadline="' + CSS.escape(deadline.id) + '"]')?.focus()
-    }
+    const target = calendar.querySelector<HTMLElement>('[data-deadline="' + CSS.escape(deadline.id) + '"]')
+    if (target?.getClientRects().length) target.focus()
+    else
+      calendar
+        .querySelector<HTMLElement>('[data-jump="' + next + '"], [data-agenda="' + next + '"] .agenda-date')
+        ?.focus()
   }
 
   function openItem(item: CalendarItem) {
@@ -259,10 +278,23 @@
     else onopen(item.deadline.id)
   }
 
-  function describe(item: CalendarItem) {
+  function describe(item: CalendarItem, key: string, full: boolean) {
     const d = item.session || item.deadline
-    const suffix = item.deadline && item.time ? ' ' + item.deadline.timezone : ''
-    return [item.session ? 'Work session' : 'Deadline', d.title, d.project, item.time + suffix]
+    const time = full ? item.time || 'All day' : item.time.slice(0, 5)
+    const timezone = item.deadline && item.time ? item.deadline.timezone : ''
+    // Preserve the visible order of time, title, zone and project for voice control.
+    const label = [time, d.title, full && timezone !== zone && timezone, full && d.project]
+      .filter(Boolean)
+      .join(' ')
+    return [
+      item.session ? 'Work session' : 'Deadline',
+      label,
+      dayLabel.format(day(key)),
+      !full && (item.session ? item.time : timezone),
+      !full && d.project,
+      d.status === 'completed' && 'Completed',
+      item.deadline?.priority === 'high' && 'High priority'
+    ]
       .filter(Boolean)
       .join(' · ')
   }
@@ -278,9 +310,9 @@
   }}
 />
 
-{#snippet entry(item: CalendarItem, full = false)}
+{#snippet entry(item: CalendarItem, key: string, full = false)}
   {const d = $derived(item.session || item.deadline)}
-  {const info = $derived(describe(item))}
+  {const info = $derived(describe(item, key, full))}
   <div
     class={[
       'event project-tone',
@@ -333,7 +365,16 @@
   <button
     class="date"
     aria-current={key === today ? 'date' : undefined}
-    aria-label={'New deadline on ' + dayLabel.format(value)}
+    aria-label={'New deadline on ' +
+      (week
+        ? headers[days.indexOf(key)] +
+          ' ' +
+          value.getDate() +
+          ' ' +
+          miniMonth.format(value) +
+          ' ' +
+          value.getFullYear()
+        : weekLabel.format(value))}
     title={'New deadline on ' + dayLabel.format(value)}
     tabindex={key === selected ? 0 : -1}
     data-jump={key}
@@ -449,24 +490,20 @@
                 <button
                   class="day-count"
                   aria-label={'View ' + entries.length + ' scheduled on ' + key}
-                  onclick={() => {
-                    selected = key
-                    view = 'Agenda'
-                    jumpTo = key
-                  }}
+                  onclick={() => viewDay(key)}
                 >
                   {entries.length}
                 </button>
               {/if}
-              {#each entries.slice(0, visible) as item (item.id)}{@render entry(item)}{/each}
+              {#each entries.slice(0, visible) as item (item.id)}{@render entry(item, key)}{/each}
               {#if entries.length > visible}
                 <button
                   class="more"
-                  onclick={() => {
-                    selected = key
-                    view = 'Agenda'
-                    jumpTo = key
-                  }}
+                  aria-label={'+' +
+                    (entries.length - visible) +
+                    ' more scheduled on ' +
+                    dayLabel.format(day(key))}
+                  onclick={() => viewDay(key)}
                 >
                   +{entries.length - visible} more
                 </button>
@@ -486,7 +523,8 @@
             >
               {@render dateButton(key, true)}
               {#each (byDay.get(key) || []).filter((e) => e.start < 0) as item (item.id)}{@render entry(
-                  item
+                  item,
+                  key
                 )}{/each}
             </div>
           {/each}
@@ -516,7 +554,7 @@
                   style:width={100 / item.columns + '%'}
                   style:height={Math.max(30, item.end - item.start) + 'px'}
                 >
-                  {@render entry(item)}
+                  {@render entry(item, key)}
                 </div>
               {/each}
               {#if key === today}<div
@@ -547,7 +585,7 @@
               </span>
             </button>
             <div>
-              {#each byDay.get(key) || [] as item (item.id)}{@render entry(item, true)}{/each}
+              {#each byDay.get(key) || [] as item (item.id)}{@render entry(item, key, true)}{/each}
             </div>
           </div>
         {:else}

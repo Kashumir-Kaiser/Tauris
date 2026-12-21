@@ -28,6 +28,9 @@ test('uncommitted formula survives an interrupted tab without exposing its activ
   await page.goto('/')
   const sheet = await call(page, 'create_sheet', { title: 'Recovery formula', cells: { A1: { raw: '11' } } })
   const identity = await call(page, 'get_bootstrap', {})
+  await page.route('**/api', (route) =>
+    route.request().postDataJSON().action === 'save_sheet' ? route.abort() : route.continue()
+  )
   await page.goto('/?edit#sheet/' + sheet.id)
   await page.locator('[data-cell="B3"]').click()
   await page.getByLabel('Formula bar').fill('=A1*7')
@@ -36,10 +39,15 @@ test('uncommitted formula survives an interrupted tab without exposing its activ
   await other.goto('/')
   await expect(other.getByRole('button', { name: 'New deadline', exact: true })).toBeVisible()
   await expect(recovery(other)).not.toBeVisible()
-  await page.route('**/api', (route) =>
-    route.request().postDataJSON().action === 'save_sheet' ? route.abort() : route.continue()
-  )
-  await page.close()
+  // A normal close can flush on visibilitychange after page routes are detached.
+  // Interrupt the connection first and verify the write never reached the host.
+  await context.setOffline(true)
+  try {
+    await page.close()
+  } finally {
+    await context.setOffline(false)
+  }
+  expect((await call(other, 'get_sheet', { id: sheet.id })).revision).toBe(sheet.revision)
   await other.reload()
   const dialog = recovery(other)
   await expect(dialog).toContainText('=A1*7')

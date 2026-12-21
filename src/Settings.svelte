@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onMount, tick } from 'svelte'
   import Recovery from './Recovery.svelte'
+  import Keyboard from '@lucide/svelte/icons/keyboard'
   import {
     Bell,
     BellRing,
@@ -21,12 +22,16 @@
     version,
     activeTheme,
     themeSaving,
-    setTheme
+    setTheme,
+    deadlineShortcut,
+    toggleDeadlineShortcut
   }: {
     version: number
     activeTheme: Theme
     themeSaving: boolean
     setTheme: (theme: Theme) => Promise<void>
+    deadlineShortcut: boolean
+    toggleDeadlineShortcut: () => void
   } = $props()
   const themes = [
     { value: 'light', icon: Sun, label: 'Light' },
@@ -181,6 +186,27 @@
             </button>
           {/each}
         </div>
+      </div>
+    </section>
+
+    <section>
+      <div class="row">
+        <div class="description">
+          <h2><Keyboard size={16} /> <label for="deadline-shortcut">New deadline shortcut</label></h2>
+          <p id="shortcut-help">
+            Press N to create a deadline outside text fields and sheets. This setting applies to this device.
+          </p>
+        </div>
+        <button
+          id="deadline-shortcut"
+          aria-label="New deadline shortcut"
+          type="button"
+          class="toggle"
+          role="switch"
+          aria-checked={deadlineShortcut}
+          aria-describedby="shortcut-help"
+          onclick={toggleDeadlineShortcut}
+        ></button>
       </div>
     </section>
 
