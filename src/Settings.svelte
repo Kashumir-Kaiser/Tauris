@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onMount, tick } from 'svelte'
   import Recovery from './Recovery.svelte'
+  import ChatGPT from './ChatGPT.svelte'
   import PhoneAccess from './PhoneAccess.svelte'
   import Keyboard from '@lucide/svelte/icons/keyboard'
   import {
@@ -43,7 +44,7 @@
   const browserPermission = () => ('Notification' in window ? Notification.permission : 'unsupported')
 
   let prefs = $state<Settings>()
-  let desktop = $state<{ autostart: boolean; notifications: boolean }>()
+  let desktop = $state<{ autostart: boolean; notifications: boolean; chatgpt: boolean }>()
   let permission = $state(browserPermission())
   let backups = $state<string[]>([])
   let backupPath = $state('')
@@ -295,20 +296,48 @@
           <RefreshCw size={13} />
         </button>
       </div>
+      {#if desktop?.chatgpt}
+        <ChatGPT
+          enabled={prefs.assistant}
+          autostart={desktop.autostart}
+          refreshDesktop={async () => {
+            desktop = await call('native_status')
+          }}
+        />
+      {/if}
       <details>
-        <summary><ChevronDown size={15} /> Connect ChatGPT or Codex</summary>
+        <summary>
+          <ChevronDown size={15} />
+          {desktop?.chatgpt ? 'New plugin or local Codex setup' : 'Connect ChatGPT or Codex'}
+        </summary>
         <ol>
-          <li>Build <code>tauris-mcp</code> and leave Tauris running with MCP access enabled.</li>
+          {#if desktop?.chatgpt}
+            <li>
+              Create a private OpenAI tunnel and a restricted runtime key with Tunnels Read and Use. Connect
+              above.
+            </li>
+            <li>
+              In ChatGPT Plugins, add a custom MCP server using the same tunnel. Keep your existing plugin if
+              already connected.
+            </li>
+          {:else}
+            <li>
+              Run Tauris with MCP access enabled. Use the bundled <code>tauris-mcp</code> or build it from source.
+            </li>
+            <li>
+              Configure a private OpenAI Secure MCP Tunnel to launch the adapter over stdio. Add that tunnel
+              in ChatGPT Plugins and keep its client running.
+            </li>
+          {/if}
           <li>
-            For ChatGPT, configure a private OpenAI Secure MCP Tunnel to launch this executable over stdio. In
-            Plugins, add your custom MCP server using that tunnel. Keep the tunnel client running.
-          </li>
-          <li>For local Codex, run <code>codex mcp add tauris -- /path/to/tauris-mcp</code> instead.</li>
-          <li>
-            Ask for your project names to test access. See <code>docs/MCP.md</code> for setup and account requirements.
+            For local Codex, run <code>codex mcp add tauris -- /path/to/tauris-mcp</code> with the adapter path.
           </li>
         </ol>
-        <p>Use a tunnel only you can access. Turn off MCP access to block new requests immediately.</p>
+        <p>
+          Use a tunnel only you can access. Turn off MCP access to block new requests immediately. See <code>
+            docs/MCP.md
+          </code> for details.
+        </p>
       </details>
     </section>
 

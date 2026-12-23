@@ -185,6 +185,9 @@ impl Stage {
         };
         let db = Connection::open(temp.path().join("tauris.db"))?;
         db.pragma_update(None, "foreign_keys", true)?;
+        // Replay old point-in-time histories with their original schema first,
+        // then upgrade the disposable copy before matching the live schema.
+        migrate(&db, schema_version(&db)?)?;
         validate_sqlite(&db)?;
         if let Some(reference) = live {
             schema_matches(reference, &db)?;

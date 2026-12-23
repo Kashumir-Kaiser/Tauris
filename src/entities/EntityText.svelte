@@ -1,9 +1,11 @@
 <script lang="ts">
+  import { entityVersion } from './changes'
   import { navigate, type Kind } from '../project'
   import { splitMentions, getTags, type Entity } from './model'
   let { text, kind, id, entities }: { text: string; kind?: Kind; id?: string; entities?: Entity[] } = $props()
   let tags = $state.raw<Entity[]>([])
   $effect(() => {
+    void $entityVersion
     let stale = false
     tags = []
     if (kind && id && !entities && /[$@]/.test(text)) {

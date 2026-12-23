@@ -1,4 +1,5 @@
 import { categories, entityToken, mentionQuery, searchEntities, type Entity } from './model'
+import { entityVersion } from './changes'
 import './mentions.css'
 
 // A shared keyboard menu for both native fields and the rich text editor.
@@ -104,12 +105,20 @@ export function createSuggestions(
     else highlight(index + (e.key === 'ArrowUp' ? -1 : 1))
     return true
   }
+  const stop = entityVersion.subscribe(() => {
+    if (query) {
+      const previous = query
+      hide()
+      show(previous)
+    }
+  })
   node.addEventListener('blur', hide)
   return {
     show,
     hide,
     keydown,
     destroy() {
+      stop()
       hide()
       node.removeEventListener('blur', hide)
     }

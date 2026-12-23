@@ -29,6 +29,7 @@
   import { startSources, triggerSources, renderSourceImage } from './sources/tasks'
   import Dashboard from './Dashboard.svelte'
   import Dialog from './Dialog.svelte'
+  import { entityVersion } from './entities/changes'
 
   type Page =
     | 'Today'
@@ -625,6 +626,17 @@
       if (page === 'Settings') version++
       return
     }
+    if (['trash_entity', 'restore_entity', 'purge_entity', 'refresh'].includes(event.action)) {
+      entityVersion.update((n) => n + 1)
+      if (event.action === 'trash_entity' && connect?.kind === 'entity' && connect.id === event.id)
+        connect = undefined
+      if (
+        event.action !== 'refresh' &&
+        (event.action === 'restore_entity' || attention?.kind === 'entity' || page === 'Projects')
+      ) {
+        void loadProjects().catch(fail)
+      }
+    }
     if (
       event.action.includes('entity') ||
       event.action === 'reindex_entities' ||
@@ -1020,6 +1032,7 @@
                 title={visibleTitle}
                 project={''}
                 archive={page === 'Archive'}
+                onchanged={() => version++}
                 {version}
                 {today}
                 {open}

@@ -50,6 +50,10 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           node --test scripts/build-windows.test.mjs
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $env:TAURIS_TEST_RUNTIME = (Resolve-Path src-tauri/target/tunnel/tunnel-client-runtime.exe).Path
+          $env:TAURIS_TEST_ADAPTER = (Resolve-Path src-tauri/target/x86_64-pc-windows-msvc/release/tauris-mcp.exe).Path
+          cargo test --release --locked --manifest-path src-tauri/Cargo.toml --bin tauris --target x86_64-pc-windows-msvc
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
           $hash = (Get-FileHash release/Tauris-Setup-x64.exe -Algorithm SHA256).Hash.ToLower()
           "$hash  Tauris-Setup-x64.exe" | Set-Content -Encoding ascii release/Tauris-Setup-x64.exe.sha256
       - uses: actions/upload-artifact@v6

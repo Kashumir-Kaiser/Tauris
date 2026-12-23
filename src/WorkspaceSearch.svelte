@@ -16,6 +16,7 @@
 </script>
 
 <script lang="ts">
+  import { entityVersion } from './entities/changes'
   import { call, fail } from './api'
   import { BookOpen, CalendarDays, CircleAlert, Files, Folder, NotebookPen } from './icons'
   import Tag from '@lucide/svelte/icons/tag'
@@ -64,6 +65,7 @@
       }))
   }
   $effect(() => {
+    void $entityVersion
     const q = query.trim()
     let active = true
     finding = true

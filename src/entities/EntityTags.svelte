@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { entityVersion } from './changes'
   import { call } from '../api'
   import { navigate, type Kind } from '../project'
   import { Plus, X } from '../icons'
@@ -20,6 +21,7 @@
   const available = $derived(suggestions.filter((e) => !tags.some((t) => t.id === e.id)).slice(0, 4))
   $effect(() => {
     void version
+    void $entityVersion
     void revision
     if (!id) return
     let stale = false
@@ -35,6 +37,7 @@
     }
   })
   $effect(() => {
+    void $entityVersion
     const sample = text.trim()
     suggestions = []
     if (!sample) return

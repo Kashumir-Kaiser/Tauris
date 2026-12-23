@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { entityVersion } from '../entities/changes'
   import { tick, onMount } from 'svelte'
   import { call } from '../api'
   import type { Item, Kind } from '../project'
@@ -40,6 +41,7 @@
   })
 
   $effect(() => {
+    void $entityVersion
     const args = {
       project_id: local ? project_id : undefined,
       query: query.trim(),

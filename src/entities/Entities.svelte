@@ -1,10 +1,12 @@
 <script lang="ts">
   import { call, type Project } from '../api'
   import { navigate } from '../project'
-  import { Search, ChevronLeft, ChevronRight, Plus } from '../icons'
+  import { Search, ChevronLeft, ChevronRight, PencilLine, Plus, Trash2 } from '../icons'
   import Tag from '@lucide/svelte/icons/tag'
   import { categories, entityToken, type Entity } from './model'
   import EntityForm from './EntityForm.svelte'
+  import EntityDelete from './EntityDelete.svelte'
+  import More from '../editor/More.svelte'
   import EntityDetail from './EntityDetail.svelte'
   import { dateLabel } from '../projects/items'
   let {
@@ -12,8 +14,12 @@
     projects,
     id,
     onchanged
-  }: { version: number; projects: Project[]; id?: string; onchanged?: () => void } = $props()
+  }: { version: number; projects: Project[]; id?: string; onchanged: () => void } = $props()
   const size = 40
+  let search = $state<HTMLInputElement>()
+  let refocus = $state(false)
+  let deleting = $state.raw<Entity>()
+  let editing = $state.raw<Entity>()
   let rows = $state.raw<Entity[]>([]),
     query = $state(''),
     kind = $state(''),
@@ -32,7 +38,9 @@
       async () => {
         try {
           const result = await call<Entity[]>('search_entities', args)
-          if (!stale) rows = result
+          if (stale) return
+          if (!result.length && args.offset) offset = Math.max(0, args.offset - size)
+          else rows = result
         } catch (e) {
           if (!stale) error = String(e)
         } finally {
@@ -48,14 +56,31 @@
   })
   function saved(e: Entity) {
     creating = false
-    onchanged?.()
-    navigate('entity', e.id)
+    onchanged()
+    if (!editing) navigate('entity', e.id)
+    editing = undefined
   }
+  function deleted() {
+    refocus = true
+    if (id) navigate('entity', '')
+  }
+  $effect(() => {
+    if (refocus && search) {
+      search.focus()
+      refocus = false
+    }
+  })
 </script>
 
 <div class="entities">
   {#if id}
-    {#key id}<EntityDetail {id} {version} {projects} {onchanged} />{/key}
+    {#key id}<EntityDetail
+        {id}
+        {version}
+        {projects}
+        {onchanged}
+        ondelete={(entity) => (deleting = entity)}
+      />{/key}
   {:else}
     <header>
       <h1>Entities</h1>
@@ -64,6 +89,7 @@
     <div class="tools">
       <label>
         <Search size={15} /><input
+          bind:this={search}
           type="search"
           placeholder="Name, alias or $ticker"
           aria-label="Search entities"
@@ -105,7 +131,9 @@
         {/if}
       </div>
     {:else}
-      <div class="row head"><span>Name</span><span>Type</span><span>Mention</span><span>Updated</span></div>
+      <div class="row head">
+        <span>Name</span><span>Type</span><span>Mention</span><span class="date">Updated</span>
+      </div>
       <div aria-busy={loading}>
         {#each rows.slice(0, size) as entity (entity.id)}
           <div class="row result">
@@ -124,7 +152,16 @@
             </span>
             <span>{categories[entity.kind]}</span>
             <b id={'mention-' + entity.id}>{entityToken(entity)}</b>
-            <span>{dateLabel(entity.updated_at)}</span>
+            <span class="date">{dateLabel(entity.updated_at)}</span>
+            <div class="entity-actions">
+              <More
+                label={'Actions for ' + entity.name}
+                actions={[
+                  { name: 'Edit entity', icon: PencilLine, run: () => (editing = entity) },
+                  { name: 'Delete entity', icon: Trash2, run: () => (deleting = entity) }
+                ]}
+              />
+            </div>
           </div>
         {/each}
       </div>
@@ -148,9 +185,23 @@
         </button>
       </footer>
     {/if}
-    {#if creating}<EntityForm {query} {projects} onclose={() => (creating = false)} onsaved={saved} />{/if}
+    {#if creating || editing}
+      <EntityForm
+        entity={editing}
+        {query}
+        {projects}
+        onclose={() => {
+          creating = false
+          editing = undefined
+        }}
+        onsaved={saved}
+      />
+    {/if}
   {/if}
 </div>
+{#if deleting}
+  <EntityDelete entity={deleting} onclose={() => (deleting = undefined)} ondeleted={deleted} {onchanged} />
+{/if}
 
 <style>
   .entities {
@@ -208,11 +259,11 @@
   .row {
     display: grid;
     width: 100%;
-    grid-template-columns: minmax(0, 2fr) minmax(112px, 1fr) minmax(0, 1.25fr) 100px;
+    grid-template-columns: minmax(0, 2fr) minmax(112px, 1fr) minmax(0, 1.25fr) 100px 32px;
     align-items: center;
     gap: 16px;
     color: var(--muted);
-    padding: 9px 6px;
+    padding: 6px;
     border-bottom: 1px solid var(--line);
     text-align: left;
     min-height: 45px;
@@ -225,7 +276,7 @@
     text-overflow: ellipsis;
     white-space: nowrap;
   }
-  .row span:last-child {
+  .row .date {
     text-align: right;
   }
   b {
@@ -235,6 +286,10 @@
   .result button,
   small {
     display: block;
+  }
+  .entity-actions {
+    position: relative;
+    --popup-width: 166px;
   }
   .result {
     position: relative;
@@ -258,7 +313,7 @@
   small,
   .head,
   footer,
-  .row span:last-child {
+  .row .date {
     font-size: 12px;
   }
   .head {
@@ -285,16 +340,16 @@
   }
   @container (max-width:675px) {
     .row {
-      grid-template-columns: minmax(0, 2fr) minmax(97px, 1fr) minmax(0, 1.5fr);
+      grid-template-columns: minmax(0, 2fr) minmax(97px, 1fr) minmax(0, 1.5fr) 32px;
       gap: 8px;
     }
-    .row span:last-child {
+    .row .date {
       display: none;
     }
   }
   @container (max-width:480px) {
     .row {
-      grid-template-columns: minmax(0, 1.4fr) minmax(0, 1fr);
+      grid-template-columns: minmax(0, 1.4fr) minmax(0, 1fr) 32px;
       gap: 2px 8px;
       padding-inline: 2px;
     }
@@ -302,6 +357,10 @@
       grid-column: 1;
       grid-row: 2;
       font-size: 12px;
+    }
+    .entity-actions {
+      grid-column: 3;
+      grid-row: 1/3;
     }
     .row b {
       grid-column: 2;

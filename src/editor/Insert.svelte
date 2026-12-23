@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { entityVersion } from '../entities/changes'
   import { onMount } from 'svelte'
   import { X, BookOpen, Link2, Plus } from '../icons'
   import type { Editor } from '@tiptap/core'
@@ -71,9 +72,11 @@
   })
   $effect(() => {
     if (mode !== 'cite') return
+    void $entityVersion
     const args = { deadline_id: all ? undefined : deadlineId, query, limit: 20 }
     let active = true
     loaded = false
+    entities = []
     const t = setTimeout(
       () => {
         Promise.all([

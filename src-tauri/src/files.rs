@@ -528,6 +528,7 @@ impl Store {
             && !reader.query_row(
                 "SELECT EXISTS(SELECT 1 FROM project_items) OR EXISTS(SELECT 1 FROM sheets)
                 OR EXISTS(SELECT 1 FROM projects WHERE id!='personal')
+                OR EXISTS(SELECT 1 FROM entities) OR EXISTS(SELECT 1 FROM entity_suppressions)
                 OR EXISTS(SELECT 1 FROM documents) OR EXISTS(SELECT 1 FROM attachments)",
                 [],
                 |r| r.get::<_, bool>(0),
@@ -568,7 +569,7 @@ impl Store {
             unused.clear();
         }
         let tx = db.unchecked_transaction()?;
-        let purged = schedule::purge(&tx)?;
+        let purged = schedule::purge(&tx)? + entities::purge_expired(&tx)?;
         for (id, _) in &unused {
             tx.execute("DELETE FROM attachments WHERE id=?", [id])?;
         }
@@ -652,6 +653,34 @@ mod tests {
                 .len(),
             2
         );
+        Ok(())
+    }
+
+    #[test]
+    fn entity_only_workspace_expires_trash_after_a_successful_backup() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let app = Store::open(dir.path())?;
+        let call = |name: &str, args: Value| app.call(name, args, "user");
+        for name in ["Expired", "Recent"] {
+            let item = call("create_entity", json!({"name":name,"kind":"topic"}))?;
+            call("trash_entity", item)?;
+        }
+        app.lock()?.execute("UPDATE entity_trash SET trashed_at=1 WHERE entity_id=(SELECT id FROM entities WHERE name='Expired')",[])?;
+        let trash = || call("list_trashed_entities", json!({}));
+        assert!(app.maintenance_with(|_| bail!("Disconnected")).is_err());
+        assert_eq!(trash()?.as_array().unwrap().len(), 2);
+        app.maintenance_with(|_| Ok(()))?;
+        let left = trash()?;
+        assert_eq!(left.as_array().unwrap().len(), 1);
+        assert_eq!(left[0]["name"], "Recent");
+        call(
+            "save_research_note",
+            json!({"project_id":"personal","title":"@Expired"}),
+        )?;
+        assert_eq!(call("search_entities", json!({}))?, json!([]));
+        let name = &snapshots(dir.path())?[0];
+        call("restore_backup", json!({"name":name}))?;
+        assert_eq!(trash()?.as_array().unwrap().len(), 2);
         Ok(())
     }
 

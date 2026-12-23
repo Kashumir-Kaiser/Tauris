@@ -63,6 +63,9 @@ pub struct Store {
 const READ: &[&str] = &[
     "get_recovery_status",
     "get_operation_status",
+    "list_trashed_entities",
+    "entity_deletion_info",
+    "unavailable_entity_ids",
     "search_entities",
     "get_entity_context",
     "list_entity_tags",
@@ -173,7 +176,7 @@ fn configure(db: &Connection) -> Result<()> {
     Ok(())
 }
 
-const SCHEMA_VERSION: i64 = 4;
+const SCHEMA_VERSION: i64 = 5;
 
 fn schema_version(db: &Connection) -> Result<i64> {
     Ok(db.query_row("PRAGMA user_version", [], |r| r.get(0))?)
@@ -213,6 +216,9 @@ fn migrate(db: &Connection, version: i64) -> Result<()> {
         entities::init(&t)?;
         recovery::init(&t)?;
     }
+    if version < 5 {
+        entities::migrate_v5(&t)?;
+    }
     t.pragma_update(None, "user_version", SCHEMA_VERSION)?;
     t.commit()?;
     Ok(())
@@ -246,6 +252,9 @@ impl Store {
         let version = schema_version(&db)?;
         if (1..SCHEMA_VERSION).contains(&version) {
             files::snapshot(dir, &db, "before-upgrade")?;
+            if version >= 4 {
+                journal::archive_before_upgrade(dir, &db)?;
+            }
         }
         migrate(&db, version)?;
         journal::init(&db)?;
@@ -278,6 +287,11 @@ impl Store {
         self.reader
             .lock()
             .map_err(|_| anyhow::anyhow!("Database reader unavailable. Restart Tauris."))
+    }
+
+    pub fn assistant_enabled(&self) -> bool {
+        self.assistant_enabled
+            .load(std::sync::atomic::Ordering::SeqCst)
     }
 
     pub fn subscribe(&self) -> broadcast::Receiver<Value> {
@@ -397,7 +411,13 @@ impl Store {
         let result = match action {
             "get_operation_status" => recovery::operations(&tx, &args, actor)?,
             "get_recovery_status" => self.protection(&tx, actor)?,
-            "search_entities"
+            "list_trashed_entities"
+            | "entity_deletion_info"
+            | "unavailable_entity_ids"
+            | "trash_entity"
+            | "restore_entity"
+            | "purge_entity"
+            | "search_entities"
             | "get_entity_context"
             | "list_entity_tags"
             | "list_entity_tags_batch"

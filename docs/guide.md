@@ -57,6 +57,14 @@ Files can be up to 256 MiB each. Larger books may need splitting at 25,000 pages
 3. Press **Ctrl + K** and search by symbol, alias or name. Open the entity to review deadlines and research activity across projects. Filter by project or item type, then by status where available. Follow a passage or **Original source** to check the evidence.
 4. Choose **Connections → Add to project** to include an entity on a project map. Use **Map filters → Show entities** to hide or restore entity cards without removing links.
 
+### Delete or restore an entity
+
+Choose **Delete** from an entity or its row in **Entities**. Review the linked item and project counts, then choose **Move to Trash**. Mentions become plain text. Your notes, deadlines, files, documents and sheets stay intact. The entity disappears from search, suggestions and maps.
+
+Use **Undo** or **Archive → Trash → Restore** within 30 days to bring back the entity, tags and connections. **Delete forever** removes the entity and its links immediately. Automatic cleanup runs after 30 days following a successful backup. Existing backups and recovery history can still contain earlier versions.
+
+Tauris remembers the normalized markers so old mentions cannot recreate the entity as you work. To track a marker again after permanent deletion, deliberately add it in **Entities**. Only you can delete, restore or permanently remove an entity.
+
 ## Plan and write
 
 | Task | How |

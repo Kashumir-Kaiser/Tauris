@@ -1,4 +1,4 @@
-import { call, type Project } from '../api'
+import { call, notify, type Project } from '../api'
 import type { Item, Kind } from '../project'
 
 export const categories = {
@@ -21,6 +21,7 @@ export type Entity = {
   revision: number
   updated_at: string
 }
+export type TrashedEntity = Entity & { trashed_at: number }
 export type Tag = Entity & { manual: boolean; automatic: boolean }
 export type Reference = Item & {
   origins: string[]
@@ -43,6 +44,12 @@ export type Context = {
 
 export function entityToken(e: Entity) {
   return e.token || (e.symbol ? '$' + (e.exchange ? e.exchange + ':' : '') + e.symbol : '@{' + e.name + '}')
+}
+
+export async function restoreEntity({ id, revision }: Pick<Entity, 'id' | 'revision'>, changed: () => void) {
+  await call('restore_entity', { id, revision })
+  changed()
+  notify('Entity restored')
 }
 
 export function searchEntities(query: string, limit = 8) {

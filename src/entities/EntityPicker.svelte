@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { entityVersion } from './changes'
   import { untrack } from 'svelte'
   import Dialog from '../Dialog.svelte'
   import { Plus } from '../icons'
@@ -17,6 +18,7 @@
   let selected = $state(0)
   let list = $state<HTMLDivElement>()
   $effect(() => {
+    void $entityVersion
     if (create) return
     const input = term.trim()
     let stale = false

@@ -5,13 +5,26 @@
   let dialog: HTMLDialogElement
   onMount(() => {
     const node = dialog
+    const opener = document.activeElement
     node.showModal()
     node.querySelector('input')?.focus()
-    return () => node.close()
+    return () => {
+      node.close()
+      // Some browsers detach the dialog before restoring focus.
+      if (opener instanceof HTMLElement && opener.isConnected && document.activeElement === document.body)
+        opener.focus({ preventScroll: true })
+    }
   })
 </script>
 
-<dialog bind:this={dialog} aria-label={title} oncancel={close}>
+<dialog
+  bind:this={dialog}
+  aria-label={title}
+  oncancel={(e) => {
+    e.preventDefault()
+    close()
+  }}
+>
   <header>
     <h2>{title}</h2>
     <button class="icon" onclick={close} aria-label="Close"><X size={18} /></button>

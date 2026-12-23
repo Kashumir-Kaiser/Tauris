@@ -8,6 +8,10 @@ Open **Tauris** from Start or the shortcut each day. An installed copy runs with
 
 The default installation folder is `%LOCALAPPDATA%\Tauris`. The app, [MCP adapter](MCP.md), optional browser server and web assets stay together there. Your work lives separately in `%LOCALAPPDATA%\TaurisData` unless you set `TAURIS_DATA_DIR`. Both hosts use the same workspace. Only run one host at a time. For upgrades, make a [backup](guide.md) first and keep a copy on a separate drive.
 
+## Connect ChatGPT once
+
+Stop any old PowerShell tunnel with **Ctrl+C**. Choose **Settings → MCP access → Connect ChatGPT**, verify the tunnel ID and enter its restricted key in the Windows prompt. Leave background startup enabled to reconnect at sign-in. Keep your existing plugin. [Setup, testing and disconnection](MCP.md#windows-setup)
+
 ## Protect your work
 
 Before an upgrade, choose **Settings → Local data → Back up now**. Keep the whole dated folder, including attachments. Quit Tauris from the tray before installing. The first launch also makes a local copy before a database upgrade.
@@ -36,7 +40,7 @@ After restoring the workspace, restart Tauris and verify your files before turni
 
 1. Use the x64 [Node.js installer](https://nodejs.org/) with npm. Node 24 and 26 are suitable. If these tools are already installed, keep them.
 2. Install the [Visual Studio Build Tools](https://visualstudio.microsoft.com/visual-cpp-build-tools/) workload **Desktop development with C++**. Include MSVC x64/x86 tools and the Windows 10 or 11 SDK. Install [Rust via rustup](https://rustup.rs/) with the stable x64 MSVC toolchain.
-3. Extract the whole project into a writable folder such as `C:\Users\Ada\Tauris Project`. Double-click **Build Tauris.cmd** beside the README. The window shows progress. A first build needs internet access to download locked npm and Rust dependencies and the NSIS packaging tools.
+3. Extract the whole project into a writable folder such as `C:\Users\Ada\Tauris Project`. Double-click **Build Tauris.cmd** beside the README. The window shows progress. A first build needs internet access to download locked npm and Rust dependencies, the NSIS packaging tools and the pinned [OpenAI tunnel runtime](https://github.com/openai/tunnel-client). The build checks the archive and executable SHA-256 values in `src-tauri/tunnel-runtime.json`. The installer includes the upstream license and notices in the `tunnel` folder.
 4. The build checks the x64 executables and opens the new installer. Keep `release\Tauris-Setup-x64.exe` to reinstall later. Builds from source are unsigned by default. Verify the origin of any installer before running it.
 
 For an unattended build without starting the installer, run `npm run package:windows` from the project root. In Git Bash, `./tauris.sh build desktop` runs the same build. Repeat builds reuse Cargo artifacts and the installed Node packages when the lockfiles and tools still match.

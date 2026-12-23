@@ -106,6 +106,7 @@ pub fn project_list(db: &Connection, counts: bool) -> Result<Value> {
         "WITH trash(id) AS (SELECT id FROM deadlines WHERE status='trashed'),
          hidden(kind,id) AS (
            SELECT 'deadline',id FROM trash
+           UNION ALL SELECT 'entity',entity_id FROM entity_trash
            UNION ALL SELECT 'document',d.id FROM trash t CROSS JOIN documents d ON d.deadline_id=t.id
            UNION ALL SELECT 'note',n.id FROM trash t CROSS JOIN research_notes n ON n.deadline_id=t.id
            UNION ALL SELECT 'issue',i.id FROM trash t CROSS JOIN documents d ON d.deadline_id=t.id

@@ -1,3 +1,5 @@
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+
 //! Private stdio adapter. The running app owns the database, authorization,
 //! scheduling and all writes. This process has no general-purpose RPC tool.
 
@@ -862,6 +864,10 @@ impl ServerHandler for Bridge {
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> anyhow::Result<()> {
+    // The supervised stdio transport inherits the runtime environment. The
+    // adapter only needs the local bridge capability.
+    #[cfg(windows)]
+    std::env::remove_var("CONTROL_PLANE_API_KEY");
     Bridge::new().serve(stdio_pipes()).await?.waiting().await?;
     Ok(())
 }

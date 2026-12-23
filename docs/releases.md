@@ -7,12 +7,12 @@ For a routine update, [download the latest Windows installer or Android APK](htt
 On the trusted signing computer, start from a clean, current checkout of `main`. Run this command with the next version number.
 
 ```bash
-./tauris.sh release 1.1.1
+./tauris.sh release 1.1.2
 ```
 
-This example would publish 1.1.1. The command signs locally, submits a version commit to GitHub under the authenticated maintainer’s account and prints its link. [Release Tauris](https://github.com/Kashumir-Kaiser/Tauris/actions/workflows/publish-windows.yml) finishes the release. Ordinary pushes do not publish installers.
+This example would publish 1.1.2. The command signs locally, submits a version commit to GitHub under the authenticated maintainer’s account and prints its link. [Release Tauris](https://github.com/Kashumir-Kaiser/Tauris/actions/workflows/publish-windows.yml) finishes the release. Ordinary pushes do not publish installers.
 
-The checkout stays unchanged. Use `git pull --ff-only` after the version commit. To rehearse the build and signature checks without sending changes to GitHub, use `python3 scripts/cut-release.py 1.1.1 --dry-run`.
+The checkout stays unchanged. Use `git pull --ff-only` after the version commit. To rehearse the build and signature checks without sending changes to GitHub, use `python3 scripts/cut-release.py 1.1.2 --dry-run`.
 
 ### One-time setup
 
@@ -25,7 +25,7 @@ The checkout stays unchanged. Use `git pull --ff-only` after the version commit.
 1. A temporary copy gets the new version in the JavaScript, Tauri and Rust manifests and lockfiles. The command verifies the APK package, version and original signing certificate on the signing computer.
 2. The signed, distributable APK goes to GitHub as a Git blob. Its object ID travels in the commit message. The Git tree contains only the five updated version files for this change. GitHub refuses the commit if `main` moved during the build.
 3. GitHub builds both platforms, tests a fresh Windows installation, runs the Android emulator and runs the desktop regression suite. It checks that every signed APK entry matches the independent Android build, except for the signature files.
-4. The publisher verifies the draft assets, publishes both installers and SHA-256 checksums together, then downloads the public files to verify them. Tags use the form `v1.1.1`.
+4. The publisher verifies the draft assets, publishes both installers and SHA-256 checksums together, then downloads the public files to verify them. Tags use the form `v1.1.2`.
 
 ### If a run stops
 

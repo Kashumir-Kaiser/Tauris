@@ -7,6 +7,7 @@
   let { label, actions }: { label: string; actions: Action[] } = $props()
   const id = $props.id()
   let opened = $state(false)
+  let above = $state(false)
   let trigger: HTMLButtonElement
   let popup = $state<HTMLDivElement>()
   function close() {
@@ -17,8 +18,17 @@
     return Array.from(popup?.querySelectorAll<HTMLButtonElement>('button:enabled') ?? [])
   }
   async function open(last = false) {
+    above = false
     opened = true
     await tick()
+    if (
+      popup &&
+      popup.getBoundingClientRect().bottom > window.innerHeight - 6 &&
+      trigger.getBoundingClientRect().top > popup.offsetHeight + 6
+    ) {
+      above = true
+      await tick()
+    }
     items()
       .at(last ? -1 : 0)
       ?.focus()
@@ -65,7 +75,7 @@
     <Ellipsis size={18} />
   </button>
   {#if opened}
-    <div {id} bind:this={popup} class="popup" role="group" aria-label={label}>
+    <div {id} bind:this={popup} class={['popup', { above }]} role="group" aria-label={label}>
       {#each actions as action, i (action.name)}
         <button
           class={{ separated: i > 0 && action.group !== actions[i - 1].group }}
@@ -109,7 +119,7 @@
     align-items: stretch;
     gap: 1px;
     padding: 5px;
-    width: min(242px, calc(100vw - 48px));
+    width: min(var(--popup-width, 242px), calc(100vw - 48px));
     max-height: calc(100dvh - 114px);
     overflow: auto;
     overscroll-behavior: contain;
@@ -120,6 +130,10 @@
     scrollbar-width: thin;
     text-align: left;
     color: var(--ink);
+  }
+  .popup.above {
+    top: auto;
+    bottom: calc(100% + 4px);
   }
   .popup button {
     flex: none;

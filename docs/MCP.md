@@ -2,7 +2,24 @@
 
 The local app owns scheduling, writing and storage. A separate `tauris-mcp` executable speaks MCP over standard input and output. It forwards a limited set of commands to the running app using a per-launch credential on loopback. No inbound internet port is required.
 
-## Prepare the local bridge
+## Windows setup
+
+The [Windows installer](windows.md) includes OpenAI’s tunnel runtime. Use a private tunnel that only you can access. If your current ChatGPT plugin already works, keep it and its tunnel ID.
+
+1. Stop the old tunnel once with **Ctrl+C** in its PowerShell window. Quit any separate tunnel launcher. Tauris leaves other processes alone.
+2. Open **Settings → MCP access**, turn access on and select **Connect ChatGPT**. Check the suggested ID from your `tauris.yaml` profile or paste your tunnel ID. Only the ID is imported. Custom commands, keys and server addresses from a profile are ignored.
+3. Leave **Start Tauris in the tray at Windows sign-in** checked for automatic startup. Select **Enter key in Windows**. Paste the restricted runtime key in the Windows dialog’s password field. Never type your Windows password or paste the key into chat.
+4. **Test connection** checks the runtime’s readiness and successful communication with OpenAI. The first poll can take a minute. Ask your existing ChatGPT plugin to list projects to check the complete connection. **Last request** shows local MCP activity from any client.
+
+For a new connection, first [create a private tunnel](https://developers.openai.com/api/docs/guides/secure-mcp-tunnels) in the intended organization and workspace. Creating one requires **Tunnels Read + Manage**. Use only **Tunnels Read + Use** for the runtime key and plugin operator. In [ChatGPT Plugins](https://chatgpt.com/plugins) add a custom MCP server, select **Tunnel**, choose the same ID and use no additional server authentication only for a private, single-user connection. Review the tools and keep confirmations enabled. Your account must support both features.
+
+Tauris uses Windows Credential Manager for this user and PC. The nonsecret tunnel ID lives in `chatgpt.json` outside the database and recovery snapshots. The runtime receives the key in its private process environment. Treat other programs running as your Windows account as trusted. Never share `bridge.json` or expose the browser server to the internet.
+
+Close the window to leave the tunnel running in the tray. **Quit Tauris** stops the managed processes. Reopening Tauris reconnects, and network interruptions retry automatically. The sign-in preference is under **Settings → Reminders**. Turning **MCP access** off pauses the tunnel and blocks new assistant requests. Restoring a workspace also disables access.
+
+Use **Reconnect** to restart a stalled connection or **Replace key** to rotate credentials. **Disconnect** removes the saved ID and key from this PC. It leaves local Codex access and the sign-in preference unchanged. To revoke the key or remove a plugin remotely, use your OpenAI account. If a key was previously saved in a script or shell history, rotate it.
+
+## Manual setup for other hosts and local Codex
 
 1. The [Windows installer](windows.md) includes `%LOCALAPPDATA%\Tauris\tauris-mcp.exe` by default. Paste `%LOCALAPPDATA%\Tauris` in the Explorer address bar and copy the full path to the adapter for your client. The Debian package includes `/usr/bin/tauris-mcp`. The standalone browser archive includes `tauris-mcp` beside `tauris-web`. If you are working from source, build the adapter from the project root using the Rust and compiler prerequisites in the [README](../README.md).
 
@@ -16,12 +33,12 @@ The local app owns scheduling, writing and storage. A separate `tauris-mcp` exec
 
 The data directory contains a private `bridge.json` file. Never share this file, expose a Tauris port publicly, or forward the local browser server to a ChatGPT plugin. Treat any program with access to your local account as trusted. Keep MCP disabled when you do not need it.
 
-## ChatGPT on the web
+## ChatGPT on the web with a manual tunnel
 
 A private custom MCP connection needs access to the ChatGPT plugin feature and to a Secure MCP Tunnel. Check both before creating anything. Access depends on your account, workspace and security policy. This local stdio adapter relies on your private tunnel for access control and has no independent ChatGPT user login. Use a personal workspace and a tunnel only you can use. Do not publish or share it. [OpenAI custom MCP access](https://developers.openai.com/api/docs/guides/custom-mcp-server)
 
 1. Follow the [Secure MCP Tunnel guide](https://developers.openai.com/api/docs/guides/secure-mcp-tunnels) to install the official `tunnel-client` and create a private tunnel associated with your personal Platform organization and intended ChatGPT workspace. Creating the tunnel requires **Tunnels Read + Manage**. The runtime key and plugin operator need **Tunnels Read + Use**.
-2. Supply the restricted key to the tunnel client through the `CONTROL_PLANE_API_KEY` environment variable using your secret manager. Keep it out of prompts, command arguments, project files and logs. Tauris does not need an API key.
+2. Supply the restricted key to the tunnel client through the `CONTROL_PLANE_API_KEY` environment variable using your secret manager. Keep it out of prompts, command arguments, project files and logs. The standalone adapter requires no separate key.
 3. Replace the tunnel identifier and executable path in the commands below. Use a path without spaces for this example. Run initialization once, then run diagnostics and keep the tunnel client running.
 
    ```sh
@@ -49,7 +66,7 @@ On Windows, use the full path to the `.exe`. A local Codex registration applies 
 
 ## Work on a highlight
 
-After upgrading, restart the adapter and refresh the plugin’s tool list. Tauris exposes 41 tools. Turn on **Settings → MCP access** only when you intend to share context. The connection can search across projects, including saved files. Focus tells ChatGPT where to start. It still has access to other projects. The plugin does not send your workspace automatically.
+After upgrading, reopen Tauris and refresh the plugin’s tool list. Restart any manually managed adapter. Tauris exposes 41 tools. Turn on **Settings → MCP access** only when you intend to share context. The connection can search across projects, including saved files. Focus tells ChatGPT where to start. It still has access to other projects. The plugin does not send your workspace automatically.
 
 1. Open a flagged passage or cell range in Tauris. Add supporting links and select **Focus for ChatGPT**. In chat, ask “Read my focused issue, check the formula against the lecture and reply with the page number. Propose a correction if needed.”
 2. ChatGPT can read the selection, earlier and current context, replies, links and limited evidence previews. It can request the next pages, specific slide pictures, the relevant range or the linked draft. Returned text and images can enter the chat.
@@ -70,7 +87,7 @@ Try these requests using a disposable test assignment. Check the app after each 
 3. “Save a research note on that deadline titled Practice, with the exact quote ‘This is sample evidence.’ Then propose a paragraph citing that note.”
 4. Open the draft in Tauris. The proposal should be pending. Accept it and open the citation to check the exact excerpt.
 5. “Create a sheet called Prices for the exercise. Put 30 in A2 and double it with a formula in B2. Propose changing A2 to 35.” Review the proposed edit in Tauris. After accepting, check that B2 displays 70.
-6. Turn off MCP access in Tauris Settings and retry the first request. Data access should fail, even if the client still displays the cached list of tools. Remove the test sheet and move the test deadline to Trash in Tauris. Stop the tunnel client when finished.
+6. Turn off MCP access in Tauris Settings and retry the first request. Data access should fail, even if the client still displays the cached list of tools. Remove the test sheet and move the test deadline to Trash in Tauris. Stop any manually managed tunnel when finished.
 
 If tool discovery works but the first read fails, verify Tauris is running, access is enabled, and the user and workspace paths match. If discovery fails, check the executable path, tunnel status, workspace association and account permissions. Refresh **Last request** under **Settings → MCP access** to check local activity. This indicator cannot show whether ChatGPT or the tunnel is currently online.
 

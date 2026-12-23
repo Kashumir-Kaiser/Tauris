@@ -1,6 +1,7 @@
 <script lang="ts">
   import { untrack } from 'svelte'
   import Dialog from './Dialog.svelte'
+  import EntityTrash from './entities/EntityTrash.svelte'
   import {
     CheckCircle2,
     Search,
@@ -28,6 +29,7 @@
     open,
     edit,
     setStatus,
+    onchanged,
     create
   }: {
     title: string
@@ -39,6 +41,7 @@
     open: (id: string) => void
     edit: (d: Deadline) => void
     setStatus: (d: Deadline, status: Deadline['status']) => void
+    onchanged: () => void
     create: () => void
   } = $props()
   let creating = $state(false),
@@ -149,10 +152,10 @@
       <label class="search">
         <Search size={14} /><input
           type="search"
-          aria-label="Filter titles"
+          aria-label={status === 'trashed' ? 'Filter trash' : 'Filter titles'}
           bind:value={query}
           oninput={() => (offset = 0)}
-          placeholder="Find a document"
+          placeholder={status === 'trashed' ? 'Find in Trash' : 'Find a document'}
         />
       </label>
       {#if status !== 'standalone'}<select
@@ -164,9 +167,11 @@
         </select>{/if}
     </div>
   </div>
-  {#if status === 'trashed'}<p class="muted">
-      Items in the trash are permanently removed after 30 days.
-    </p>{/if}
+  {#if status === 'trashed'}
+    <p class="muted">Items are removed after 30 days and a successful scheduled backup.</p>
+    <EntityTrash {query} {version} {onchanged} />
+    <h2>Deadlines</h2>
+  {/if}
   {#if status === 'standalone'}
     {#each standalone.slice(0, 30) as d (d.id)}
       <div class="doc-item">
@@ -228,7 +233,9 @@
           </button>{/if}
       </div>
     {:else}
-      {#if !loading}
+      {#if !loading && status === 'trashed'}
+        <p class="muted">{query ? 'No matching deadlines' : 'No deadlines in Trash'}</p>
+      {:else if !loading}
         <div class="nothing">
           <FileText size={26} />
           <h2>
@@ -236,9 +243,7 @@
               ? 'No matching documents'
               : status === 'open'
                 ? 'No active drafts'
-                : status === 'trashed'
-                  ? 'Trash is empty'
-                  : 'No ' + status + ' work'}
+                : 'No ' + status + ' work'}
           </h2>
           {#if !query && status === 'open'}<button class="secondary" onclick={() => create()}>
               <Plus size={15} />New deadline
@@ -470,7 +475,7 @@
     padding: 46px 0;
     color: var(--muted);
   }
-  .nothing h2 {
+  h2 {
     font-size: 15px;
     color: var(--ink);
   }

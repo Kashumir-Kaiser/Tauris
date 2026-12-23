@@ -138,7 +138,7 @@ try {
     $setup = Start-Process -FilePath $file -ArgumentList '/S' -PassThru
     if (!$setup.WaitForExit(300000) -or $setup.ExitCode -ne 0) { throw 'Silent installation failed or timed out.' }
 
-    foreach ($name in 'tauris.exe', 'tauris-mcp.exe', 'tauris-web.exe', 'dist\index.html') {
+    foreach ($name in 'tauris.exe', 'tauris-mcp.exe', 'tauris-web.exe', 'dist\index.html', 'tunnel\tunnel-client-runtime.exe', 'tunnel\NOTICE', 'tunnel\LICENSE', 'tunnel\licenses.txt') {
         if (!(Test-Path -LiteralPath (Join-Path $install $name) -PathType Leaf)) { throw "Missing installed file $name" }
     }
     $shell = New-Object -ComObject WScript.Shell
@@ -160,6 +160,12 @@ try {
     if ((Get-Item $policy).GetValueNames() -contains 'tauris.exe') { throw 'Unexpected existing WebView2 policy.' }
     New-ItemProperty -Path $policy -Name 'tauris.exe' -PropertyType String -Value $options | Out-Null
     $addedPolicy = $true
+    # A profile can only suggest an ID. Its command must never be launched.
+    $fixture = Join-Path $env:USERPROFILE '.config\tunnel-client'
+    New-Item -ItemType Directory -Force -Path $fixture | Out-Null
+    $profilePath = Join-Path $fixture 'tauris.yaml'
+    if (Test-Path $profilePath) { throw 'Expected a clean tunnel profile.' }
+    @('control_plane:', '  tunnel_id: tunnel_aaaabbbbccccdddd1111222233334444', '  api_key: synthetic', 'mcp:', '  command: never-run.exe') | Set-Content -Encoding ascii $profilePath
     Start-Process -FilePath $desktop
     $first = Wait-TaurisWindow $true
     Invoke-TaurisDriver 'create'

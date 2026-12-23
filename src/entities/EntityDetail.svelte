@@ -2,7 +2,7 @@
   import { call, dateKey, decodeAnchor, encodeAnchor, fail, notify, type Project } from '../api'
   import type { Note } from '../editor/research'
   import { navigate, connections, type Item, type Kind } from '../project'
-  import { ArrowLeft, ChevronLeft, ChevronRight, Copy, Link2, PencilLine, Plus } from '../icons'
+  import { ArrowLeft, ChevronLeft, ChevronRight, Copy, Link2, PencilLine, Plus, Trash2 } from '../icons'
   import Dialog from '../Dialog.svelte'
   import ItemPicker from '../projects/ItemPicker.svelte'
   import Glyph from '../projects/Glyph.svelte'
@@ -14,14 +14,22 @@
     entityToken,
     originLabels,
     type Context,
+    type Entity,
     type Reference
   } from './model'
   let {
     id,
     version,
     projects,
-    onchanged
-  }: { id: string; version: number; projects: Project[]; onchanged?: () => void } = $props()
+    onchanged,
+    ondelete
+  }: {
+    id: string
+    version: number
+    projects: Project[]
+    onchanged: () => void
+    ondelete: (entity: Entity) => void
+  } = $props()
 
   let data = $state.raw<Context>(),
     deadlines = $state.raw<Context>()
@@ -80,7 +88,12 @@
         if (includesAgenda) deadlines = result
       })
       .catch((e) => {
-        if (!stale) error = String(e)
+        if (stale) return
+        if (String(e).includes('Entity not found')) {
+          data = undefined
+          deadlines = undefined
+          error = 'This entity is unavailable. Check Archive → Trash to restore a recently deleted entity.'
+        } else error = String(e)
       })
       .finally(() => {
         if (!stale) loading = false
@@ -106,7 +119,7 @@
         if (!stale) deadlines = result
       })
       .catch((e) => {
-        if (!stale) fail(e)
+        if (!stale && !String(e).includes('Entity not found')) fail(e)
       })
     return () => {
       stale = true
@@ -129,7 +142,7 @@
   }
   function changed() {
     revision++
-    onchanged?.()
+    onchanged()
   }
   async function tag(item: Item) {
     if (busy) return
@@ -181,6 +194,14 @@
   <button class="back" onclick={() => navigate('entity', '')}><ArrowLeft size={15} />All entities</button>
   <div class="spacer"></div>
   {#if entity}
+    <button
+      class="icon remove"
+      title="Delete entity"
+      aria-label="Delete entity"
+      onclick={() => entity && ondelete(entity)}
+    >
+      <Trash2 size={16} />
+    </button>
     <button class="icon" title="Edit entity" aria-label="Edit entity" onclick={() => (editing = true)}>
       <PencilLine size={16} />
     </button>
@@ -410,6 +431,9 @@
   }
   header {
     margin-bottom: 14px;
+  }
+  .remove:hover {
+    color: var(--danger);
   }
   button.back,
   .text {

@@ -9,6 +9,7 @@ import { Placeholder } from '@tiptap/extension-placeholder'
 
 import { DraftDocument, figureNode, type FigureActions } from './figure'
 import { describe } from './figure-media'
+import { entityLinks } from './entityLinks'
 import { issueHighlights } from '../issues/anchors'
 import type { Figure } from '../sheets/figure'
 
@@ -35,6 +36,18 @@ export interface Suggestion {
   created_at: string
 }
 
+function linkAttributes({ attrs: { kind, id, label, locator } }: PMNode) {
+  return {
+    'data-kind': kind,
+    'data-target': id,
+    'data-label': label,
+    'data-locator': locator,
+    role: 'link',
+    tabindex: '0',
+    title: 'Open ' + kind
+  }
+}
+
 const InternalLink = Node.create({
   name: 'internalLink',
   inline: true,
@@ -52,21 +65,24 @@ const InternalLink = Node.create({
     return [{ tag: 'span[data-kind][data-target][data-label]' }]
   },
   renderHTML({ node }) {
-    const { kind, id, label, locator } = node.attrs
-    return [
-      'span',
-      {
-        class: 'workspace-link',
-        'data-kind': kind,
-        'data-target': id,
-        'data-label': label,
-        'data-locator': locator,
-        role: 'link',
-        tabindex: 0,
-        title: 'Open ' + kind
-      },
-      label
-    ]
+    return ['span', { class: 'workspace-link', ...linkAttributes(node) }, node.attrs.label]
+  },
+  addNodeView() {
+    const observe = entityLinks()
+    return ({ node }) => {
+      const dom = document.createElement('span')
+      dom.textContent = node.attrs.label
+      const render = (active: boolean) => {
+        dom.classList.toggle('workspace-link', active)
+        for (const [key, value] of Object.entries(linkAttributes(node))) {
+          if (active && value != null) dom.setAttribute(key, value)
+          else dom.removeAttribute(key)
+        }
+      }
+      if (node.attrs.kind === 'entity') return { dom, destroy: observe(node.attrs.id, render) }
+      render(true)
+      return { dom }
+    }
   },
   renderMarkdown: (node) =>
     '[[' +

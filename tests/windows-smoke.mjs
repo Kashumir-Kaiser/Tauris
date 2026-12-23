@@ -124,18 +124,42 @@ async function capture(name) {
   await writeFile(join(dir, name + '.png'), Buffer.from(data, 'base64'))
 }
 
+const command = async (action, args = {}) => {
+  const { result, exceptionDetails } = await send('Runtime.evaluate', {
+    expression: 'window.__TAURI_INTERNALS__.invoke("request",' + JSON.stringify({ action, args }) + ')',
+    awaitPromise: true,
+    returnByValue: true
+  })
+  if (exceptionDetails) throw Error(action + ' failed')
+  return result.value
+}
+async function checkChatGPT() {
+  assert.equal((await command('native_status')).chatgpt, true)
+  const status = await command('chatgpt_status', { detect: true })
+  assert.equal(status.state, 'unconfigured')
+  assert.equal(status.detected, 'tunnel_aaaabbbbccccdddd1111222233334444')
+  assert.equal(status.other_client, false)
+  assert.ok(!JSON.stringify(status).includes('synthetic'))
+  await click('nav button[aria-label="Settings"]')
+  await textIn('.connection', 'Turn on MCP access')
+  await click('#assistant')
+  await click('.connection .heading button')
+  await waitFor('detected ID', () =>
+    evaluate(`${query('#tunnel-id')}?.value === ${JSON.stringify(status.detected)}`)
+  )
+  assert.equal(await evaluate('document.querySelectorAll(".connection input[type=password]").length'), 0)
+  await capture('chatgpt-setup')
+  await click('.connection form button[type=button]')
+  await click('#assistant')
+  await textIn('.connection', 'Turn on MCP access')
+  assert.equal((await command('get_settings')).assistant, false)
+  assert.equal((await command('chatgpt_status')).tunnel_id, null)
+  console.log('Windows setup detected only the ID and cancellation left the tunnel off.')
+}
+
 // Exercise the actual installed HTTPS server on the disposable runner. Only
 // the first TLS handshake is unauthenticated. It sends no application data.
 async function checkPhone() {
-  const command = async (action, args = {}) => {
-    const { result, exceptionDetails } = await send('Runtime.evaluate', {
-      expression: 'window.__TAURI_INTERNALS__.invoke("request",' + JSON.stringify({ action, args }) + ')',
-      awaitPromise: true,
-      returnByValue: true
-    })
-    if (exceptionDetails) throw Error(action + ' failed')
-    return result.value
-  }
   assert.equal((await command('phone_status')).enabled, false)
   const service = await command('phone_enable', { enabled: true })
   assert.equal(service.error, null)
@@ -255,6 +279,7 @@ try {
   if (phase === 'create') await checkPhone()
   await capture('sheet-' + phase)
   console.log(phase + ' passed. Linked sheet formula =A1*2 returned 42.')
+  if (phase === 'reopen') await checkChatGPT()
   if (phase !== 'create')
     await evaluate(
       "void setTimeout(() => window.__TAURI_INTERNALS__.invoke('request', {action:'quit_app', args:{}}), 200)"

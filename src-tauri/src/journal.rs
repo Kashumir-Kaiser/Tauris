@@ -616,6 +616,22 @@ pub fn ensure_base(dir: &Path, db: &Connection) -> Result<()> {
     sync_dir(&root)
 }
 
+// A schema change starts a fresh timeline. Preserve the final committed tail
+// of the previous branch locally even when the mirror drive is unavailable.
+pub fn archive_before_upgrade(dir: &Path, db: &Connection) -> Result<()> {
+    if !db
+        .prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='journal_head'")?
+        .exists([])?
+    {
+        return Ok(());
+    }
+    ensure_base(dir, db)?;
+    let tip = state(db)?;
+    let folder = path(dir, &tip.branch)?;
+    let history = archive(&folder)?;
+    drain(db, "journal_outbox", dir, &history, &folder, &tip)
+}
+
 fn drain(
     src: &Connection,
     table: &str,

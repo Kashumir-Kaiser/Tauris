@@ -122,3 +122,8 @@ test('the main application, companion binaries and web assets share one package 
     assert.ok(cargo.replaceAll('\r\n', '\n').includes('[[bin]]\nname = "' + bin + '"'))
   assert.equal(json('src-tauri/resources.json').bundle.resources['../dist/'], 'dist/')
 })
+
+test('tunnel archives must match the pinned release before extraction', async () => {
+  const { unpackRuntime } = await import('./tunnel-runtime.mjs')
+  assert.throws(() => unpackRuntime(Buffer.from('untrusted archive')), /checksum mismatch/)
+})
