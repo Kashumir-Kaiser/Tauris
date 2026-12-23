@@ -1,0 +1,159 @@
+// Node 24, no npm packages. Drive the installed WebView2 over its temporary
+// loopback DevTools endpoint. Send real input through the browser event loop.
+import { writeFile } from 'node:fs/promises'
+import { join } from 'node:path'
+import { setTimeout as sleep } from 'node:timers/promises'
+
+const [, , port, phase, dir] = process.argv
+if (!/^\d+$/.test(port) || !['create', 'restore', 'reopen'].includes(phase)) throw Error('Invalid arguments')
+
+async function waitFor(label, probe, ms = 20000) {
+  const end = Date.now() + ms
+  while (Date.now() < end) {
+    const found = await probe()
+    if (found) return found
+    await sleep(100)
+  }
+  throw Error('Timed out waiting for ' + label)
+}
+
+const target = await waitFor(
+  'the Tauris WebView2 target',
+  async () => {
+    try {
+      const response = await fetch(`http://127.0.0.1:${port}/json/list`, {
+        signal: AbortSignal.timeout(2000)
+      })
+      return (await response.json()).find(
+        (t) => t.type === 'page' && /^https?:\/\/tauri\.localhost\//.test(t.url)
+      )
+    } catch {
+      return false // WebView2 is still starting.
+    }
+  },
+  45000
+)
+
+const endpoint = new URL(target.webSocketDebuggerUrl)
+if (
+  !['localhost', '127.0.0.1'].includes(endpoint.hostname) ||
+  endpoint.port !== port ||
+  endpoint.protocol !== 'ws:'
+)
+  throw Error('Expected a local WebView2 target')
+endpoint.hostname = '127.0.0.1'
+const socket = new WebSocket(endpoint)
+let seq = 0
+const pending = new Map()
+socket.onmessage = ({ data }) => {
+  const message = JSON.parse(data)
+  if (message.method === 'Runtime.exceptionThrown') console.error(message.params.exceptionDetails)
+  pending.get(message.id)?.(message)
+}
+function send(method, params = {}) {
+  const id = ++seq
+  return new Promise((resolve, reject) => {
+    const timeout = setTimeout(() => reject(Error(method + ' timed out')), 15000)
+    pending.set(id, (message) => {
+      clearTimeout(timeout)
+      pending.delete(id)
+      if (message.error) reject(Error(message.error.message))
+      else resolve(message.result)
+    })
+    socket.send(JSON.stringify({ method, params, id }))
+  })
+}
+async function evaluate(expression) {
+  const { result, exceptionDetails } = await send('Runtime.evaluate', { expression, returnByValue: true })
+  if (exceptionDetails) throw Error(exceptionDetails.exception?.description || exceptionDetails.text)
+  return result.value
+}
+const query = (selector) => 'document.querySelector(' + JSON.stringify(selector) + ')'
+async function click(selector) {
+  const point = await waitFor(selector, () =>
+    evaluate(`(() => {
+    const el = ${query(selector)}
+    if (!el || el.disabled || el.closest('[inert]')) return
+    el.scrollIntoView({block:'center',inline:'nearest'})
+    const rect=el.getBoundingClientRect()
+    const x=rect.x+rect.width/2, y=rect.y+rect.height/2
+    if (el.contains(document.elementFromPoint(x,y))) return {x,y}
+  })()`)
+  )
+  for (const type of ['mousePressed', 'mouseReleased'])
+    await send('Input.dispatchMouseEvent', { type, ...point, button: 'left', clickCount: 1 })
+}
+async function typeInto(selector, text) {
+  await click(selector)
+  await waitFor('focus on ' + selector, () => evaluate(`document.activeElement === ${query(selector)}`))
+  await send('Input.insertText', { text })
+}
+function textIn(selector, value) {
+  return waitFor(selector + ' to contain ' + value, () =>
+    evaluate(`${query(selector)}?.textContent.includes(${JSON.stringify(value)})`)
+  )
+}
+async function cell(id, text) {
+  await click('#cell-' + id)
+  await typeInto('[aria-label="Formula bar"]', text)
+  for (const type of ['keyDown', 'keyUp'])
+    await send('Input.dispatchKeyEvent', { type, key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13 })
+}
+async function capture(name) {
+  const { data } = await send('Page.captureScreenshot', { format: 'png' })
+  await writeFile(join(dir, name + '.png'), Buffer.from(data, 'base64'))
+}
+
+const deadline = 'Quarterly review'
+const draft = 'Verify revenue in the linked spreadsheet.'
+const body = '[aria-label="Document body"]'
+const linked = '[aria-label="Sheets for this deadline"]'
+
+try {
+  await new Promise((resolve, reject) => {
+    socket.onopen = resolve
+    socket.onerror = () => reject(Error('Could not connect to WebView2'))
+  })
+  await send('Runtime.enable')
+  await waitFor('native IPC', () => evaluate('typeof window.__TAURI_INTERNALS__?.invoke === "function"'))
+  if (phase === 'create') {
+    await textIn('.agenda', 'Plan your first deadline')
+    await capture('01-first-launch')
+    await click('button[aria-label="New deadline"]')
+    await typeInto('input[aria-label="Deadline title"]', deadline)
+    await click('dialog.calendar-dialog footer button.primary')
+    await typeInto(body, draft)
+    await textIn(body, draft)
+    await textIn('.save-state', 'Saved locally')
+    await capture('02-draft')
+    await click(linked)
+    await click('.heading button.primary')
+    await cell('A1', '21')
+    await textIn('#cell-A1', '21')
+    await cell('B1', '=A1*2')
+  } else if (phase === 'reopen') {
+    await click('.task-name[title="' + deadline + '"]')
+    await textIn(body, draft)
+    await click(linked)
+    await click('.item button.open')
+  }
+  await textIn('#cell-B1', '42')
+  await waitFor('the original formula', () => evaluate(`${query('#cell-B1')}?.title === '=A1*2'`))
+  await textIn('.workspace .status', 'Saved locally')
+  await capture('sheet-' + phase)
+  console.log(phase + ' passed. Linked sheet formula =A1*2 returned 42.')
+  if (phase !== 'create')
+    await evaluate(
+      "void setTimeout(() => window.__TAURI_INTERNALS__.invoke('request', {action:'quit_app', args:{}}), 200)"
+    )
+} catch (error) {
+  if (socket.readyState === WebSocket.OPEN) {
+    console.error(
+      await evaluate('document.body.innerText.slice(0,1500)').catch(() => 'No page text available.')
+    )
+    await capture('failed-' + phase).catch(() => {})
+  }
+  throw error
+} finally {
+  socket.close()
+}

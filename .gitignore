@@ -11,3 +11,4 @@ __pycache__/
 
 /scripts/audit/node_modules/
 /reports/audit/
+/reports/windows-smoke/

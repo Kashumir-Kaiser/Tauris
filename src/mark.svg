@@ -1,4 +1,24 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128">
-  <rect width="128" height="128" rx="32" fill="#193f39"/>
-  <path d="M20 32h88L93 50H35zM40 58h48L64 104z" fill="#dbf99d"/>
+  <defs>
+    <linearGradient id="tile" x1="0" y1="0" x2="0.55" y2="1">
+      <stop stop-color="#19574b"/>
+      <stop offset="1" stop-color="#082f2b"/>
+    </linearGradient>
+    <linearGradient id="ivory" x1="0" y1="0" x2="0" y2="1">
+      <stop stop-color="#f1ffd2"/>
+      <stop offset="1" stop-color="#c6f293"/>
+    </linearGradient>
+    <g id="half">
+      <path d="M13 14h7v13h7v8h8V24h26v8H43v11H20v-8h-7z"/>
+      <path d="M10 48h38V37h13v40h-8V56H32v12H22v-9h-6z"/>
+      <path d="M37 61h11v9h-3l-8-5zM29 74h8v-4l11 6v6h13v8H40v-8H29z"/>
+    </g>
+  </defs>
+  <rect x="1" y="1" width="126" height="126" rx="30" fill="url(#tile)"/>
+  <rect x="2" y="2" width="124" height="124" rx="29" fill="none" stroke="#a3e6c9" stroke-opacity=".16" stroke-width="2"/>
+  <g fill="url(#ivory)">
+    <use href="#half"/>
+    <use href="#half" transform="translate(128 0) scale(-1 1)"/>
+    <path fill-rule="evenodd" d="M40 95h21v8H49v5h30v-5H67v-8h21v13h-7v7H47v-7h-7z"/>
+  </g>
 </svg>

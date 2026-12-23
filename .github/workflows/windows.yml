@@ -1,0 +1,73 @@
+name: Windows installer
+
+on:
+  push:
+    branches: ['release/windows-*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  installer:
+    runs-on: windows-2022
+    timeout-minutes: 55
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - name: Build the locked x64 application, helpers and installer
+        shell: pwsh
+        run: |
+          rustup default stable-x86_64-pc-windows-msvc
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          node scripts/build-windows.mjs
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          node --test scripts/build-windows.test.mjs
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $hash = (Get-FileHash release/Tauris-Setup-x64.exe -Algorithm SHA256).Hash.ToLower()
+          "$hash  Tauris-Setup-x64.exe" | Set-Content -Encoding ascii release/Tauris-Setup-x64.exe.sha256
+      - uses: actions/upload-artifact@v6
+        with:
+          name: Tauris-Setup-x64
+          path: release/Tauris-Setup-x64.exe*
+          compression-level: 0
+          if-no-files-found: error
+
+  fresh-install:
+    needs: installer
+    runs-on: windows-2025
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /scripts/windows-smoke.ps1
+            /tests/windows-smoke.mjs
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - uses: actions/download-artifact@v7
+        with:
+          name: Tauris-Setup-x64
+          path: release
+      - name: Verify the download, install and exercise the desktop app
+        shell: pwsh
+        run: |
+          $file = 'release/Tauris-Setup-x64.exe'
+          $expected = ((Get-Content "$file.sha256") -split ' ')[0]
+          if ((Get-FileHash $file -Algorithm SHA256).Hash -ne $expected) { throw 'Checksum mismatch' }
+          ./scripts/windows-smoke.ps1 -Installer $file
+      - uses: actions/upload-artifact@v6
+        if: always()
+        with:
+          name: Windows-first-run
+          path: reports/windows-smoke/
+          if-no-files-found: warn
