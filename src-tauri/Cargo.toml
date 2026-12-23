@@ -37,7 +37,13 @@ name = "tauris-web"
 path = "src/bin/tauris-web.rs"
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61.2", features = ["Win32_UI_WindowsAndMessaging"] }
+windows-sys = { version = "0.61.2", features = [
+    "Win32_Graphics_Gdi", "Win32_Security_Credentials",
+    "Win32_System_Diagnostics_ToolHelp", "Win32_System_JobObjects",
+    "Win32_System_RemoteDesktop", "Win32_System_Threading",
+    "Win32_UI_WindowsAndMessaging",
+] }
+zeroize = "1"
 
 [build-dependencies]
 tauri-build = { version = "2", optional = true , features = [] }

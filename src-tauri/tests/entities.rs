@@ -352,3 +352,253 @@ fn imported_text_urls_prices_code_and_formulas_do_not_create_records() -> Result
     );
     Ok(())
 }
+
+#[test]
+fn trash_is_reversible_hides_every_graph_and_keeps_original_content() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let app = Store::open(dir.path())?;
+    let call = |action: &str, a: Value| app.call(action, a, "user");
+    call("set_preferences", json!({"assistant":true}))?;
+    let entity = ticker(&app, "XNAS")?;
+    let id = &entity["id"];
+    let project = json!({"project_id":"personal"});
+    let target = json!({"kind":"entity","id":id});
+    let position = json!({"project_id":"personal","kind":"entity","id":id,"label":"Research","pinned":true,"x":31,"y":82});
+    call("save_position", position.clone())?;
+    call("set_focus", target.clone())?;
+    let task = call(
+        "create_deadline",
+        json!({"title":"Earnings","due_local":"2099-04-14","timezone":"UTC"}),
+    )?;
+    let n = call(
+        "save_research_note",
+        json!({"deadline_id":task["id"],"title":"EPS","body":"$ACME growth","entity_ids":[id]}),
+    )?;
+    let note = json!({"kind":"note","id":n["id"]});
+    let link = json!({"from_kind":"entity","from_id":id,"to_kind":"note","to_id":n["id"],"label":"Forecast"});
+    call("link_items", link.clone())?;
+    let body = |revision: i64, text: &str| {
+        json!({"document_id":task["id"],"revision":revision,
+        "content":{"type":"doc","content":[{"type":"paragraph","attrs":{"id":"entry"},"content":[
+        {"type":"internalLink","attrs":{"id":id,"kind":"entity","label":"Acme Corp"}},
+        {"type":"text","text":text}]}]}})
+    };
+    call("save_document", body(1, " reported"))?;
+    let doc = json!({"document_id":task["id"]});
+    let draft = call("read_document", doc.clone())?;
+    let before = call("read_project", project.clone())?;
+    let tags = call("list_entity_tags", note.clone())?;
+    assert_eq!(tags[0]["manual"], true);
+    assert_eq!(tags[0]["automatic"], true);
+    let counts = call("entity_deletion_info", target.clone())?;
+    assert_eq!(counts, json!({"items":3,"projects":1}));
+    assert!(call("purge_entity", entity.clone()).is_err());
+    assert!(call("trash_entity", target.clone()).is_err());
+    let trashed = call("trash_entity", entity.clone())?;
+    assert_eq!(trashed, json!({"id":id,"revision":2}));
+    assert!(call("trash_entity", entity.clone()).is_err());
+    assert!(call("restore_entity", entity.clone()).is_err());
+    assert!(call("purge_entity", entity.clone()).is_err());
+    assert!(call("get_entity_context", target.clone()).is_err());
+    assert!(call("get_connections", target.clone()).is_err());
+    assert!(call("update_entity", trashed.clone()).is_err());
+    assert!(call("unlink_items", link.clone()).is_err());
+    assert!(call("save_position", position.clone()).is_err());
+    assert!(call("remove_project_item", position).is_err());
+    assert!(call(
+        "tag_entity",
+        json!({"kind":"note","id":n["id"],"entity_id":id})
+    )
+    .is_err());
+    assert!(ticker(&app, "xnas")
+        .unwrap_err()
+        .to_string()
+        .contains("in Trash"));
+    assert_eq!(
+        call("list_trashed_entities", json!({"query":"$XNAS:AC"}))?[0]["id"],
+        *id
+    );
+    assert!(call("list_trashed_entities", json!({}))?[0]["trashed_at"].is_i64());
+    assert_eq!(call("entity_deletion_info", target.clone())?, counts);
+    assert_eq!(
+        call("search_entities", json!({"query":"@Acme Corp"}))?,
+        json!([])
+    );
+    assert_eq!(
+        call("suggest_entities", json!({"text":"Acme Corp"}))?,
+        json!([])
+    );
+    assert_eq!(call("list_items", json!({"kind":"entity"}))?, json!([]));
+    assert_eq!(call("list_entity_tags", note.clone())?, json!([]));
+    assert_eq!(
+        call(
+            "list_entity_tags_batch",
+            json!({"kind":"note","ids":[n["id"]]})
+        )?[n["id"].as_str().unwrap()],
+        json!([])
+    );
+    assert_eq!(
+        call("unavailable_entity_ids", json!({"ids":[id,"missing",id]}))?,
+        json!([id, "missing"])
+    );
+    assert!(call("unavailable_entity_ids", json!({"ids":vec![id;501]})).is_err());
+    let hidden = call("read_project", project.clone())?;
+    assert_eq!(
+        hidden["total"].as_i64(),
+        before["total"].as_i64().map(|n| n - 1)
+    );
+    let bootstrap = call("get_bootstrap", json!({"counts":true}))?;
+    assert_eq!(bootstrap["projects"][0]["item_count"], hidden["total"]);
+    assert!(bootstrap["focus"].is_null());
+    for actor in ["user", "assistant"] {
+        for (action, args) in [("read_project", &project), ("get_connections", &note)] {
+            let graph = app.call(action, args.clone(), actor)?;
+            assert!(items(&graph).iter().all(|item| item["id"] != *id));
+            assert!(graph["links"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|edge| edge["from_id"] != *id && edge["to_id"] != *id));
+        }
+    }
+    for action in [
+        "trash_entity",
+        "restore_entity",
+        "purge_entity",
+        "entity_deletion_info",
+        "list_trashed_entities",
+        "unavailable_entity_ids",
+    ] {
+        assert!(app
+            .call(
+                action,
+                json!({"id":id,"revision":2,"ids":[id],"operation_id":"bad"}),
+                "assistant"
+            )
+            .unwrap_err()
+            .to_string()
+            .contains("not available"));
+    }
+    assert_eq!(call("read_document", doc.clone())?, draft);
+    let restored = call("restore_entity", trashed.clone())?;
+    assert_eq!(restored, json!({"id":id,"revision":3}));
+    assert_eq!(
+        call("unavailable_entity_ids", json!({"ids":[id]}))?,
+        json!([])
+    );
+    assert_eq!(call("get_entity_context", target.clone())?["total"], 3);
+    let graph = call("read_project", project.clone())?;
+    let item = items(&graph).iter().find(|v| v["id"] == *id).unwrap();
+    assert_eq!(item["label"], "Research");
+    assert_eq!(item["pinned"], true);
+    assert_eq!(item["x"], 31.);
+    assert_eq!(graph["links"], before["links"]);
+    let restored_tags = call("list_entity_tags", note.clone())?;
+    assert_eq!(restored_tags[0]["manual"], true);
+    assert_eq!(restored_tags[0]["automatic"], true);
+    let again = call("trash_entity", restored)?;
+    assert!(call("purge_entity", trashed).is_err());
+    call("purge_entity", again)?;
+    assert_eq!(call("read_document", doc.clone())?, draft);
+    call("save_document", body(2, " reported revenue"))?;
+    let edited = call("read_document", doc)?;
+    assert_eq!(
+        edited["content"]["content"][0]["content"][0]["attrs"]["label"],
+        "Acme Corp"
+    );
+    let replacement = ticker(&app, "XNAS")?;
+    assert_ne!(replacement["id"], *id);
+    let new_tags = call("list_entity_tags", note)?;
+    assert_eq!(new_tags[0]["automatic"], true);
+    assert_eq!(new_tags[0]["manual"], false);
+    assert_eq!(
+        call(
+            "get_entity_context",
+            json!({"id":replacement["id"],"kind":"document"})
+        )?["total"],
+        0
+    );
+    assert_eq!(
+        call(
+            "unavailable_entity_ids",
+            json!({"ids":[id,replacement["id"]]})
+        )?,
+        json!([id])
+    );
+    let check = rusqlite::Connection::open(dir.path().join("tauris.db"))?;
+    assert!(!check.prepare("PRAGMA foreign_key_check")?.exists([])?);
+    for sql in [
+        "SELECT 1 FROM item_links WHERE from_id=?1 OR to_id=?1",
+        "SELECT 1 FROM entity_mentions WHERE entity_id=?1",
+        "SELECT 1 FROM project_items WHERE item_id=?1",
+        "SELECT 1 FROM entity_tags WHERE entity_id=?1",
+        "SELECT 1 FROM entity_aliases WHERE entity_id=?1",
+    ] {
+        assert!(!check.prepare(sql)?.exists([id.as_str().unwrap()])?);
+    }
+    Ok(())
+}
+
+#[test]
+fn suppressed_markers_survive_purge_reopen_and_mcp_writes_until_explicit_recreation() -> Result<()>
+{
+    let dir = tempfile::tempdir()?;
+    let words = "Watch @FedRate, $XNAS:ACME, $ACME and @{ACME Corp}.";
+    let note = |title: &str| json!({"project_id":"personal","title":title,"body":words,"operation_id":title});
+    {
+        let app = Store::open(dir.path())?;
+        let call = |action: &str, a: Value| app.call(action, a, "user");
+        call("set_preferences", json!({"assistant":true}))?;
+        let t = ticker(&app, "XNAS")?;
+        let mut n = call("save_research_note", note("First"))?;
+        let topic = call("search_entities", json!({"query":"@FedRate"}))?[0].clone();
+        assert_eq!(topic["inferred"], true);
+        let deleted = [call("trash_entity", t)?, call("trash_entity", topic)?];
+        assert_eq!(
+            call("list_trashed_entities", json!({"limit":1,"offset":1}))?
+                .as_array()
+                .unwrap()
+                .len(),
+            1
+        );
+        n["body"] = json!(format!("{words} Revised."));
+        call("save_research_note", n)?;
+        app.call("save_research_note", note("Second"), "assistant")?;
+        assert_eq!(call("search_entities", json!({}))?, json!([]));
+        for value in deleted {
+            call("purge_entity", value)?;
+        }
+    }
+    let app = Store::open(dir.path())?;
+    let call = |action: &str, a: Value| app.call(action, a, "user");
+    assert_eq!(call("list_trashed_entities", json!({}))?, json!([]));
+    let third = app.call("save_research_note", note("Third"), "assistant")?;
+    for attempt in [
+        json!({"kind":"ticker","symbol":"ACME","name":"New","operation_id":"stock"}),
+        json!({"kind":"topic","name":"Another","aliases":["fedRate"],"operation_id":"alias"}),
+    ] {
+        assert!(app.call("create_entity", attempt, "assistant").is_err());
+    }
+    let task = call(
+        "create_deadline",
+        json!({"title":words,"due_local":"2099-02-01","timezone":"UTC"}),
+    )?;
+    call(
+        "save_document",
+        json!({"document_id":task["id"],"revision":1,
+        "content":{"type":"doc","content":[{"type":"paragraph","attrs":{"id":"line"},"content":[{"type":"text","text":words}]}]}}),
+    )?;
+    assert_eq!(call("search_entities", json!({}))?, json!([]));
+    let check = json!({"kind":"note","id":third["id"]});
+    assert_eq!(call("list_entity_tags", check.clone())?, json!([]));
+    let topic = call(
+        "create_entity",
+        json!({"kind":"macro_indicator","name":"Federal rate","aliases":["FedRate"]}),
+    )?;
+    assert_eq!(call("list_entity_tags", check)?[0]["id"], topic["id"]);
+    assert_eq!(
+        call("get_entity_context", json!({"id":topic["id"]}))?["total"],
+        5
+    );
+    Ok(())
+}

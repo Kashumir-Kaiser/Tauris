@@ -20,7 +20,6 @@ const COLLECTIONS: &[(&str, &str)] = &[
 
 pub fn init(db: &Connection) -> Result<()> {
     db.execute_batch(include_str!("entities.sql"))?;
-    db.execute_batch(include_str!("catalog.sql"))?;
     for (kind, table) in COLLECTIONS.iter().copied().chain([("issue", "issues")]) {
         if !matches!(kind, "page" | "block") {
             db.execute_batch(&format!(
@@ -32,6 +31,12 @@ pub fn init(db: &Connection) -> Result<()> {
         }
     }
     start_backfill(db)
+}
+
+pub fn migrate_v5(db: &Connection) -> Result<()> {
+    db.execute_batch(include_str!("entity_trash.sql"))?;
+    db.execute_batch(include_str!("catalog.sql"))?;
+    Ok(())
 }
 
 fn start_backfill(db: &Connection) -> Result<()> {
@@ -73,9 +78,11 @@ fn entity(r: &Row<'_>) -> rusqlite::Result<Value> {
 }
 
 fn get(db: &Connection, id: &str) -> Result<Value> {
-    db.prepare_cached(&format!("SELECT {FIELDS} FROM entities e WHERE e.id=?"))?
-        .query_row([id], entity)
-        .context("Entity not found")
+    db.prepare_cached(&format!(
+        "SELECT {FIELDS} FROM active_entities e WHERE e.id=?"
+    ))?
+    .query_row([id], entity)
+    .context("Entity not found")
 }
 
 fn page(a: &Value) -> (i64, i64) {
@@ -85,7 +92,7 @@ fn page(a: &Value) -> (i64, i64) {
     )
 }
 
-fn find(db: &Connection, a: &Value) -> Result<Vec<Value>> {
+fn find(db: &Connection, a: &Value, trash: bool) -> Result<Vec<Value>> {
     let (limit, offset) = page(a);
     let query = norm(
         a["query"]
@@ -96,15 +103,30 @@ fn find(db: &Connection, a: &Value) -> Result<Vec<Value>> {
             .trim_end_matches('}'),
     );
     ensure!(query.len() <= 2000, "Shorten the search");
-    let (join, order) = if query.is_empty() {
-        ("entities e WHERE", "e.updated_at DESC,e.id")
+    let (columns, join, order) = if trash {
+        (
+            ",t.trashed_at",
+            "entity_trash t CROSS JOIN entities e ON e.id=t.entity_id",
+            "t.trashed_at DESC,e.id",
+        )
+    } else {
+        ("", "active_entities e", "e.updated_at DESC,e.id")
+    };
+    let (prefix, order) = if query.is_empty() {
+        ("", order)
     } else {
         // B-tree range, including one-character symbols and punctuation.
         ("(SELECT entity_id,max(alias=?1) exact FROM entity_aliases WHERE alias>=?1 AND alias<?2 GROUP BY entity_id) a
-          CROSS JOIN entities e ON e.id=a.entity_id WHERE", "a.exact DESC,e.name COLLATE NOCASE,e.id")
+          CROSS JOIN ", "a.exact DESC,e.name COLLATE NOCASE,e.id")
+    };
+    let filter = if query.is_empty() {
+        ""
+    } else {
+        "a.entity_id=e.id AND"
     };
     let mut q = db.prepare_cached(&format!(
-        "SELECT {FIELDS} FROM {join} (?3 IS NULL OR e.kind=?3) ORDER BY {order} LIMIT ?4 OFFSET ?5"
+        "SELECT {FIELDS}{columns} FROM {prefix}{join} WHERE {filter} (?3 IS NULL OR e.kind=?3)
+        ORDER BY {order} LIMIT ?4 OFFSET ?5"
     ))?;
     let rows = q
         .query_map(
@@ -115,13 +137,19 @@ fn find(db: &Connection, a: &Value) -> Result<Vec<Value>> {
                 limit,
                 offset
             ],
-            entity,
+            |r| {
+                let mut item = entity(r)?;
+                if trash {
+                    item["trashed_at"] = json!(r.get::<_, i64>(9)?);
+                }
+                Ok(item)
+            },
         )?
         .collect::<rusqlite::Result<_>>()?;
     Ok(rows)
 }
 pub fn search(db: &Connection, q: &str) -> Result<Vec<Value>> {
-    let mut hits = find(db, &json!({"query":q,"limit":15}))?;
+    let mut hits = find(db, &json!({"query":q,"limit":15}), false)?;
     for h in &mut hits {
         h["snippet"] = json!(format!(
             "{} · {}",
@@ -133,7 +161,16 @@ pub fn search(db: &Connection, q: &str) -> Result<Vec<Value>> {
     Ok(hits)
 }
 
-fn save(db: &Connection, a: &Value, create: bool) -> Result<Value> {
+#[derive(PartialEq)]
+enum Save {
+    Create,
+    Update,
+    Assistant,
+    Infer,
+}
+
+fn save(db: &Connection, a: &Value, mode: Save) -> Result<Value> {
+    let create = mode != Save::Update;
     let id = if create {
         Uuid::new_v4().to_string()
     } else {
@@ -244,11 +281,45 @@ fn save(db: &Connection, a: &Value, create: bool) -> Result<Value> {
         .query_map([&id], |r| r.get::<_, String>(0))?
         .collect::<rusqlite::Result<BTreeSet<_>>>()?;
     let ts = Utc::now().to_rfc3339();
-    ensure!(
-        !db.prepare_cached("SELECT 1 FROM entities WHERE identity_key=? AND id<>?")?
-            .exists(params![identity, id])?,
-        "An entity with this name or qualified ticker already exists"
-    );
+    if let Some(trashed) = db
+        .prepare_cached(
+            "SELECT EXISTS(SELECT 1 FROM entity_trash t WHERE t.entity_id=e.id)
+            FROM entities e WHERE identity_key=? AND id<>?",
+        )?
+        .query_row(params![identity, id], |r| r.get::<_, bool>(0))
+        .optional()?
+    {
+        ensure!(
+            !trashed,
+            "This entity is in Trash. Restore it in Archive first."
+        );
+        bail!("An entity with this name or qualified ticker already exists");
+    }
+    if mode != Save::Infer {
+        // Only an owner adding a marker deliberately can release its suppression.
+        // Editing other fields on a remaining ambiguous listing is insufficient.
+        let mut fresh =
+            db.prepare_cached("SELECT 1 FROM entity_aliases WHERE alias=? AND entity_id=?")?;
+        let mut reserved = db.prepare_cached(
+            "SELECT 1 FROM entity_aliases a JOIN entity_trash t ON t.entity_id=a.entity_id WHERE a.alias=?")?;
+        for alias in &keys {
+            if !create && fresh.exists(params![alias, id])? {
+                continue;
+            }
+            if mode == Save::Assistant {
+                ensure!(
+                    !reserved.exists([alias])?
+                        && !db
+                            .prepare_cached("SELECT 1 FROM entity_suppressions WHERE alias=?")?
+                            .exists([alias])?,
+                    "Create this entity in Tauris"
+                );
+            } else {
+                db.prepare_cached("DELETE FROM entity_suppressions WHERE alias=?")?
+                    .execute([alias])?;
+            }
+        }
+    }
     db.execute("INSERT INTO entities(id,kind,name,symbol,exchange,aliases,identity_key,revision,updated_at)
         VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET kind=excluded.kind,name=excluded.name,
         symbol=excluded.symbol,exchange=excluded.exchange,aliases=excluded.aliases,
@@ -279,13 +350,132 @@ fn save(db: &Connection, a: &Value, create: bool) -> Result<Value> {
     get(db, &id)
 }
 
+// Read the count from the same live references as the detail view, including
+// inherited note deadlines, without loading any document, page or snippet.
+fn deletion_info(db: &Connection, id: &str) -> Result<Value> {
+    db.prepare_cached("WITH refs AS MATERIALIZED (
+        SELECT DISTINCT kind,item_id FROM entity_references WHERE entity_id=?1
+    ), visible AS MATERIALIZED (
+        SELECT c.kind,c.id FROM catalog c WHERE c.id IN (SELECT item_id FROM refs)
+        AND EXISTS(SELECT 1 FROM refs r WHERE r.kind=c.kind AND r.item_id=c.id)
+    ), projects AS (
+        SELECT project_id FROM project_items WHERE kind='entity' AND item_id=?1
+        UNION SELECT p.project_id FROM visible v CROSS JOIN project_items p ON p.kind=v.kind AND p.item_id=v.id
+    ) SELECT (SELECT count(*) FROM visible),(SELECT count(*) FROM projects) FROM entities WHERE id=?1")?
+        .query_row([id], |r| Ok(json!({"items":r.get::<_,i64>(0)?,"projects":r.get::<_,i64>(1)?})))
+        .context("Entity not found")
+}
+
+fn unavailable(db: &Connection, ids: &Value) -> Result<Value> {
+    let list = ids.as_array().context("Supply entity IDs")?;
+    ensure!(list.len() <= 500, "Request up to 500 entities at once");
+    ensure!(
+        list.iter()
+            .all(|v| v.as_str().is_some_and(|s| !s.is_empty() && s.len() <= 128)),
+        "Invalid entity ID"
+    );
+    let rows = db
+        .prepare_cached(
+            "SELECT DISTINCT value FROM json_each(?) i
+         WHERE NOT EXISTS(SELECT 1 FROM active_entities e WHERE e.id=i.value)",
+        )?
+        .query_map([ids.to_string()], |r| r.get::<_, String>(0))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(json!(rows))
+}
+
+fn change_trash(db: &Connection, action: &str, a: &Value) -> Result<Value> {
+    let id = text(a, "id")?;
+    let (revision, trashed) = db
+        .prepare_cached(
+            "SELECT revision,EXISTS(SELECT 1 FROM entity_trash WHERE entity_id=?1)
+         FROM entities WHERE id=?1",
+        )?
+        .query_row([id], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, bool>(1)?)))
+        .context("Entity not found")?;
+    ensure!(
+        a["revision"].as_i64() == Some(revision) && trashed == (action != "trash_entity"),
+        "Entity changed. Reload before continuing."
+    );
+    if action == "purge_entity" {
+        purge(db, id)?;
+    } else {
+        let now = Utc::now();
+        if trashed {
+            db.execute("DELETE FROM entity_trash WHERE entity_id=?", [id])?;
+        } else {
+            db.execute(
+                "INSERT INTO entity_trash VALUES(?,?)",
+                params![id, now.timestamp()],
+            )?;
+        }
+        db.execute(
+            "UPDATE entities SET revision=revision+1,updated_at=? WHERE id=?",
+            params![now.to_rfc3339(), id],
+        )?;
+    }
+    Ok(json!({"id":id,"revision":revision+1}))
+}
+
+// The only destructive path, shared by owner confirmation and post-backup
+// maintenance. Immutable document_links survive so old labels round-trip.
+fn purge(db: &Connection, id: &str) -> Result<()> {
+    db.prepare_cached(
+        "INSERT INTO entity_suppressions(alias,head,ticker)
+         SELECT a.alias,a.head,e.kind='ticker' FROM entity_aliases a
+         JOIN entities e ON e.id=a.entity_id WHERE e.id=?
+         ON CONFLICT(alias) DO UPDATE SET ticker=max(ticker,excluded.ticker)",
+    )?
+    .execute([id])?;
+    db.prepare_cached("UPDATE entity_mentions SET entity_id=NULL WHERE entity_id=?")?
+        .execute([id])?;
+    db.prepare_cached("DELETE FROM entity_tags WHERE entity_id=?")?
+        .execute([id])?;
+    db.prepare_cached("DELETE FROM project_items WHERE kind='entity' AND item_id=?")?
+        .execute([id])?;
+    db.prepare_cached(
+        "DELETE FROM item_links WHERE (from_kind='entity' AND from_id=?1)
+        OR (to_kind='entity' AND to_id=?1)",
+    )?
+    .execute([id])?;
+    db.prepare_cached(
+        "DELETE FROM settings WHERE key='focus' AND value->>'kind'='entity' AND value->>'id'=?",
+    )?
+    .execute([id])?;
+    // entity_aliases and entity_trash cascade from the entity row.
+    ensure!(
+        db.prepare_cached(
+            "DELETE FROM entities WHERE id=?1
+        AND EXISTS(SELECT 1 FROM entity_trash WHERE entity_id=?1)"
+        )?
+        .execute([id])?
+            == 1,
+        "Entity is not in Trash"
+    );
+    Ok(())
+}
+
+pub fn purge_expired(db: &Connection) -> Result<usize> {
+    let expired = db
+        .prepare_cached("SELECT entity_id FROM entity_trash WHERE trashed_at<=?")?
+        .query_map(
+            [(Utc::now() - chrono::Duration::days(30)).timestamp()],
+            |r| r.get::<_, String>(0),
+        )?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    for id in &expired {
+        purge(db, id)?;
+    }
+    Ok(expired.len())
+}
+
 fn tag(db: &Connection, kind: &str, id: &str, entity_id: &str, add: bool) -> Result<()> {
     ensure!(
         kind != "entity" && projects::exists(db, kind, id)?,
         "Item not found or in trash"
     );
     ensure!(
-        db.prepare_cached("SELECT 1 FROM entities WHERE id=?")?
+        db.prepare_cached("SELECT 1 FROM active_entities WHERE id=?")?
             .exists([entity_id])?,
         "Entity not found"
     );
@@ -315,7 +505,7 @@ fn tags(db: &Connection, kind: &str, id: &str) -> Result<Value> {
         "WITH refs AS (
             SELECT entity_id, max(origin='manual') explicit,max(origin IN ('mention','inline')) automatic
             FROM entity_references WHERE kind=?1 AND item_id=?2 AND origin IN ('manual','mention','inline') GROUP BY entity_id
-        ) SELECT {FIELDS},refs.explicit,refs.automatic FROM refs CROSS JOIN entities e ON e.id=refs.entity_id
+        ) SELECT {FIELDS},refs.explicit,refs.automatic FROM refs CROSS JOIN active_entities e ON e.id=refs.entity_id
           ORDER BY e.name COLLATE NOCASE,e.id LIMIT 500"))?;
     let rows = q
         .query_map([kind, id], tag_row)?
@@ -354,7 +544,7 @@ fn note_tags(db: &Connection, args: &Value) -> Result<Value> {
              FROM refs GROUP BY item_id,entity_id
          )
          SELECT {FIELDS},r.manual,r.automatic,r.item_id FROM combined r
-         CROSS JOIN entities e ON e.id=r.entity_id
+         CROSS JOIN active_entities e ON e.id=r.entity_id
          ORDER BY r.item_id,e.name COLLATE NOCASE,e.id"
     ))?;
     let mut rows = q.query([args["ids"].to_string()])?;
@@ -371,9 +561,15 @@ fn note_tags(db: &Connection, args: &Value) -> Result<Value> {
 pub fn handle(db: &Connection, action: &str, a: &Value, actor: &str) -> Result<Value> {
     match action {
         "create_entity" if actor == "user" => refine_or_create(db, a),
-        "create_entity" => save(db, a, true),
-        "update_entity" if actor == "user" => save(db, a, false),
-        "search_entities" => Ok(Value::Array(find(db, a)?)),
+        "create_entity" => save(db, a, Save::Assistant),
+        "update_entity" if actor == "user" => save(db, a, Save::Update),
+        "list_trashed_entities" if actor == "user" => Ok(Value::Array(find(db, a, true)?)),
+        "entity_deletion_info" if actor == "user" => deletion_info(db, text(a, "id")?),
+        "unavailable_entity_ids" if actor == "user" => unavailable(db, &a["ids"]),
+        "trash_entity" | "restore_entity" | "purge_entity" if actor == "user" => {
+            change_trash(db, action, a)
+        }
+        "search_entities" => Ok(Value::Array(find(db, a, false)?)),
         "get_entity_context" => context(db, a),
         "suggest_entities" => suggest(db, text(a, "text")?),
         "list_entity_tags" => tags(db, text(a, "kind")?, text(a, "id")?),
@@ -494,10 +690,15 @@ fn resolve(db: &Connection, token: &str) -> Result<Option<String>> {
         &token[1..]
     };
     let mut q = db.prepare_cached(
-        "SELECT a.entity_id,a.alias FROM entity_aliases a
-        JOIN entities e ON e.id=a.entity_id WHERE a.head=?1 AND (?2=0 OR e.kind='ticker')
-        AND (a.alias=?3 OR (?4 AND substr(?3,1,length(a.alias)+1)=a.alias||' '))
-        ORDER BY length(a.alias) DESC LIMIT 2",
+        // Trashed IDs stay reserved in this private index until purge, so a
+        // previously ambiguous ticker cannot silently switch to another listing.
+        // A purged alias participates as a null candidate for the same reason.
+        "SELECT entity_id,alias FROM (
+          SELECT a.entity_id,a.alias FROM entity_aliases a
+          JOIN entities e ON e.id=a.entity_id WHERE a.head=?1 AND (?2=0 OR e.kind='ticker')
+          UNION ALL SELECT NULL,alias FROM entity_suppressions WHERE head=?1 AND (?2=0 OR ticker)
+        ) WHERE alias=?3 OR (?4 AND substr(?3,1,length(alias)+1)=alias||' ')
+        ORDER BY length(alias) DESC LIMIT 2",
     )?;
     let mut rows = q.query(params![
         head(alias),
@@ -508,14 +709,14 @@ fn resolve(db: &Connection, token: &str) -> Result<Option<String>> {
     let Some(first) = rows.next()? else {
         return Ok(None);
     };
-    let id: String = first.get(0)?;
+    let id: Option<String> = first.get(0)?;
     let alias: String = first.get(1)?;
     if let Some(second) = rows.next()? {
         if alias == second.get::<_, String>(1)? {
             return Ok(None);
         }
     }
-    Ok(Some(id))
+    Ok(id)
 }
 
 fn word(c: char) -> bool {
@@ -630,8 +831,10 @@ fn suggest(db: &Connection, input: &str) -> Result<Value> {
         .filter(|s| !s.is_empty())
         .collect::<Vec<_>>();
     let mut seen = BTreeSet::new();
-    let mut q =
-        db.prepare_cached("SELECT alias,entity_id FROM entity_aliases WHERE head=? LIMIT 100")?;
+    let mut q = db.prepare_cached(
+        "SELECT a.alias,a.entity_id FROM entity_aliases a
+        CROSS JOIN active_entities e ON e.id=a.entity_id WHERE a.head=? LIMIT 100",
+    )?;
     let mut suggestions = vec![];
     for (i, w) in terms.iter().enumerate() {
         let mut rows = q.query([w])?;
@@ -949,7 +1152,7 @@ fn refine_or_create(db: &Connection, a: &Value) -> Result<Value> {
     };
     let inferred = db
         .prepare_cached(
-            "SELECT id,revision FROM entities WHERE inferred AND identity_key IN (?1,?2)
+            "SELECT id,revision FROM active_entities WHERE inferred AND identity_key IN (?1,?2)
       ORDER BY identity_key=?2 DESC LIMIT 1",
         )?
         .query_row(params![base, qualified], |r| {
@@ -960,9 +1163,9 @@ fn refine_or_create(db: &Connection, a: &Value) -> Result<Value> {
         let mut edit = a.clone();
         edit["id"] = json!(id);
         edit["revision"] = json!(revision);
-        save(db, &edit, false)
+        save(db, &edit, Save::Update)
     } else {
-        save(db, a, true)
+        save(db, a, Save::Create)
     }
 }
 
@@ -1043,11 +1246,17 @@ fn infer(
         // Never guess a new listing when a known alias, partial name or
         // ambiguous ticker already explains this token.
         let exists = if braced {
-            db.prepare_cached("SELECT 1 FROM entity_aliases WHERE alias=?")?
-                .exists([norm(field)])?
+            db.prepare_cached(
+                "SELECT 1 FROM entity_aliases WHERE alias=?1
+                UNION ALL SELECT 1 FROM entity_suppressions WHERE alias=?1",
+            )?
+            .exists([norm(field)])?
         } else {
-            db.prepare_cached("SELECT 1 FROM entity_aliases WHERE head=?")?
-                .exists([first])?
+            db.prepare_cached(
+                "SELECT 1 FROM entity_aliases WHERE head=?1
+                UNION ALL SELECT 1 FROM entity_suppressions WHERE head=?1",
+            )?
+            .exists([first])?
         };
         if exists {
             return Ok(());
@@ -1112,7 +1321,7 @@ fn infer(
             }
             json!({"name":field,"kind":"topic"})
         };
-        let e = save(db, &fields, true)?;
+        let e = save(db, &fields, Save::Infer)?;
         db.prepare_cached("UPDATE entities SET inferred=1 WHERE id=?")?
             .execute([text(&e, "id")?])?;
         *budget -= 1;
@@ -1183,7 +1392,7 @@ mod tests {
         let ticker = save(
             &db,
             &json!({"kind":"ticker","name":"Acme Inc","symbol":"ACME"}),
-            true,
+            Save::Create,
         )?;
         assert_eq!(backfill(&db, 1)?, 1);
         let mut processed = 1;
@@ -1192,7 +1401,7 @@ mod tests {
         }
         assert_eq!(processed, 5);
         assert_eq!(context(&db, &json!({"id":ticker["id"]}))?["total"], 2);
-        let topic = save(&db, &json!({"kind":"topic","name":"Rates"}), true)?;
+        let topic = save(&db, &json!({"kind":"topic","name":"Rates"}), Save::Create)?;
         let notes = context(&db, &json!({"id":topic["id"]}))?;
         assert_eq!(notes["items"][0]["kind"], "note");
         assert_eq!(notes["items"][0]["title"], "Annual report");

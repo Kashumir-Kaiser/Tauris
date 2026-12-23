@@ -138,7 +138,7 @@ try {
     $setup = Start-Process -FilePath $file -ArgumentList '/S' -PassThru
     if (!$setup.WaitForExit(300000) -or $setup.ExitCode -ne 0) { throw 'Silent installation failed or timed out.' }
 
-    foreach ($name in 'tauris.exe', 'tauris-mcp.exe', 'tauris-web.exe', 'dist\index.html') {
+    foreach ($name in 'tauris.exe', 'tauris-mcp.exe', 'tauris-web.exe', 'dist\index.html', 'tunnel\tunnel-client-runtime.exe', 'tunnel\NOTICE', 'tunnel\LICENSE', 'tunnel\licenses.txt') {
         if (!(Test-Path -LiteralPath (Join-Path $install $name) -PathType Leaf)) { throw "Missing installed file $name" }
     }
     $shell = New-Object -ComObject WScript.Shell

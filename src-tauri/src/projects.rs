@@ -256,15 +256,17 @@ fn list(db: &Connection, args: &Value, full: bool, assistant: bool) -> Result<Va
     let mut truncated = false;
     if !nodes.is_empty() {
         let mut q=db.prepare_cached("SELECT g.from_kind,g.from_id,g.to_kind,g.to_id,g.label,g.locator,1
-            FROM project_items a CROSS JOIN item_links g ON g.from_kind=a.kind AND g.from_id=a.item_id
+            FROM project_items a CROSS JOIN active_item_links g ON g.from_kind=a.kind AND g.from_id=a.item_id
             WHERE a.project_id=?1 AND EXISTS(SELECT 1 FROM project_items b WHERE b.project_id=?1 AND b.kind=g.to_kind AND b.item_id=g.to_id)
             UNION ALL SELECT DISTINCT m.kind,m.item_id,'entity',m.entity_id,'Mentions','',0
             FROM project_items p CROSS JOIN entity_mentions m ON m.entity_id=p.item_id
-            WHERE p.project_id=?1 AND p.kind='entity' AND m.entity_id IS NOT NULL
+            WHERE p.project_id=?1 AND p.kind='entity'
+            AND NOT EXISTS(SELECT 1 FROM entity_trash x WHERE x.entity_id=p.item_id) AND m.entity_id IS NOT NULL
             AND EXISTS(SELECT 1 FROM project_items a WHERE a.project_id=?1 AND a.kind=m.kind AND a.item_id=m.item_id)
             UNION ALL SELECT t.kind,t.item_id,'entity',t.entity_id,'Tagged','',0
             FROM project_items p CROSS JOIN entity_tags t ON t.entity_id=p.item_id
             WHERE p.project_id=?1 AND p.kind='entity'
+            AND NOT EXISTS(SELECT 1 FROM entity_trash x WHERE x.entity_id=p.item_id)
             AND EXISTS(SELECT 1 FROM project_items a WHERE a.project_id=?1 AND a.kind=t.kind AND a.item_id=t.item_id)
             UNION ALL SELECT DISTINCT g.* FROM file_links g
             WHERE EXISTS(SELECT 1 FROM project_items a WHERE a.project_id=?1 AND a.kind=g.from_kind AND a.item_id=g.from_id)
@@ -339,6 +341,11 @@ pub fn handle(db: &Connection, action: &str, a: &Value, actor: &str) -> Result<V
                 .unwrap_or("Related to");
             let key = [fk, fi, tk, ti, loc];
             if action == "unlink_items" {
+                ensure!(
+                    (fk != "entity" || exists(db, fk, fi)?)
+                        && (tk != "entity" || exists(db, tk, ti)?),
+                    "Entity not found"
+                );
                 db.execute("DELETE FROM item_links WHERE from_kind=? AND from_id=? AND to_kind=? AND to_id=? AND locator=?",key)?;
             } else {
                 link(db, fk, fi, tk, ti, label, loc)?;
@@ -354,6 +361,9 @@ pub fn handle(db: &Connection, action: &str, a: &Value, actor: &str) -> Result<V
         _ => {}
     }
     let (p, k, i) = (txt("project_id")?, txt("kind")?, txt("id")?);
+    if k == "entity" && action != "add_project_item" {
+        ensure!(exists(db, k, i)?, "Entity not found");
+    }
     match action {
         "add_project_item" => add(db, p, k, i)?,
         "remove_project_item" => {

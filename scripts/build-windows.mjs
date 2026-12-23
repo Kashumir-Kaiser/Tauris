@@ -149,7 +149,7 @@ export function publishInstaller(build, release, version, started) {
   return file
 }
 
-function build() {
+async function build() {
   if (process.platform !== 'win32') throw new Error('Run this Windows build on Windows with MSVC.')
   const [major, minor] = process.versions.node.split('.').map(Number)
   if (major < 22 || (major === 22 && minor < 12)) throw new Error('Install Node.js 24 LTS or newer with npm.')
@@ -176,6 +176,10 @@ function build() {
   process.env.CARGO_TARGET_DIR = metadata.target_directory
   const buildDir = join(metadata.target_directory, target, 'release')
   installDependencies()
+  const config = JSON.parse(readFileSync(join(project, 'src-tauri', 'resources.json')))
+  const { prepareRuntime } = await import('./tunnel-runtime.mjs')
+  prepareRuntime(project, config.bundle.resources)
+  checkExecutable(join(project, 'src-tauri', 'target', 'tunnel', 'tunnel-client-runtime.exe'))
   console.log('Building Tauris ' + version + ' for Windows x64. The first build may take several minutes.')
   const started = Date.now()
   run(
@@ -184,7 +188,7 @@ function build() {
       'node_modules/@tauri-apps/cli/tauri.js',
       'build',
       '--config',
-      'src-tauri/resources.json',
+      JSON.stringify(config),
       '--target',
       target,
       '--bundles',
@@ -203,7 +207,7 @@ if (
   (process.argv[1] && realpathSync(process.argv[1]).toLowerCase() === realpathSync(script).toLowerCase())
 ) {
   try {
-    build()
+    await build()
   } catch (error) {
     console.error('\nTauris build failed. ' + error.message)
     process.exitCode = 1

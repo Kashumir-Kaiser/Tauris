@@ -1,5 +1,8 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+#[cfg(any(windows, test))]
+mod tunnel;
+
 use serde_json::{json, Value};
 use std::{
     sync::{
@@ -170,6 +173,7 @@ fn desktop_status(app: &AppHandle) -> anyhow::Result<Value> {
         PermissionState::Granted
     );
     Ok(json!({
+        "chatgpt": cfg!(windows),
         "notifications": notifications,
         "autostart": app.autolaunch().is_enabled()?
     }))
@@ -216,6 +220,10 @@ async fn request(app: AppHandle, action: String, args: Value) -> Result<Value, S
     tauri::async_runtime::spawn_blocking(move || -> anyhow::Result<Value> {
         match action.as_str() {
             "native_status" => desktop_status(&app),
+            #[cfg(windows)]
+            name if name.starts_with("chatgpt_") => {
+                app.state::<tunnel::Tunnel>().command(&app, name, &args)
+            }
             name if name.starts_with("phone_") => {
                 app.state::<tauris::phone::Phone>().command(name, &args)
             }
@@ -249,6 +257,8 @@ async fn request(app: AppHandle, action: String, args: Value) -> Result<Value, S
                 let refresh = matches!(action.as_str(), "restore_backup" | "restore_point")
                     || args.get("theme").is_some();
                 let result = store.call(&action, args, "user")?;
+                #[cfg(windows)]
+                app.state::<tunnel::Tunnel>().refresh();
                 if refresh {
                     apply_theme(&app, &store)?;
                 }
@@ -393,6 +403,8 @@ fn setup_desktop(app: &mut tauri::App) -> anyhow::Result<()> {
     if !store.in_recovery() {
         tauris::start_bridge(store.clone())?;
     }
+    #[cfg(windows)]
+    app.manage(tunnel::Tunnel::new(store.clone()));
     app.manage(tauris::phone::Phone::new(store.clone()));
     app.manage(store.clone());
     let handle = app.handle().clone();
@@ -460,7 +472,20 @@ fn main() {
             std::process::exit(1)
         })
         .run(|app, event| match event {
+            #[cfg(windows)]
+            RunEvent::Exit => {
+                if let Some(tunnel) = app.try_state::<tunnel::Tunnel>() {
+                    tunnel.shutdown();
+                }
+            }
             RunEvent::Resumed => {
+                #[cfg(windows)]
+                if app.try_state::<tunnel::Tunnel>().is_some() {
+                    let handle = app.clone();
+                    tauri::async_runtime::spawn_blocking(move || {
+                        handle.state::<tunnel::Tunnel>().refresh()
+                    });
+                }
                 if let Some(wake) = app.try_state::<Arc<Notify>>() {
                     wake.notify_one();
                 }

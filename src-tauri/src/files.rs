@@ -528,6 +528,7 @@ impl Store {
             && !reader.query_row(
                 "SELECT EXISTS(SELECT 1 FROM project_items) OR EXISTS(SELECT 1 FROM sheets)
                 OR EXISTS(SELECT 1 FROM projects WHERE id!='personal')
+                OR EXISTS(SELECT 1 FROM entities) OR EXISTS(SELECT 1 FROM entity_suppressions)
                 OR EXISTS(SELECT 1 FROM documents) OR EXISTS(SELECT 1 FROM attachments)",
                 [],
                 |r| r.get::<_, bool>(0),
@@ -568,7 +569,7 @@ impl Store {
             unused.clear();
         }
         let tx = db.unchecked_transaction()?;
-        let purged = schedule::purge(&tx)?;
+        let purged = schedule::purge(&tx)? + entities::purge_expired(&tx)?;
         for (id, _) in &unused {
             tx.execute("DELETE FROM attachments WHERE id=?", [id])?;
         }
