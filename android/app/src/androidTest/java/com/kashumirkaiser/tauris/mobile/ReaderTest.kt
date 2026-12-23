@@ -90,6 +90,18 @@ class ReaderTest {
     @Test fun gateAndBundledReader() {
         assumeTrue(InstrumentationRegistry.getArguments().getString("fixture") == "true")
         val device = UiDevice.getInstance(InstrumentationRegistry.getInstrumentation())
+        // The disposable AVD can surface a launcher ANR while initializing
+        // software rendering. Never dismiss errors belonging to Tauris.
+        fun closeFrozenLauncher(): Boolean {
+            val frozen = device.hasObject(By.textContains("Quickstep isn't responding")) ||
+                device.hasObject(By.textContains("Launcher isn't responding"))
+            if (frozen) {
+                device.findObject(By.text("Close app"))?.click()
+                SystemClock.sleep(900)
+            }
+            return frozen
+        }
+        closeFrozenLauncher()
         val lock = requireNotNull(context.getSystemService(android.app.KeyguardManager::class.java))
         if (lock.isDeviceLocked) {
             device.wakeUp()
@@ -121,10 +133,7 @@ class ReaderTest {
             // Only enter credentials once Tauris's own prompt has appeared.
             var entered = false
             while (SystemClock.elapsedRealtime() < start + 45000 && ready.count > 0) {
-                if (device.hasObject(By.textContains("Launcher isn't responding"))) {
-                    device.findObject(By.text("Close app"))?.click()
-                    continue
-                }
+                if (closeFrozenLauncher()) continue
                 if (!entered && device.hasObject(By.textContains("Access your offline workspace"))) {
                     report("Prompt")
                     // AOSP can present an EditText with a hardware keyboard.

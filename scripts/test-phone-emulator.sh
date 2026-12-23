@@ -8,12 +8,14 @@ pkg=com.kashumirkaiser.tauris.mobile.debug
 export TAURIS_EMULATOR_DIR
 TAURIS_EMULATOR_DIR=$(mktemp -d)
 # Give the launcher, system UI and credential service time to finish booting.
+adb shell wm size 720x1280
+adb shell wm density 320
 adb shell svc power stayon true
 adb shell settings put system screen_off_timeout 1800000
 adb shell input keyevent KEYCODE_WAKEUP
 adb shell wm dismiss-keyguard
 adb shell svc wifi enable
-sleep 12
+sleep 24
 adb shell locksettings set-pin 2468 >/dev/null
 adb install android/app/build/outputs/apk/debug/app-debug.apk
 adb install android/app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
@@ -39,7 +41,9 @@ adb install -r android/app/build/outputs/apk/debug/app-debug.apk
 # The real signing key never leaves the private build machine.
 tools="$ANDROID_HOME/build-tools/36.0.0"
 release=com.kashumirkaiser.tauris.mobile
-"$tools/apksigner" sign --ks "$HOME/.android/debug.keystore" --ks-pass pass:android \
+keytool -genkeypair -alias smoke -keystore "$TAURIS_EMULATOR_DIR/test.p12" -storetype PKCS12 \
+  -storepass android -dname "CN=Disposable emulator only" -keyalg RSA -validity 1
+"$tools/apksigner" sign --ks "$TAURIS_EMULATOR_DIR/test.p12" --ks-pass pass:android \
   --out "$TAURIS_EMULATOR_DIR/smoke.apk" android/app/build/outputs/apk/release/app-release-unsigned.apk
 adb install "$TAURIS_EMULATOR_DIR/smoke.apk"
 adb shell am start -W -n "$release/.MainActivity"
