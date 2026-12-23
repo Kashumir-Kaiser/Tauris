@@ -125,9 +125,12 @@ class ReaderTest {
                     device.findObject(By.text("Close app"))?.click()
                     continue
                 }
-                if (!entered && device.hasObject(By.textContains("Access your offline workspace"))
-                    && device.hasObject(By.textContains("ABC"))) {
+                if (!entered && device.hasObject(By.textContains("Access your offline workspace"))) {
                     report("Prompt")
+                    // AOSP can present an EditText with a hardware keyboard.
+                    // The Pixel image instead presents a SystemUI number pad.
+                    SystemClock.sleep(1000)
+                    device.findObject(By.clazz("android.widget.EditText"))?.click()
                     val groups = listOf("ABC", "GHI", "MNO", "TUV")
                     for ((index, n) in listOf(2, 4, 6, 8).withIndex()) {
                         val button = device.findObject(By.res("com.android.systemui", "key$n"))
@@ -140,7 +143,19 @@ class ReaderTest {
                         ?: device.findObject(By.descContains("Confirm"))
                     if (done != null) done.click() else device.pressEnter()
                     SystemClock.sleep(1500)
-                    report("After PIN")
+                    if (device.hasObject(By.textContains("Access your offline workspace"))) {
+                        // Some system IMEs handle key events only through the
+                        // focused editor. Retry once if authentication is pending.
+                        report("Prompt still visible")
+                        SystemClock.sleep(2000)
+                        val input = device.findObject(By.clazz("android.widget.EditText"))
+                        if (input != null && device.hasObject(By.textContains("Access your offline workspace"))) {
+                            input.click()
+                            device.executeShellCommand("input keyevent 67 67 67 67")
+                            device.executeShellCommand("input text 2468")
+                            device.executeShellCommand("input keyevent 66")
+                        }
+                    }
                     entered = true
                 }
                 SystemClock.sleep(250)

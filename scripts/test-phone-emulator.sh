@@ -32,7 +32,6 @@ adb shell am instrument -w -e fixture true "$pkg.test/androidx.test.runner.Andro
 touch "$TAURIS_EMULATOR_DIR/done"
 adb logcat -d -s TaurisTest:I AndroidRuntime:E chromium:E BiometricPrompt:D BiometricService:D keystore2:W | tail -90
 wait "$server"
-grep -qE 'OK \(3 tests\)' "$TAURIS_EMULATOR_DIR/output"
 # An upgrade must install over the same package and key.
 adb install -r android/app/build/outputs/apk/debug/app-debug.apk
 
@@ -47,3 +46,4 @@ adb shell am start -W -n "$release/.MainActivity"
 sleep 3
 adb shell pidof "$release"
 adb install -r "$TAURIS_EMULATOR_DIR/smoke.apk"
+grep -qE 'OK \(3 tests\)' "$TAURIS_EMULATOR_DIR/output"
