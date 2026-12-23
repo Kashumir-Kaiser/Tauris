@@ -12,6 +12,7 @@ Usage: ./tauris.sh [command] [target]
   build desktop  Package the app for this computer.
   build android  Build and sign the standalone Android reader.
   build mcp      Build just the MCP adapter.
+  release X.Y.Z  Sign locally and submit both installers for a tested GitHub release.
   audit          Run the complete local audit and write reports/audit/index.html.
   audit --offline  Use cached packages and advisory results without network access.
   test           Run portable checks, unit tests, MCP and browser tests.
@@ -111,6 +112,11 @@ command_name=${1:-start}
 target=${2:-}
 case "$command_name" in
   help|-h|--help) usage; exit 0 ;;
+  release)
+    [[ $# == 2 ]] || die 'Use ./tauris.sh release X.Y.Z.'
+    need gh 'Install the GitHub CLI and sign in as the maintainer.'
+    exec "$(find_python)" scripts/cut-release.py "$target"
+    ;;
   start|build) target=${target:-web} ;;
   test) target=${target:-all} ;;
 esac
