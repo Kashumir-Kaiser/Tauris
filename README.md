@@ -1,10 +1,16 @@
-# Tauris
+# <img src="src/mark.svg" width="36" alt=""> Tauris
 
 Tauris is a local workspace for deadlines, documents, spreadsheets and research. Writing, search and English OCR work offline.
 
 ## Install on Windows 11 or 10 (x64)
 
-If you already have **Tauris-Setup-x64.exe**, double-click it and complete the installer. For everyday use, open **Tauris** from Start or the desktop. Closing the window keeps reminders running in the system tray. Choose **Quit Tauris** in the tray to stop it.
+[Download Tauris for Windows](https://github.com/Kashumir-Kaiser/Tauris/releases/latest/download/Tauris-Setup-x64.exe) · [Releases and checksums](https://github.com/Kashumir-Kaiser/Tauris/releases)
+
+Double-click **Tauris-Setup-x64.exe** once, then open **Tauris** from Start or the desktop. The installer is unsigned and may show a SmartScreen warning. It downloads WebView2 if needed. Closing the window keeps reminders and any enabled MCP connection running in the tray. Choose **Quit Tauris** to stop it.
+
+To upgrade, [back up your workspace](docs/windows.md#protect-your-work) and quit Tauris first.
+
+## Build the Windows installer yourself
 
 To build from this project, install [Node.js](https://nodejs.org/) 24 or newer with npm, [stable x64 MSVC Rust](https://rustup.rs/) and [Visual Studio Build Tools](https://visualstudio.microsoft.com/visual-cpp-build-tools/) with **Desktop development with C++** and a Windows SDK. Node 26 works too.
 

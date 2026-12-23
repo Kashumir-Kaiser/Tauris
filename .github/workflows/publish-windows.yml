@@ -1,0 +1,61 @@
+name: Publish tested Windows installer
+
+on:
+  push:
+    branches: [main]
+
+permissions: {}
+
+jobs:
+  publish:
+    if: startsWith(github.event.head_commit.message, 'Release Tauris ') && contains(github.event.head_commit.message, ' for Windows')
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      actions: read
+      contents: write
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Locate the successful clean install for the release parent
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          version=$(jq -er '.version' package.json)
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          test "$(git log -1 --format=%s)" = "Release Tauris $version for Windows"
+          # The release commit may add the download link and publication workflow only.
+          tested=$(git rev-parse HEAD^)
+          git diff --exit-code "$tested" HEAD -- . ':!README.md' ':!.github/workflows/publish-windows.yml'
+          run=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs?head_sha=$tested&event=push&branch=release/windows-v$version&status=success" \
+            --jq '[.workflow_runs[] | select(.path == ".github/workflows/windows.yml")][0].id // empty')
+          [[ "$run" =~ ^[0-9]+$ ]]
+          test "$(gh run view "$run" --json jobs --jq '.jobs[] | select(.name == "fresh-install") | .conclusion')" = success
+          gh run download "$run" --name Tauris-Setup-x64 --dir installer
+          cd installer
+          sha256sum --check Tauris-Setup-x64.exe.sha256
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+          echo "TEST_RUN=$run" >> "$GITHUB_ENV"
+      - name: Attach the tested installer and checksum to the version tag
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh release create "v$VERSION" --target "$GITHUB_SHA" --title "Tauris $VERSION" \
+            --notes "Download **Tauris-Setup-x64.exe** for Windows 10 or 11 (x64). Run it once and open Tauris from the desktop or Start. The installer is unsigned. WebView2 is downloaded if missing. [Windows installation and restart test]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$TEST_RUN)." \
+            installer/Tauris-Setup-x64.exe installer/Tauris-Setup-x64.exe.sha256
+      - name: Check the public download against the tested installer
+        shell: bash
+        run: |
+          set -euo pipefail
+          url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/download/v$VERSION"
+          for file in Tauris-Setup-x64.exe Tauris-Setup-x64.exe.sha256; do
+            curl --proto '=https' --retry 5 --retry-all-errors -fsSL "$url/$file" -o "$file"
+            cmp "installer/$file" "$file"
+          done
+          sha256sum --check Tauris-Setup-x64.exe.sha256
