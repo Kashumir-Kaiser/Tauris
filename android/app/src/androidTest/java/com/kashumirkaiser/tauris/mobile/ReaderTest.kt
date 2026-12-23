@@ -90,6 +90,16 @@ class ReaderTest {
     @Test fun gateAndBundledReader() {
         assumeTrue(InstrumentationRegistry.getArguments().getString("fixture") == "true")
         val device = UiDevice.getInstance(InstrumentationRegistry.getInstrumentation())
+        val lock = requireNotNull(context.getSystemService(android.app.KeyguardManager::class.java))
+        if (lock.isDeviceLocked) {
+            device.wakeUp()
+            device.executeShellCommand("wm dismiss-keyguard")
+            SystemClock.sleep(800)
+            for (n in listOf(2, 4, 6, 8)) device.pressKeyCode(KeyEvent.KEYCODE_0 + n)
+            device.pressEnter()
+            SystemClock.sleep(1200)
+        }
+        assertFalse("Emulator keyguard is still showing", lock.isDeviceLocked)
         ActivityScenario.launch(MainActivity::class.java).use { activity ->
             fun report(stage: String) {
                 val labels = device.findObjects(By.text(java.util.regex.Pattern.compile(".+")))
@@ -106,23 +116,25 @@ class ReaderTest {
             }
             val start = SystemClock.elapsedRealtime()
             val ready = CountDownLatch(1)
-            // Wait for the SystemUI credential pad. The first key generation and
-            // authentication prompt can take several seconds on a cold emulator.
+            // The emulator can also display the Android lock screen while
+            // starting up. Its package is the same as the app credential pad.
+            // Only enter credentials once Tauris's own prompt has appeared.
             var entered = false
-            while (SystemClock.elapsedRealtime() < start + 35000 && ready.count > 0) {
-                if (!entered && (device.currentPackageName != context.packageName || SystemClock.elapsedRealtime() - start > 4500)) {
+            while (SystemClock.elapsedRealtime() < start + 45000 && ready.count > 0) {
+                if (!entered && device.hasObject(By.text("Access your offline workspace on this phone"))
+                    && device.hasObject(By.pkg("com.android.systemui").text("ABC"))) {
                     report("Prompt")
-                    SystemClock.sleep(650)
-                    val digits = listOf(2, 4, 6, 8)
-                    if (digits.all { device.hasObject(By.text(it.toString())) }) {
-                        for (n in digits) requireNotNull(device.findObject(By.text(n.toString()))).click()
-                        val done = device.findObject(By.res("com.android.systemui", "key_enter"))
-                            ?: device.findObject(By.descContains("Enter"))
-                        if (done != null) done.click() else device.pressEnter()
-                    } else {
-                        for (n in digits) device.pressKeyCode(KeyEvent.KEYCODE_0 + n)
-                        device.pressEnter()
+                    val groups = listOf("ABC", "GHI", "MNO", "TUV")
+                    for ((index, n) in listOf(2, 4, 6, 8).withIndex()) {
+                        val button = device.findObject(By.res("com.android.systemui", "key$n"))
+                            ?: device.findObject(By.desc(n.toString()))
+                            ?: device.findObject(By.text(groups[index]))
+                        if (button != null) button.click() else device.pressKeyCode(KeyEvent.KEYCODE_0 + n)
                     }
+                    val done = device.findObject(By.res("com.android.systemui", "key_enter"))
+                        ?: device.findObject(By.descContains("Enter"))
+                        ?: device.findObject(By.descContains("Confirm"))
+                    if (done != null) done.click() else device.pressEnter()
                     entered = true
                 }
                 SystemClock.sleep(250)

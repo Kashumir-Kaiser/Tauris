@@ -7,6 +7,10 @@ cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
 pkg=com.kashumirkaiser.tauris.mobile.debug
 export TAURIS_EMULATOR_DIR
 TAURIS_EMULATOR_DIR=$(mktemp -d)
+adb shell svc power stayon true
+adb shell settings put system screen_off_timeout 1800000
+adb shell input keyevent KEYCODE_WAKEUP
+adb shell wm dismiss-keyguard
 adb shell svc wifi enable
 adb shell locksettings set-pin 2468 >/dev/null
 adb install android/app/build/outputs/apk/debug/app-debug.apk

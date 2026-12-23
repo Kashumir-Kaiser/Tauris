@@ -56,6 +56,9 @@ test('create a project, type and search a draft, complete and recover its deadli
   const draft = page.getByRole('textbox', { name: 'Document body' })
   await draft.fill(body)
   await page.getByRole('button', { name: 'Back', exact: true }).click()
+  // The title is visible in both views. Wait for navigation to finish before
+  // sending the global search shortcut to the workspace.
+  await expect(draft).toBeHidden()
   await expect(page.getByText(title, { exact: true }).first()).toBeVisible()
   await page.keyboard.press('Control+k')
   await form.getByRole('searchbox').fill(body)
