@@ -1,5 +1,5 @@
-# Run only on a disposable, clean Windows runner. The app is launched from
-# the installed shortcuts, with no dev server or test hooks in the binary.
+# Run only on a disposable, clean Windows runner. Use the installed app
+# and both shortcuts, with no dev server or test hooks in the binary.
 param([Parameter(Mandatory)][string]$Installer)
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
@@ -100,8 +100,29 @@ public static class TaurisCapture {
     & powershell.exe -NoProfile -NonInteractive -EncodedCommand $encoded | Tee-Object -FilePath (Join-Path $reports 'startup.txt')
 }
 
-$policy = 'HKCU:\Software\Policies\Microsoft\Edge\WebView2\AdditionalBrowserArguments'
-$addedPolicy = $false
+function Start-TaurisForTest {
+    # Explorer can discard a calling shell's environment. Pass WebView2's
+    # loopback port directly to the desktop shortcut target for this run only.
+    $launch = [Diagnostics.ProcessStartInfo]::new($shell.CreateShortcut($desktop).TargetPath)
+    $launch.WorkingDirectory = $install
+    $launch.UseShellExecute = $false
+    $launch.Environment['WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS'] = "--remote-debugging-port=$port"
+    $process = [Diagnostics.Process]::Start($launch)
+    $window = Wait-TaurisWindow $true
+    if ($window.Id -ne $process.Id) { throw 'Unexpected process owns the installed window.' }
+    return $process
+}
+
+function Test-TaurisShortcut($App, [string]$Shortcut) {
+    $App.Refresh()
+    if (!$App.CloseMainWindow()) { throw 'Could not close the app window.' }
+    $hidden = Wait-TaurisWindow $false
+    if ($hidden.Id -ne $App.Id) { throw 'App exited instead of hiding in the tray.' }
+    Start-Process -FilePath $Shortcut
+    $restored = Wait-TaurisWindow $true
+    if ($restored.Id -ne $App.Id) { throw 'Shortcut launched a duplicate app.' }
+}
+
 $port = 0
 try {
     $file = (Resolve-Path -LiteralPath $Installer).Path
@@ -126,34 +147,18 @@ try {
     $listener.Start()
     $port = $listener.LocalEndpoint.Port
     $listener.Stop()
-    $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = "--remote-debugging-address=127.0.0.1 --remote-debugging-port=$port"
-    # Shell shortcuts may launch through Explorer without this process's environment.
-    # Scope the temporary policy to this executable on a disposable runner only.
-    if (!(Test-Path $policy)) { New-Item $policy -Force | Out-Null }
-    if ((Get-Item $policy).GetValueNames() -contains 'tauris.exe') { throw 'Unexpected existing WebView2 policy.' }
-    New-ItemProperty -Path $policy -Name 'tauris.exe' -PropertyType String -Value $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS | Out-Null
-    $addedPolicy = $true
-    Start-Process -FilePath $desktop
-    $first = Wait-TaurisWindow $true
+    $first = Start-TaurisForTest
     Invoke-TaurisDriver 'create'
     if (!(Test-Path -LiteralPath (Join-Path $data 'tauris.db'))) { throw 'Default workspace was not created.' }
-    if (!$first.CloseMainWindow()) { throw 'Could not close the app window.' }
-    $hidden = Wait-TaurisWindow $false
-    if ($hidden.Id -ne $first.Id) { throw 'App exited instead of hiding in the tray.' }
-    Start-Process -FilePath $start
-    $restored = Wait-TaurisWindow $true
-    if ($restored.Id -ne $first.Id) { throw 'Start shortcut launched a duplicate app.' }
+    Test-TaurisShortcut $first $desktop
+    Test-TaurisShortcut $first $start
     Invoke-TaurisDriver 'restore'
     if (!$first.WaitForExit(30000)) { throw 'Tauris did not quit.' }
-    Start-Process -FilePath $desktop
-    $second = Wait-TaurisWindow $true
+    $second = Start-TaurisForTest
     Invoke-TaurisDriver 'reopen'
     if (!$second.WaitForExit(30000)) { throw 'Tauris did not quit after reopening.' }
     Write-Host 'Fresh Windows install, editing, close-to-tray, single instance and cold restart passed.'
 } catch {
     try { Write-TaurisDiagnostics } catch { Write-Warning "Diagnostics unavailable ($($_.Exception.GetType().Name))" }
     throw
-} finally {
-    Remove-Item Env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS -ErrorAction SilentlyContinue
-    if ($addedPolicy) { Remove-ItemProperty -Path $policy -Name 'tauris.exe' }
 }
