@@ -1,0 +1,116 @@
+package com.kashumirkaiser.tauris.mobile
+
+import android.os.SystemClock
+import android.view.KeyEvent
+import androidx.test.core.app.ActivityScenario
+import androidx.test.platform.app.InstrumentationRegistry
+import androidx.test.uiautomator.UiDevice
+import org.json.JSONArray
+import org.json.JSONObject
+import org.junit.Assert.*
+import org.junit.Assume.assumeTrue
+import org.junit.Test
+import java.io.File
+import java.security.SecureRandom
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+
+class ReaderTest {
+    private val context = InstrumentationRegistry.getInstrumentation().targetContext
+
+    @Test fun requirePinnedPrivateAddress() {
+        val code = "a".repeat(64)
+        fun config(host: String) = JSONObject()
+            .put("v", 1).put("port", 42387).put("host", host).put("code", code).put("pin", code).toString()
+        for (ip in listOf("127.0.0.1", "192.168.0.1/other", "example.com", "203.0.113.1", "10.0.0.300")) {
+            assertTrue(runCatching { PhoneConnection.parseQr(config(ip)) }.isFailure)
+        }
+        val first = PhoneConnection.parseQr(config("192.168.0.1"))
+        val second = PhoneConnection.parseQr(config("192.168.0.1"))
+        assertNotEquals(first.getString("token"), second.getString("token"))
+    }
+
+    @Test fun liveServerAndOfflineCopy() {
+        val qr = File(context.dataDir, "test-pair.json")
+        assumeTrue(InstrumentationRegistry.getArguments().getString("fixture") == "true")
+        assertTrue("The emulator fixture is required", qr.isFile)
+        val dir = File(context.noBackupFilesDir, "instrumentation").apply { mkdirs() }
+        val key = ByteArray(32).also { SecureRandom().nextBytes(it) }
+        val config = qr.readText()
+        val bad = JSONObject(config).put("pin", "0".repeat(64))
+        try {
+            lateinit var id: String
+            Session(context, dir, key.clone()).use { app ->
+                assertTrue(runCatching { app.pair(bad.toString()) }.isFailure)
+                assertFalse(app.status().getBoolean("paired"))
+                app.pair(config)
+                app.sync()
+                val manifest = app.status().getJSONObject("manifest")
+                val doc = manifest.getJSONArray("documents").getJSONObject(0)
+                id = doc.getString("id")
+                assertTrue(app.read("document", id).contains("Read the forecast."))
+                val sheet = manifest.getJSONArray("sheets").getJSONObject(0)
+                val grid = JSONObject(app.read("sheet", sheet.getString("id")))
+                assertEquals(42, grid.getJSONObject("cells").getJSONObject("B1").getInt("value"))
+                val image = manifest.getJSONArray("images").getString(0)
+                assertTrue(app.image(image)!!.size > 100)
+                assertNull(app.image("0".repeat(64)))
+                assertTrue(runCatching { app.read("save_sheet", id) }.isFailure)
+                assertTrue(runCatching { app.read("document", "../account") }.isFailure)
+                val content = File(dir, "data/" + doc.getString("hash"))
+                assertFalse(content.readText().contains("Read the forecast."))
+                val stamp = content.lastModified()
+                app.sync()
+                assertEquals(stamp, content.lastModified())
+                // Damage a single blob. The failed read must allow a clean re-download.
+                content.writeBytes(ByteArray(40))
+                assertTrue(runCatching { app.read("document", id) }.isFailure)
+                app.sync()
+                assertTrue(app.read("document", id).contains("Read the forecast."))
+                File(dir, "index.new").writeText("partial write")
+            }
+            val start = SystemClock.elapsedRealtime()
+            Session(context, dir, key.clone()).use { offline ->
+                val list = JSONArray(offline.read("deadlines", null))
+                assertEquals("Quarterly review", list.getJSONObject(0).getString("title"))
+                assertTrue(offline.read("document", id).contains("Read the forecast."))
+                android.util.Log.i("TaurisTest", "Offline index and two item reads ${SystemClock.elapsedRealtime()-start} ms")
+            }
+            assertTrue(runCatching { Session(context, dir, ByteArray(32)).close() }.isFailure)
+        } finally {
+            key.fill(0)
+            dir.deleteRecursively()
+            qr.delete()
+        }
+    }
+
+    // Run on the disposable emulator only, with its temporary test screen lock.
+    @Test fun gateAndBundledReader() {
+        assumeTrue(InstrumentationRegistry.getArguments().getString("fixture") == "true")
+        val device = UiDevice.getInstance(InstrumentationRegistry.getInstrumentation())
+        ActivityScenario.launch(MainActivity::class.java).use { activity ->
+            SystemClock.sleep(2200)
+            val start = SystemClock.elapsedRealtime()
+            for (n in listOf(2, 4, 6, 8)) device.pressKeyCode(KeyEvent.KEYCODE_0 + n)
+            device.pressEnter()
+            val ready = CountDownLatch(1)
+            val until = start + 25000
+            while (SystemClock.elapsedRealtime() < until && ready.count > 0) {
+                SystemClock.sleep(150)
+                activity.onActivity { host ->
+                    val reader = reader(host)
+                    reader?.web?.evaluateJavascript("document.body.innerText.includes('Scan pairing code')") {
+                        if (it == "true") ready.countDown()
+                    }
+                }
+            }
+            assertTrue("Secure unlock did not reach the bundled reader", ready.await(1, TimeUnit.SECONDS))
+            android.util.Log.i("TaurisTest", "First reader including PIN entry ${SystemClock.elapsedRealtime()-start} ms")
+            activity.moveToState(androidx.lifecycle.Lifecycle.State.CREATED)
+            activity.onActivity { host -> assertNull(reader(host)) }
+        }
+    }
+
+    private fun reader(host: MainActivity) = MainActivity::class.java.getDeclaredField("reader")
+        .apply { isAccessible = true }.get(host) as ReaderView?
+}
