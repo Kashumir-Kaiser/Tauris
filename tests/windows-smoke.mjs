@@ -1,5 +1,9 @@
 // Node 24, no npm packages. Drive the installed WebView2 over its temporary
 // loopback DevTools endpoint. Send real input through the browser event loop.
+import assert from 'node:assert/strict'
+import { createHash, randomBytes, X509Certificate } from 'node:crypto'
+import { connect } from 'node:tls'
+import { request as httpsRequest } from 'node:https'
 import { writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
@@ -120,6 +124,98 @@ async function capture(name) {
   await writeFile(join(dir, name + '.png'), Buffer.from(data, 'base64'))
 }
 
+// Exercise the actual installed HTTPS server on the disposable runner. Only
+// the first TLS handshake is unauthenticated. It sends no application data.
+async function checkPhone() {
+  const command = async (action, args = {}) => {
+    const { result, exceptionDetails } = await send('Runtime.evaluate', {
+      expression: 'window.__TAURI_INTERNALS__.invoke("request",' + JSON.stringify({ action, args }) + ')',
+      awaitPromise: true,
+      returnByValue: true
+    })
+    if (exceptionDetails) throw Error(action + ' failed')
+    return result.value
+  }
+  assert.equal((await command('phone_status')).enabled, false)
+  const service = await command('phone_enable', { enabled: true })
+  assert.equal(service.error, null)
+  try {
+    const { pairing, qr } = await command('phone_pair')
+    assert.ok(qr.startsWith('data:image/svg+xml;base64,'))
+    const { host, port, pin, code } = pairing
+    const token = randomBytes(32).toString('hex')
+    const hash = (data) => createHash('sha256').update(data).digest('hex')
+    const ca = await new Promise((resolve, reject) => {
+      const c = connect({ host, port, rejectUnauthorized: false }, () => {
+        const cert = c.getPeerCertificate().raw
+        c.end()
+        if (hash(cert) !== pin) return reject(Error('Unexpected server certificate'))
+        resolve(new X509Certificate(cert).toString())
+      })
+      c.on('error', reject)
+    })
+    const request = (path, method = 'GET', data, auth = true) =>
+      new Promise((resolve, reject) => {
+        const headers = {}
+        if (auth) headers.Authorization = 'Bearer ' + token
+        if (data) headers['Content-Type'] = 'application/json'
+        const q = httpsRequest(
+          {
+            host,
+            port,
+            ca,
+            servername: 'tauris.local',
+            allowPartialTrustChain: true,
+            headers,
+            path: '/phone/v1/' + path,
+            method,
+            agent: false,
+            timeout: 8000
+          },
+          (r) => {
+            const chunks = []
+            r.on('data', (chunk) => chunks.push(chunk))
+            r.on('end', () => resolve({ status: r.statusCode, body: Buffer.concat(chunks) }))
+            r.on('error', reject)
+          }
+        )
+        q.on('timeout', () => q.destroy(Error('Phone request timed out')))
+        q.on('error', reject)
+        q.end(data ? JSON.stringify(data) : undefined)
+      })
+    const pair = () => request('pair', 'POST', { code, token, name: 'Android test' }, false)
+    assert.equal((await pair()).status, 202)
+    assert.equal((await request('manifest')).status, 401)
+    const { pending } = await command('phone_status')
+    assert.equal(pending.name, 'Android test')
+    await command('phone_approve', { id: pending.id })
+    assert.equal((await pair()).status, 200)
+    const read = async (path, expected) => {
+      const reply = await request(path)
+      assert.equal(reply.status, 200)
+      if (expected) assert.equal(hash(reply.body), expected)
+      return JSON.parse(reply.body)
+    }
+    const manifest = await read('manifest')
+    assert.equal(manifest.v, 1)
+    const [task] = await read('deadlines', manifest.deadlines)
+    assert.equal(task.title, deadline)
+    const doc = manifest.documents.find((d) => d.deadline_id === task.id)
+    assert.ok(JSON.stringify((await read('documents/' + doc.id, doc.hash)).content).includes(draft))
+    const sheet = manifest.sheets.find((s) => s.deadline_id === task.id)
+    const path = 'sheets/' + sheet.id
+    assert.equal((await read(path, sheet.hash)).cells.B1.value, 42)
+    assert.equal((await request(path, 'PUT', {})).status, 405)
+    assert.equal((await request('api', 'POST', {})).status, 404)
+    assert.deepEqual(manifest, await read('manifest'))
+    await command('phone_revoke', { id: pending.id })
+    assert.equal((await request('manifest')).status, 401)
+    console.log('Phone TLS, approval, read-only document and sheet sync, and revocation passed.')
+  } finally {
+    await command('phone_enable', { enabled: false })
+  }
+}
+
 const deadline = 'Quarterly review'
 const draft = 'Verify revenue in the linked spreadsheet.'
 const body = '[aria-label="Document body"]'
@@ -156,6 +252,7 @@ try {
   await textIn('#cell-B1', '42')
   await waitFor('the original formula', () => evaluate(`${query('#cell-B1')}?.title === '=A1*2'`))
   await textIn('.workspace .status', 'Saved locally')
+  if (phase === 'create') await checkPhone()
   await capture('sheet-' + phase)
   console.log(phase + ' passed. Linked sheet formula =A1*2 returned 42.')
   if (phase !== 'create')

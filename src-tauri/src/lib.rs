@@ -5,6 +5,8 @@ mod entities;
 mod files;
 mod issues;
 mod journal;
+#[cfg(feature = "phone")]
+pub mod phone;
 mod projects;
 mod recovery;
 mod schedule;

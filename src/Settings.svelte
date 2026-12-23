@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onMount, tick } from 'svelte'
   import Recovery from './Recovery.svelte'
+  import PhoneAccess from './PhoneAccess.svelte'
   import Keyboard from '@lucide/svelte/icons/keyboard'
   import {
     Bell,
@@ -252,6 +253,10 @@
         </div>
       {/if}
     </section>
+
+    {#if native}
+      <section><PhoneAccess /></section>
+    {/if}
 
     <section>
       <div class="row">

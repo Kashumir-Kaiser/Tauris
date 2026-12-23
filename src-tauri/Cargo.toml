@@ -1,6 +1,6 @@
 [package]
 name = "tauris"
-version = "1.0.0"
+version = "1.1.0"
 edition = "2021"
 default-run = "tauris"
 description = "A local calendar, writing desk and research notebook"
@@ -9,7 +9,12 @@ license = "MIT"
 
 [features]
 default = ["desktop"]
+phone = [
+    "dep:hyper", "dep:hyper-util", "dep:tokio-rustls", "dep:rcgen",
+    "dep:mdns-sd", "dep:if-addrs", "dep:qrcode",
+]
 desktop = [
+    "phone",
     "dep:tauri",
     "dep:tauri-build",
     "dep:tauri-plugin-autostart",
@@ -38,6 +43,14 @@ windows-sys = { version = "0.61.2", features = ["Win32_UI_WindowsAndMessaging"] 
 tauri-build = { version = "2", optional = true , features = [] }
 
 [dependencies]
+hyper = { version = "1", features = ["http1", "server"], optional = true }
+hyper-util = { version = "0.1", features = ["tokio", "service"], optional = true }
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"], optional = true }
+rcgen = { version = "0.14", default-features = false, features = ["crypto", "ring"], optional = true }
+mdns-sd = { version = "0.23", default-features = false, optional = true }
+if-addrs = { version = "0.15", optional = true }
+qrcode = { version = "0.15", default-features = false, features = ["svg", "std"], optional = true }
+
 tauri = { version = "2", features = ["tray-icon"], optional = true }
 tauri-plugin-autostart = { version = "2", optional = true }
 tauri-plugin-notification = { version = "2", optional = true }

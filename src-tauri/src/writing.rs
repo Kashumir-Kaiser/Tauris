@@ -268,7 +268,7 @@ fn get_document(db: &Connection, id: &str) -> Result<Value> {
     }))).context("Document not found. Restore its deadline from trash before editing.")
 }
 
-fn read_document(db: &Connection, id: &str, args: &Value) -> Result<Value> {
+pub(super) fn read_document(db: &Connection, id: &str, args: &Value) -> Result<Value> {
     let rev = args["revision"].as_i64();
     let (revision, word_count, updated_at, keys, actor) = db
         .query_row(

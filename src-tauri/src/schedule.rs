@@ -274,11 +274,11 @@ fn status_valid(s: &str) -> bool {
     matches!(s, "open" | "archived" | "completed" | "trashed")
 }
 
-const SELECT: &str = "SELECT d.id,d.title,d.description,p.name,p.color,d.due_local,d.timezone,
+pub(super) const SELECT: &str = "SELECT d.id,d.title,d.description,p.name,p.color,d.due_local,d.timezone,
     d.due_utc,d.status,d.priority,d.word_target,d.revision,d.reminders,doc.word_count,d.updated_at
     FROM deadlines d JOIN projects p ON p.id=d.project_id JOIN documents doc ON doc.deadline_id=d.id";
 
-fn deadline(row: &Row<'_>) -> rusqlite::Result<Value> {
+pub(super) fn deadline(row: &Row<'_>) -> rusqlite::Result<Value> {
     let id: String = row.get(0)?;
     let text = |i: usize| row.get::<_, String>(i);
     let number = |i: usize| row.get::<_, i64>(i);

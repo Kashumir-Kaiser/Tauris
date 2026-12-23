@@ -216,6 +216,9 @@ async fn request(app: AppHandle, action: String, args: Value) -> Result<Value, S
     tauri::async_runtime::spawn_blocking(move || -> anyhow::Result<Value> {
         match action.as_str() {
             "native_status" => desktop_status(&app),
+            name if name.starts_with("phone_") => {
+                app.state::<tauris::phone::Phone>().command(name, &args)
+            }
             "set_autostart" => {
                 if args["enabled"]
                     .as_bool()
@@ -390,6 +393,7 @@ fn setup_desktop(app: &mut tauri::App) -> anyhow::Result<()> {
     if !store.in_recovery() {
         tauris::start_bridge(store.clone())?;
     }
+    app.manage(tauris::phone::Phone::new(store.clone()));
     app.manage(store.clone());
     let handle = app.handle().clone();
     #[cfg(any(windows, test))]
