@@ -22,13 +22,41 @@ if ((Get-Process -Name tauris -ErrorAction SilentlyContinue) -or $env:TAURIS_DAT
 }
 New-Item -ItemType Directory -Force -Path $reports | Out-Null
 
+# The single-instance plugin creates a second, transparent WS_VISIBLE window.
+# Process.MainWindowHandle can point at that helper even while the app is hidden.
+Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+public static class TaurisWindow {
+    [DllImport("user32.dll", CharSet=CharSet.Unicode)]
+    static extern IntPtr FindWindow(string className, string title);
+    [DllImport("user32.dll")]
+    static extern uint GetWindowThreadProcessId(IntPtr hwnd, out uint pid);
+    [DllImport("user32.dll")]
+    public static extern bool IsWindowVisible(IntPtr hwnd);
+    [DllImport("user32.dll", CharSet=CharSet.Unicode)]
+    static extern bool PostMessage(IntPtr hwnd, uint msg, IntPtr wparam, IntPtr lparam);
+
+    public static IntPtr Find(int pid) {
+        var hwnd = FindWindow("Tauri Window", "Tauris");
+        uint owner;
+        GetWindowThreadProcessId(hwnd, out owner);
+        return owner == pid ? hwnd : IntPtr.Zero;
+    }
+    public static bool Close(int pid) {
+        var hwnd = Find(pid);
+        return hwnd != IntPtr.Zero && PostMessage(hwnd, 0x0010, IntPtr.Zero, IntPtr.Zero); // WM_CLOSE
+    }
+}
+'@
+
 function Wait-TaurisWindow([bool]$Visible) {
     $timer = [Diagnostics.Stopwatch]::StartNew()
     do {
-        $app = Get-Process -Name tauris -ErrorAction SilentlyContinue |
-            Where-Object { $_.Path -eq $exe -and ($_.MainWindowHandle -ne 0) -eq $Visible } |
-            Select-Object -First 1
-        if ($app) {
+        foreach ($app in (Get-Process -Name tauris -ErrorAction SilentlyContinue)) {
+            if ($app.Path -ne $exe) { continue }
+            $hwnd = [TaurisWindow]::Find($app.Id)
+            if ($hwnd -eq [IntPtr]::Zero -or [TaurisWindow]::IsWindowVisible($hwnd) -ne $Visible) { continue }
             Write-Host "Tauris PID $($app.Id), visible=$Visible after $($timer.ElapsedMilliseconds) ms"
             return $app
         }
@@ -136,7 +164,7 @@ try {
     $first = Wait-TaurisWindow $true
     Invoke-TaurisDriver 'create'
     if (!(Test-Path -LiteralPath (Join-Path $data 'tauris.db'))) { throw 'Default workspace was not created.' }
-    if (!$first.CloseMainWindow()) { throw 'Could not close the app window.' }
+    if (![TaurisWindow]::Close($first.Id)) { throw 'Could not close the app window.' }
     $hidden = Wait-TaurisWindow $false
     if ($hidden.Id -ne $first.Id) { throw 'App exited instead of hiding in the tray.' }
     Start-Process -FilePath $start
