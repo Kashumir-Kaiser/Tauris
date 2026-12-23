@@ -10,7 +10,7 @@ permissions:
 
 jobs:
   android:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 35
     steps:
       - uses: actions/checkout@v6
@@ -33,7 +33,7 @@ jobs:
           npm run build:reader
       - name: Compile the APKs without release keys
         run: |
-          sdkmanager 'platforms;android-37.0' 'build-tools;36.0.0'
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" 'platforms;android-37.0' 'build-tools;36.0.0'
           cd android
           ./gradlew assembleDebug assembleDebugAndroidTest assembleRelease
       - uses: actions/upload-artifact@v6

@@ -355,7 +355,6 @@
     list-style: none;
   }
   .check {
-    display: inline-block;
     float: left;
     margin-left: -1.35em;
     color: var(--accent);

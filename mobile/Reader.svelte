@@ -59,11 +59,13 @@
   let deadline = $derived(deadlines.find((d) => d.id === id))
   let files = $derived(section === 'document' ? manifest?.documents : manifest?.sheets)
   let info = $derived(files?.find((f) => f.id === id))
-  let item = $state.raw<Document | Sheet>()
+  const itemKey = $derived(info ? [workspace, section, info.id, info.hash].join('/') : '')
+  let loadedItem = $state.raw<{key:string;file:Document | Sheet}>()
+  const item = $derived(loadedItem?.key===itemKey?loadedItem.file:undefined)
   let loadError = $state('')
   let ready = $derived(!!manifest && !!status?.paired)
   let positionKey = $derived(workspace + '/' + section + '/' + id)
-  let scroller = $state<HTMLDivElement>()
+  let scroller = $state<HTMLElement>()
   let confirmation: HTMLDialogElement
   let pending = 0
   let observed = ''
@@ -118,15 +120,16 @@
   $effect(() => {
     // A cache hash changes after a successful sync, even if only a sheet's
     // saved values were updated. Ignore late reads after navigation.
-    const file = info
+    const key = itemKey
     const kind = section
-    item = undefined
+    const fileId = id
+    loadedItem = undefined
     loadError = ''
-    if (!file || (kind !== 'document' && kind !== 'sheet')) return
+    if (!key || (kind !== 'document' && kind !== 'sheet')) return
     let cancelled = false
-    call(kind, file.id)
+    call(kind, fileId)
       .then((result) => {
-        if (!cancelled && result.id === file.id) item = result
+        if (!cancelled && result.id === fileId) loadedItem = {key,file:result}
       })
       .catch((e) => {
         if (!cancelled) loadError = e.message

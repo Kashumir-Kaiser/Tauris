@@ -1,4 +1,15 @@
 {
   "extends": "../tsconfig.json",
-  "include": ["./**/*.svelte", "./**/*.ts"]
+  "include": [
+    "./**/*.svelte",
+    "./**/*.ts"
+  ],
+  "compilerOptions": {
+    "types": [
+      "svelte",
+      "vite/client",
+      "node",
+      "@tiptap/markdown"
+    ]
+  }
 }

@@ -10,6 +10,7 @@ Usage: ./tauris.sh [command] [target]
   start desktop  Run the desktop app with live reload.
   build          Build the optimized browser app and MCP adapter.
   build desktop  Package the app for this computer.
+  build android  Build and sign the standalone Android reader.
   build mcp      Build just the MCP adapter.
   audit          Run the complete local audit and write reports/audit/index.html.
   audit --offline  Use cached packages and advisory results without network access.
@@ -18,6 +19,7 @@ Usage: ./tauris.sh [command] [target]
   test mcp       Test the MCP adapter against a temporary workspace.
   test browser   Run browser tests in headless Chromium.
   test desktop   Run desktop Rust checks and tests.
+  test android   Test the reader and sync host and compile Android tests.
   test native    Build and smoke-test the Linux desktop under Xvfb.
   test perf      Benchmark the local workspace.
 
@@ -114,6 +116,28 @@ case "$command_name" in
 esac
 action="$command_name/$target"
 if (( $# > 2 )); then usage >&2; exit 2; fi
+if [[ $action == build/android || $action == test/android ]]; then
+  need java 'Install JDK 21.'
+  need javac 'Install a full JDK 21.'
+  [[ -n ${ANDROID_HOME:-} ]] || die 'Set ANDROID_HOME to the Android SDK directory. See docs/mobile.md.'
+  prepare_ui
+  npm run build:reader
+  if [[ $action == build/android ]]; then
+    (cd android && ./gradlew assembleRelease)
+    exec bash scripts/sign-android.sh
+  fi
+  need cargo 'Install stable Rust from https://rustup.rs/.'
+  node_modules/.bin/svelte-check --tsconfig mobile/tsconfig.json
+  find_browser
+  if [[ -z ${CHROMIUM_PATH:-} ]]; then
+    node_modules/.bin/playwright install --only-shell chromium
+  fi
+  node_modules/.bin/playwright test --config mobile/playwright.config.ts
+  cargo test --manifest-path src-tauri/Cargo.toml --locked --no-default-features --features phone --lib phone::
+  (cd android && ./gradlew assembleDebug assembleDebugAndroidTest)
+  echo 'For device integration tests, use the isolated Android companion workflow.'
+  exit
+fi
 if [[ $action == build/desktop && ( $OSTYPE == msys* || $OSTYPE == cygwin* ) ]]; then
   need node 'Install Node.js 24 LTS with npm.'
   exec node scripts/build-windows.mjs
