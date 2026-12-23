@@ -1,61 +1,159 @@
-name: Publish tested Windows installer
+name: Release Tauris
 
+# Only the version commit made by ./tauris.sh release requests publication.
+# A validation branch exercises the same checks without permission to publish.
 on:
   push:
-    branches: [main]
+    branches: [main, 'validation/release-*']
+  workflow_dispatch:
 
-permissions: {}
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: tauris-release-${{ github.sha }}
+  cancel-in-progress: false
 
 jobs:
-  publish:
-    if: startsWith(github.event.head_commit.message, 'Release Tauris ') && contains(github.event.head_commit.message, ' for Windows')
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    permissions:
-      actions: read
-      contents: write
+  request:
+    if: >-
+      github.repository == 'Kashumir-Kaiser/Tauris' &&
+      (github.event_name == 'workflow_dispatch' ||
+       startsWith(github.ref, 'refs/heads/validation/release-') ||
+       (startsWith(github.event.head_commit.message, 'Release Tauris ') &&
+        contains(github.event.head_commit.message, 'Tauris-APK: ')))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      version: ${{ steps.validate.outputs.version }}
+      blob: ${{ steps.validate.outputs.blob }}
     steps:
       - uses: actions/checkout@v6
         with:
           fetch-depth: 2
           persist-credentials: false
-      - name: Locate the successful clean install for the release parent
-        shell: bash
-        env:
-          GH_TOKEN: ${{ github.token }}
+      - name: Test versioning, installer verification and safe retries
+        run: |
+          python3 -m unittest discover -s tests -p 'test_*release.py'
+          bash tests/test_publish_release.sh
+      - id: validate
+        name: Check release version, source and signed APK reference
         run: |
           set -euo pipefail
           version=$(jq -er '.version' package.json)
           [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
-          test "$(git log -1 --format=%s)" = "Release Tauris $version for Windows"
-          # The release commit may add the download link and publication workflow only.
-          tested=$(git rev-parse HEAD^)
-          git diff --exit-code "$tested" HEAD -- . ':!README.md' ':!.github/workflows/publish-windows.yml'
-          run=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs?head_sha=$tested&event=push&branch=release/windows-v$version&status=success" \
-            --jq '[.workflow_runs[] | select(.path == ".github/workflows/windows.yml")][0].id // empty')
-          [[ "$run" =~ ^[0-9]+$ ]]
-          test "$(gh run view "$run" --json jobs --jq '.jobs[] | select(.name == "fresh-install") | .conclusion')" = success
-          gh run download "$run" --name Tauris-Setup-x64 --dir installer
-          cd installer
-          sha256sum --check Tauris-Setup-x64.exe.sha256
-          echo "VERSION=$version" >> "$GITHUB_ENV"
-          echo "TEST_RUN=$run" >> "$GITHUB_ENV"
-      - name: Attach the tested installer and checksum to the version tag
-        shell: bash
+          blob=$(git log -1 --format='%(trailers:key=Tauris-APK,valueonly)')
+          [[ "$blob" =~ ^[a-f0-9]{40}$ ]]
+          if [[ "$GITHUB_REF" == refs/heads/main ]]; then
+            test "$(git log -1 --format=%s)" = "Release Tauris $version"
+            previous=$(git show HEAD^:package.json | jq -er '.version')
+            test "$version" != "$previous"
+            test "$(printf '%s\n' "$version" "$previous" | sort -V | tail -1)" = "$version"
+            git diff --exit-code HEAD^ HEAD -- . ':!package.json' ':!package-lock.json' ':!src-tauri/Cargo.lock' ':!src-tauri/Cargo.toml' ':!src-tauri/tauri.conf.json'
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "blob=$blob" >> "$GITHUB_OUTPUT"
+
+  windows:
+    needs: request
+    uses: ./.github/workflows/windows.yml
+
+  android:
+    needs: request
+    uses: ./.github/workflows/android.yml
+
+  verify:
+    needs: [request, windows, android]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v7
+        with:
+          name: Tauris-Setup-x64
+          path: release
+      - uses: actions/download-artifact@v7
+        with:
+          name: Tauris-Mobile-unsigned
+          path: android-check
+      - name: Verify the tested installer, Android signing certificate and contents
         env:
           GH_TOKEN: ${{ github.token }}
+          BLOB: ${{ needs.request.outputs.blob }}
+          VERSION: ${{ needs.request.outputs.version }}
         run: |
           set -euo pipefail
-          gh release create "v$VERSION" --target "$GITHUB_SHA" --title "Tauris $VERSION" \
-            --notes "Download **Tauris-Setup-x64.exe** for Windows 10 or 11 (x64). Run it once and open Tauris from the desktop or Start. The installer is unsigned. WebView2 is downloaded if missing. [Windows installation and restart test]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$TEST_RUN)." \
-            installer/Tauris-Setup-x64.exe installer/Tauris-Setup-x64.exe.sha256
-      - name: Check the public download against the tested installer
-        shell: bash
+          gh api "repos/$GITHUB_REPOSITORY/git/blobs/$BLOB" --jq .content | base64 -d > release/Tauris-Mobile.apk
+          test "$(git hash-object release/Tauris-Mobile.apk)" = "$BLOB"
+          python3 scripts/verify-release.py release android-check/app-release-unsigned.apk "$VERSION"
+      - uses: actions/upload-artifact@v6
+        with:
+          name: Tauris-verified
+          path: release/*
+          compression-level: 0
+          if-no-files-found: error
+          overwrite: true
+
+  publish:
+    if: github.ref == 'refs/heads/main'
+    needs: [request, verify]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+      actions: read
+    timeout-minutes: 10
+    concurrency:
+      group: tauris-publish
+      cancel-in-progress: false
+    steps:
+      - uses: actions/download-artifact@v7
+        with:
+          name: Tauris-verified
+          path: release
+      - name: Publish a complete release and verify the public downloads
+        working-directory: release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          VERSION: ${{ needs.request.outputs.version }}
         run: |
           set -euo pipefail
-          url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/download/v$VERSION"
-          for file in Tauris-Setup-x64.exe Tauris-Setup-x64.exe.sha256; do
-            curl --proto '=https' --retry 5 --retry-all-errors -fsSL "$url/$file" -o "$file"
-            cmp "installer/$file" "$file"
+          tag="v$VERSION"
+          files=(Tauris-Setup-x64.exe Tauris-Mobile.apk SHA256SUMS.txt Tauris-Setup-x64.exe.sha256 Tauris-Mobile.apk.sha256)
+          sha256sum -c SHA256SUMS.txt
+          # A retry can resume this commit's draft, never replace published files.
+          if ! gh release view "$tag" --json isDraft >/dev/null 2>&1; then
+            test "$(gh api "repos/$GH_REPO/contents/package.json?ref=main" --jq .content | base64 -d | jq -er .version)" = "$VERSION"
+            existing=$(gh api "repos/$GH_REPO/git/matching-refs/tags/$tag" --jq ".[] | select(.ref == \"refs/tags/$tag\") | .ref")
+            test -z "$existing"
+            gh release create "$tag" --draft --target "$GITHUB_SHA" --title "Tauris $VERSION" \
+              --notes "Download **Tauris-Setup-x64.exe** for Windows 10/11 x64 or **Tauris-Mobile.apk** for Android 11+. Back up and quit Tauris before updating Windows. The Windows installer is unsigned. The Android app is signed and read-only. [Pair your phone]($GITHUB_SERVER_URL/$GH_REPO/blob/$tag/docs/mobile.md) · [Build and test results]($GITHUB_SERVER_URL/$GH_REPO/actions/runs/$GITHUB_RUN_ID)"
+          fi
+          data=$(gh release view "$tag" --json isDraft,targetCommitish)
+          test "$(jq -r .targetCommitish <<< "$data")" = "$GITHUB_SHA"
+          if [[ "$(jq -r .isDraft <<< "$data")" == true ]]; then
+            for file in "${files[@]}"; do
+              if ! gh release view "$tag" --json assets --jq '.assets[].name' | grep -Fx "$file" >/dev/null; then
+                gh release upload "$tag" "$file"
+              fi
+            done
+            url=$(gh release view "$tag" --json apiUrl --jq .apiUrl)
+            id=${url##*/}
+            [[ "$id" =~ ^[0-9]+$ ]]
+            assets=$(gh api "repos/$GH_REPO/releases/$id" --jq .assets)
+            test "$(jq length <<< "$assets")" = "${#files[@]}"
+            for file in "${files[@]}"; do
+              hash="sha256:$(sha256sum "$file" | cut -d' ' -f1)"
+              jq -e --arg n "$file" --arg h "$hash" '.[] | select(.name==$n) | .digest==$h and .state=="uploaded"' <<< "$assets"
+            done
+            test "$(gh api "repos/$GH_REPO/contents/package.json?ref=main" --jq .content | base64 -d | jq -er .version)" = "$VERSION"
+            gh release edit "$tag" --draft=false --latest
+          fi
+          test "$(gh api "repos/$GH_REPO/commits/$tag" --jq .sha)" = "$GITHUB_SHA"
+          for file in "${files[@]}"; do
+            curl -fsSL --retry 5 --retry-all-errors "$GITHUB_SERVER_URL/$GH_REPO/releases/download/$tag/$file" -o "$RUNNER_TEMP/$file"
+            cmp "$file" "$RUNNER_TEMP/$file"
           done
-          sha256sum --check Tauris-Setup-x64.exe.sha256

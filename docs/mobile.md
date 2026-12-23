@@ -2,6 +2,8 @@
 
 Read your active deadlines, documents and spreadsheets offline. The phone has no permission to write to your workspace. It can only read saved items. The phone has no MCP connection and does not receive notes, standalone research files, backups or revision history.
 
+[Download the Android APK](https://github.com/Kashumir-Kaiser/Tauris/releases/latest/download/Tauris-Mobile.apk) · [Download the Windows installer](https://github.com/Kashumir-Kaiser/Tauris/releases/latest/download/Tauris-Setup-x64.exe)
+
 ## Pair once
 
 1. In Tauris on Windows, choose **Settings → Local data → Back up now**. Quit Tauris from the system tray. Install the matching **Tauris-Setup-x64.exe** from version 1.1.0 or newer, then open it. Windows may warn that this installer is unsigned.
@@ -40,4 +42,4 @@ Normal desktop builds do not require Android tools. For the APK, install Node.js
 
 The test command also uses stable Rust and Chromium. It checks the reader, the read-only service and Android test compilation. The **Android companion** workflow starts a separate test workspace and disposable emulator. Its screen-lock setup must never run on a personal phone.
 
-Signing is local. Set `TAURIS_ANDROID_SIGNING_DIR` to the private directory containing your `release.p12` and `password` files. Only for an independent installation with a new signing identity, run `bash scripts/sign-android.sh --init` once. Keep a protected backup of that directory outside the checkout and never upload it as a build artifact. The installer and SHA-256 checksum are under `release/`. CI exports only unsigned release APKs. Emulator tests use a disposable debug certificate.
+Signing is local. Set `TAURIS_ANDROID_SIGNING_DIR` to the private directory containing your `release.p12` and `password` files. Only for an independent installation with a new signing identity, run `bash scripts/sign-android.sh --init` once. Keep a protected backup of that directory outside the checkout and never upload it as a build artifact. The installer and SHA-256 checksum are under `release/`. The Android build workflow exports an unsigned APK. Emulator tests use a disposable certificate. The [release workflow](releases.md) checks the locally signed APK against the tested build before publishing it.

@@ -12,7 +12,9 @@ To upgrade, [back up your workspace](docs/windows.md#protect-your-work) and quit
 
 ## Android companion
 
-[Pair Tauris Mobile](docs/mobile.md) to read deadlines, documents and sheets offline. Use the matching Windows app and Android APK from version 1.1.0 or later. Sync on the same Wi-Fi, then unlock your private copy using your phone's screen lock.
+[Download Tauris Mobile for Android 11+](https://github.com/Kashumir-Kaiser/Tauris/releases/latest/download/Tauris-Mobile.apk) · [Pair your phone](docs/mobile.md)
+
+Use **Settings → Phone access** in the Windows app to pair over Wi-Fi. Read your deadlines, documents and sheets offline, including charts and images. Your screen lock protects the copy on your phone.
 
 ## Build the Windows installer yourself
 
@@ -56,3 +58,5 @@ The full test suite needs Python 3. Desktop builds need [Tauri’s platform depe
 Follow the [MCP setup guide](docs/MCP.md) to share a focused issue, look up a page or slide and check calculations from chat. You approve changes to existing sheets and drafts in Tauris. MCP access is off by default.
 
 [User guide and backups](docs/guide.md) · [MIT License](LICENSE)
+
+[Maintainer guide for publishing both installers](docs/releases.md)

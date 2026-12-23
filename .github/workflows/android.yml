@@ -4,6 +4,7 @@ on:
   push:
     branches: ['validation/android-*']
   workflow_dispatch:
+  workflow_call:
 
 permissions:
   contents: read

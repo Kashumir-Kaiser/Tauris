@@ -4,6 +4,7 @@ on:
   push:
     branches: ['release/windows-*']
   workflow_dispatch:
+  workflow_call:
 
 permissions:
   actions: read
@@ -23,7 +24,7 @@ jobs:
           node-version: 24
           package-manager-cache: false
       - name: Retest the identical binary after test-only changes
-        if: github.event_name == 'push'
+        if: github.event_name == 'push' && startsWith(github.ref, 'refs/heads/release/windows-')
         id: prior
         shell: bash
         env:
