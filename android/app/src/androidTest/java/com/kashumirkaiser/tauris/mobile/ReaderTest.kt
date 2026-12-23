@@ -2,6 +2,8 @@ package com.kashumirkaiser.tauris.mobile
 
 import android.os.SystemClock
 import android.view.KeyEvent
+import android.widget.TextView
+import androidx.test.uiautomator.By
 import androidx.test.core.app.ActivityScenario
 import androidx.test.platform.app.InstrumentationRegistry
 import androidx.test.uiautomator.UiDevice
@@ -89,21 +91,48 @@ class ReaderTest {
         assumeTrue(InstrumentationRegistry.getArguments().getString("fixture") == "true")
         val device = UiDevice.getInstance(InstrumentationRegistry.getInstrumentation())
         ActivityScenario.launch(MainActivity::class.java).use { activity ->
-            SystemClock.sleep(2200)
-            val start = SystemClock.elapsedRealtime()
-            for (n in listOf(2, 4, 6, 8)) device.pressKeyCode(KeyEvent.KEYCODE_0 + n)
-            device.pressEnter()
-            val ready = CountDownLatch(1)
-            val until = start + 25000
-            while (SystemClock.elapsedRealtime() < until && ready.count > 0) {
-                SystemClock.sleep(150)
+            fun report(stage: String) {
+                val labels = device.findObjects(By.text(java.util.regex.Pattern.compile(".+")))
+                    .take(8).map { it.text?.take(60) }
+                android.util.Log.i("TaurisTest", "$stage ${device.currentPackageName} $labels")
                 activity.onActivity { host ->
-                    val reader = reader(host)
-                    reader?.web?.evaluateJavascript("document.body.innerText.includes('Scan pairing code')") {
+                    val message = MainActivity::class.java.getDeclaredField("message")
+                        .apply { isAccessible = true }.get(host) as TextView
+                    android.util.Log.i("TaurisTest", "Gate: ${message.text}, reader: ${reader(host) != null}")
+                    reader(host)?.web?.evaluateJavascript("document.readyState + ' ' + document.body.innerText.slice(0,160)") {
+                        android.util.Log.i("TaurisTest", "Onboarding: $it")
+                    }
+                }
+            }
+            val start = SystemClock.elapsedRealtime()
+            val ready = CountDownLatch(1)
+            // Wait for the SystemUI credential pad. The first key generation and
+            // authentication prompt can take several seconds on a cold emulator.
+            var entered = false
+            while (SystemClock.elapsedRealtime() < start + 35000 && ready.count > 0) {
+                if (!entered && (device.currentPackageName != context.packageName || SystemClock.elapsedRealtime() - start > 4500)) {
+                    report("Prompt")
+                    SystemClock.sleep(650)
+                    val digits = listOf(2, 4, 6, 8)
+                    if (digits.all { device.hasObject(By.text(it.toString())) }) {
+                        for (n in digits) requireNotNull(device.findObject(By.text(n.toString()))).click()
+                        val done = device.findObject(By.res("com.android.systemui", "key_enter"))
+                            ?: device.findObject(By.descContains("Enter"))
+                        if (done != null) done.click() else device.pressEnter()
+                    } else {
+                        for (n in digits) device.pressKeyCode(KeyEvent.KEYCODE_0 + n)
+                        device.pressEnter()
+                    }
+                    entered = true
+                }
+                SystemClock.sleep(250)
+                activity.onActivity { host ->
+                    reader(host)?.web?.evaluateJavascript("document.body.innerText.includes('Scan pairing code')") {
                         if (it == "true") ready.countDown()
                     }
                 }
             }
+            if (ready.count > 0) report("Timeout")
             assertTrue("Secure unlock did not reach the bundled reader", ready.await(1, TimeUnit.SECONDS))
             android.util.Log.i("TaurisTest", "First reader including PIN entry ${SystemClock.elapsedRealtime()-start} ms")
             activity.moveToState(androidx.lifecycle.Lifecycle.State.CREATED)

@@ -24,7 +24,7 @@ done
 adb shell -T run-as "$pkg" tee test-pair.json < "$TAURIS_EMULATOR_DIR/pair.json" >/dev/null
 adb shell am instrument -w -e fixture true "$pkg.test/androidx.test.runner.AndroidJUnitRunner" | tee "$TAURIS_EMULATOR_DIR/output"
 touch "$TAURIS_EMULATOR_DIR/done"
-adb logcat -d -s TaurisTest:I AndroidRuntime:E chromium:E | tail -60
+adb logcat -d -s TaurisTest:I AndroidRuntime:E chromium:E BiometricPrompt:D BiometricService:D keystore2:W | tail -90
 wait "$server"
 grep -qE 'OK \(3 tests\)' "$TAURIS_EMULATOR_DIR/output"
 # An upgrade must install over the same package and key.
