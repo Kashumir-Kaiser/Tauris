@@ -15,6 +15,7 @@
   }
 
   let status = $state<Status>()
+  let pending = $derived(status?.pending)
   let busy = $state(false)
   let error = $state('')
   let request = 0
@@ -70,12 +71,15 @@
 {/if}
 {#if status?.enabled && !status.error}
   <div class="invite">
-    {#if status.pending}
-      {@const phone = status.pending}
+    {#if pending}
       <div role="status">
-        <strong>{phone.name}</strong> wants read-only access. Only approve the phone you just scanned with.
+        <strong>{pending.name}</strong> wants read-only access. Only approve the phone you just scanned with.
       </div>
-      <button class="primary" disabled={busy} onclick={() => run('phone_approve', { id: phone.id })}>
+      <button
+        class="primary"
+        disabled={busy}
+        onclick={() => pending && run('phone_approve', { id: pending.id })}
+      >
         Approve
       </button>
       <button class="secondary" disabled={busy} onclick={() => run('phone_cancel')}>Decline</button>

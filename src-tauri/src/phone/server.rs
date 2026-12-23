@@ -108,15 +108,20 @@ impl Drop for Server {
 
 impl Server {
     pub fn start(store: Arc<Store>, access: Arc<Mutex<Access>>, config: &Config) -> Result<Self> {
-        let tls = ServerConfig::builder_with_provider(
-            tokio_rustls::rustls::crypto::ring::default_provider().into(),
-        )
-        .with_safe_default_protocol_versions()?
-        .with_no_client_auth()
-        .with_single_cert(
-            vec![config.cert.clone().into()],
-            PrivatePkcs8KeyDer::from(config.key.clone()).into(),
-        )?;
+        // Pin the same provider used for our local certificates. The ring backend
+        // supports the Android TLS clients without another native build toolchain.
+        #[expect(
+            deprecated,
+            reason = "rustls 0.23 deprecates ring for lacking post-quantum suites"
+        )]
+        let provider = tokio_rustls::rustls::crypto::ring::default_provider();
+        let tls = ServerConfig::builder_with_provider(provider.into())
+            .with_safe_default_protocol_versions()?
+            .with_no_client_auth()
+            .with_single_cert(
+                vec![config.cert.clone().into()],
+                PrivatePkcs8KeyDer::from(config.key.clone()).into(),
+            )?;
         let acceptor = TlsAcceptor::from(Arc::new(tls));
         let pin = digest(&config.cert);
         let bind = if cfg!(test) {
