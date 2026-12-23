@@ -17,6 +17,13 @@ async function waitFor(label, probe, ms = 20000) {
   throw Error('Timed out waiting for ' + label)
 }
 
+const observed = new Set()
+function report(status) {
+  if (observed.has(status)) return
+  observed.add(status)
+  console.log('WebView2 on loopback port ' + port + ' · ' + status)
+}
+
 const target = await waitFor(
   'the Tauris WebView2 target',
   async () => {
@@ -24,10 +31,19 @@ const target = await waitFor(
       const response = await fetch(`http://127.0.0.1:${port}/json/list`, {
         signal: AbortSignal.timeout(2000)
       })
-      return (await response.json()).find(
-        (t) => t.type === 'page' && /^https?:\/\/tauri\.localhost\//.test(t.url)
-      )
-    } catch {
+      report('HTTP ' + response.status)
+      const targets = await response.json()
+      const pages = targets.filter((t) => t.type === 'page')
+      const origins = pages.map((t) => {
+        if (/^https?:\/\/tauri\.localhost\//.test(t.url)) return 'Tauris'
+        if (t.url === 'about:blank') return 'blank'
+        if (t.url.startsWith('chrome-error:')) return 'browser error'
+        return 'other'
+      })
+      report(targets.length + ' targets, pages ' + JSON.stringify(origins))
+      return targets.find((t) => t.type === 'page' && /^https?:\/\/tauri\.localhost\//.test(t.url))
+    } catch (error) {
+      report(error.cause?.code || error.name)
       return false // WebView2 is still starting.
     }
   },

@@ -6,6 +6,7 @@ on:
   workflow_dispatch:
 
 permissions:
+  actions: read
   contents: read
 
 jobs:
@@ -16,11 +17,30 @@ jobs:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
+          fetch-depth: 2
       - uses: actions/setup-node@v6
         with:
           node-version: 24
           package-manager-cache: false
+      - name: Retest the identical binary after test-only changes
+        if: github.event_name == 'push'
+        id: prior
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          git diff --quiet HEAD^ HEAD -- . ':!.github/workflows/windows.yml' ':!scripts/windows-smoke.ps1' ':!tests/windows-smoke.mjs' || exit 0
+          parent=$(git rev-parse HEAD^)
+          run=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs?head_sha=$parent&event=push&branch=$GITHUB_REF_NAME" \
+            --jq '[.workflow_runs[] | select(.path == ".github/workflows/windows.yml")][0].id // empty')
+          if [[ "$run" =~ ^[0-9]+$ ]] && gh run download "$run" --name Tauris-Setup-x64 --dir release; then
+            cd release
+            sha256sum --check Tauris-Setup-x64.exe.sha256
+            echo "reused=true" >> "$GITHUB_OUTPUT"
+          fi
       - name: Build the locked x64 application, helpers and installer
+        if: steps.prior.outputs.reused != 'true'
         shell: pwsh
         run: |
           rustup default stable-x86_64-pc-windows-msvc
