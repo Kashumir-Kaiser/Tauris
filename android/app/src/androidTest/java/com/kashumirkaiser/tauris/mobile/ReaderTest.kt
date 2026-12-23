@@ -121,20 +121,26 @@ class ReaderTest {
             // Only enter credentials once Tauris's own prompt has appeared.
             var entered = false
             while (SystemClock.elapsedRealtime() < start + 45000 && ready.count > 0) {
-                if (!entered && device.hasObject(By.text("Access your offline workspace on this phone"))
-                    && device.hasObject(By.pkg("com.android.systemui").text("ABC"))) {
+                if (device.hasObject(By.textContains("Launcher isn't responding"))) {
+                    device.findObject(By.text("Close app"))?.click()
+                    continue
+                }
+                if (!entered && device.hasObject(By.textContains("Access your offline workspace"))
+                    && device.hasObject(By.textContains("ABC"))) {
                     report("Prompt")
                     val groups = listOf("ABC", "GHI", "MNO", "TUV")
                     for ((index, n) in listOf(2, 4, 6, 8).withIndex()) {
                         val button = device.findObject(By.res("com.android.systemui", "key$n"))
                             ?: device.findObject(By.desc(n.toString()))
-                            ?: device.findObject(By.text(groups[index]))
+                            ?: device.findObject(By.textContains(groups[index]))
                         if (button != null) button.click() else device.pressKeyCode(KeyEvent.KEYCODE_0 + n)
                     }
                     val done = device.findObject(By.res("com.android.systemui", "key_enter"))
                         ?: device.findObject(By.descContains("Enter"))
                         ?: device.findObject(By.descContains("Confirm"))
                     if (done != null) done.click() else device.pressEnter()
+                    SystemClock.sleep(1500)
+                    report("After PIN")
                     entered = true
                 }
                 SystemClock.sleep(250)
