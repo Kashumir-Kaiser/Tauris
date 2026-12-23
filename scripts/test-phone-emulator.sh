@@ -29,3 +29,15 @@ wait "$server"
 grep -qE 'OK \(3 tests\)' "$TAURIS_EMULATOR_DIR/output"
 # An upgrade must install over the same package and key.
 adb install -r android/app/build/outputs/apk/debug/app-debug.apk
+
+# Also launch the minified release with a disposable emulator signature.
+# The real signing key never leaves the private build machine.
+tools="$ANDROID_HOME/build-tools/36.0.0"
+release=com.kashumirkaiser.tauris.mobile
+"$tools/apksigner" sign --ks "$HOME/.android/debug.keystore" --ks-pass pass:android \
+  --out "$TAURIS_EMULATOR_DIR/smoke.apk" android/app/build/outputs/apk/release/app-release-unsigned.apk
+adb install "$TAURIS_EMULATOR_DIR/smoke.apk"
+adb shell am start -W -n "$release/.MainActivity"
+sleep 3
+adb shell pidof "$release"
+adb install -r "$TAURIS_EMULATOR_DIR/smoke.apk"

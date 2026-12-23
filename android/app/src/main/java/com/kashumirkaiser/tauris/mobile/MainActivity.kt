@@ -59,9 +59,6 @@ class MainActivity : Activity() {
         window.setDecorFitsSystemWindows(false)
         window.statusBarColor = green
         window.navigationBarColor = green
-        window.insetsController?.setSystemBarsAppearance(0,
-            WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS or
-                WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS)
         root = FrameLayout(this).apply {
             setBackgroundColor(green)
             setOnApplyWindowInsetsListener { view, insets ->
@@ -95,6 +92,11 @@ class MainActivity : Activity() {
         }
         root.addView(gate)
         setContentView(root)
+        // PhoneWindow installs its DecorView with the content. Accessing its
+        // insets controller earlier can crash on Android 15.
+        window.insetsController?.setSystemBarsAppearance(0,
+            WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS or
+                WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS)
         if (Build.VERSION.SDK_INT >= 33) {
             onBackInvokedDispatcher.registerOnBackInvokedCallback(OnBackInvokedDispatcher.PRIORITY_DEFAULT) {
                 navigateBack()

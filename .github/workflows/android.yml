@@ -56,3 +56,22 @@ jobs:
           profile: pixel_6
           disable-animations: true
           script: bash scripts/test-phone-emulator.sh
+
+  regression:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - name: Check desktop, web, MCP and read-only service compatibility
+        run: |
+          ./tauris.sh test
+          cargo test --manifest-path src-tauri/Cargo.toml --locked --no-default-features --features phone --lib phone::
+          npm run build:reader
+          node_modules/.bin/svelte-check --tsconfig mobile/tsconfig.json
+          CHROMIUM_PATH=$(command -v google-chrome) node_modules/.bin/playwright test --config mobile/playwright.config.ts

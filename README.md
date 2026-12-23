@@ -10,6 +10,10 @@ Double-click **Tauris-Setup-x64.exe** once, then open **Tauris** from Start or t
 
 To upgrade, [back up your workspace](docs/windows.md#protect-your-work) and quit Tauris first.
 
+## Android companion
+
+[Pair Tauris Mobile](docs/mobile.md) to read deadlines, documents and sheets offline. Use the matching Windows app and Android APK from version 1.1.0 or later. Sync on the same Wi-Fi, then unlock your private copy using your phone's screen lock.
+
 ## Build the Windows installer yourself
 
 To build from this project, install [Node.js](https://nodejs.org/) 24 or newer with npm, [stable x64 MSVC Rust](https://rustup.rs/) and [Visual Studio Build Tools](https://visualstudio.microsoft.com/visual-cpp-build-tools/) with **Desktop development with C++** and a Windows SDK. Node 26 works too.

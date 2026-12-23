@@ -119,7 +119,7 @@
 <div class="bar">
   <button
     class="link go"
-    aria-label="Go to cell"
+    aria-label={selected + ' · Go to cell'}
     onclick={() => {
       typed = selected
       invalid = false
@@ -133,7 +133,7 @@
   <button aria-label="Zoom out" disabled={zoom <= 70} onclick={() => scale(zoom - 10)}>
     <Minus size={18} />
   </button>
-  <button aria-label="Reset zoom" onclick={() => scale(100)}><small>{zoom}%</small></button>
+  <button aria-label={zoom + '% · Reset zoom'} onclick={() => scale(100)}><small>{zoom}%</small></button>
   <button aria-label="Zoom in" disabled={zoom >= 180} onclick={() => scale(zoom + 10)}>
     <Plus size={18} />
   </button>
