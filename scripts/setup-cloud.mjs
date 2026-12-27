@@ -164,15 +164,38 @@ export async function provision(state, { api, save, publish, ready, pair }) {
   state.kv = await resource(api, '/storage/kv/namespaces', 'title', name + '-oauth', 'id', state.kv)
   check(accountID.test(state.kv), 'Invalid Cloudflare KV response.')
   save(state)
-  // Never undo a secret rotation on a routine rerun.
-  await publish(
-    configuration(state),
-    state.deployed ? null : { SYNC_SECRET: state.token, OWNER_SECRET: state.owner }
-  )
   const origin = 'https://' + name + '.' + state.domain + '.workers.dev'
-  await ready(origin)
+  // Older launchers only saved "deployed" after the public readiness check.
+  // A first run can therefore already have a fully configured Worker.
+  let resume = state.awaitingPair === true
+  if (settings && !state.deployed) {
+    const names = ['SYNC_SECRET', 'OWNER_SECRET']
+    const hasBoth = (bindings) =>
+      names.every((key) => bindings.some((b) => b.name === key && b.type === 'secret_text'))
+    resume = hasBoth(settings.bindings)
+    if (!resume) {
+      const secrets = await api('/workers/scripts/' + name + '/secrets')
+      check(Array.isArray(secrets), 'Cannot confirm existing Worker secret names.')
+      resume = names.every((key) => secrets.some((s) => s.name === key))
+      check(
+        resume || !secrets.some((s) => names.includes(s.name)),
+        'One Worker secret is missing. Check the two secret bindings before retrying.'
+      )
+    }
+  }
+  if (resume) {
+    console.log('Found the existing deployment. Resuming pairing without publishing or changing secrets.')
+  } else {
+    await publish(
+      configuration(state),
+      state.deployed ? null : { SYNC_SECRET: state.token, OWNER_SECRET: state.owner }
+    )
+  }
   state.deployed = true
+  state.awaitingPair = true
   save(state)
+  console.log('Checking authenticated MCP at ' + origin + '/mcp')
+  await ready(origin)
   await pair({ url: origin, token: state.token })
   const code = 'tc-' + hex(12)
   const verifier = createHmac('sha256', state.owner).update(code).digest('base64')
@@ -181,25 +204,102 @@ export async function provision(state, { api, save, publish, ready, pair }) {
     params: [verifier]
   })
   check(rows[0]?.success, 'Could not issue the plugin pairing code.')
+  delete state.awaitingPair
+  save(state)
   return { url: origin + '/mcp', code }
 }
 
-export async function waitForWorker(origin, request = fetch, delay = sleep) {
-  for (let i = 0; i < 30; i++) {
-    try {
-      const response = await request(origin + '/mcp', {
-        redirect: 'error',
-        signal: AbortSignal.timeout(5000)
-      })
-      if (response.status === 401 && response.headers.get('www-authenticate')?.includes('resource_metadata'))
-        return
-      if (response.ok) throw new Error('Expected authentication')
-    } catch {
-      /* DNS and TLS may still be propagating. Never send credentials here. */
-    }
-    await delay(3000)
+function networkFailure(error) {
+  // Never log raw response bodies, headers or exceptions that could contain credentials.
+  const code = error?.name === 'TimeoutError' ? 'ETIMEDOUT' : (error?.cause?.code ?? error?.code)
+  if (typeof code !== 'string' || !/^[A-Z][A-Z0-9_]{1,60}$/.test(code)) return 'network request failed'
+  if (/^(ENOTFOUND|EAI_AGAIN|ENODATA)$/.test(code)) return 'DNS lookup failed (' + code + ')'
+  if (/CERT|TLS|SSL|ISSUER|VERIFY/.test(code)) return 'TLS certificate check failed (' + code + ')'
+  return 'connection failed (' + code + ')'
+}
+
+async function probeWorker(origin, request) {
+  // No credentials on public discovery requests. A redirect must not send the
+  // setup process to another server or to an HTML login page.
+  const get = (path) => request(origin + path, { redirect: 'manual', signal: AbortSignal.timeout(8000) })
+  const response = await get('/mcp')
+  if (
+    response.status === 503 &&
+    response.headers.get('content-type')?.startsWith('text/plain') &&
+    Number(response.headers.get('content-length') ?? 9999) < 128
+  ) {
+    const body = await response.text()
+    if (body === 'Configure two distinct Tauris secrets.')
+      return 'HTTP 503. Check SYNC_SECRET and OWNER_SECRET in Cloudflare'
+  } else await response.body?.cancel()
+  if (response.status !== 401) {
+    const reason =
+      response.status >= 300 && response.status < 400
+        ? ' (redirect refused)'
+        : response.status === 403
+          ? ' (access blocked)'
+          : response.status === 404
+            ? ' (route not found)'
+            : response.status === 503
+              ? ' (Worker not ready)'
+              : ''
+    return '/mcp returned HTTP ' + response.status + reason
   }
-  throw new Error('The Worker did not advertise authenticated MCP. Check workers.dev and rerun setup.')
+  const challenge = response.headers.get('www-authenticate') ?? ''
+  const path = '/.well-known/oauth-protected-resource/mcp'
+  const advertised = /\bresource_metadata\s*=\s*"([^"]+)"/i.exec(challenge)
+  if (advertised || /resource_metadata/i.test(challenge)) {
+    return /^Bearer\s/i.test(challenge) && advertised?.[1] === origin + path
+      ? null
+      : 'HTTP 401 with an unexpected OAuth challenge'
+  }
+  // Some network filters strip the challenge header. Still require a 401,
+  // then verify both public discovery documents on the exact Worker origin.
+  if (challenge && !/^Bearer(?:\s|$)/i.test(challenge))
+    return 'HTTP 401 with an unexpected authentication scheme'
+  const metadata = await get(path)
+  if (!metadata.ok) return 'OAuth resource metadata returned HTTP ' + metadata.status
+  const resource = await metadata.json().catch(() => null)
+  if (
+    resource?.resource !== origin + '/mcp' ||
+    !Array.isArray(resource.authorization_servers) ||
+    !resource.authorization_servers.includes(origin)
+  )
+    return 'Unexpected OAuth resource metadata'
+  const discovery = await get('/.well-known/oauth-authorization-server')
+  if (!discovery.ok) return 'OAuth server metadata returned HTTP ' + discovery.status
+  const server = await discovery.json().catch(() => null)
+  if (
+    server?.issuer !== origin ||
+    server.authorization_endpoint !== origin + '/authorize' ||
+    server.token_endpoint !== origin + '/token'
+  )
+    return 'Unexpected OAuth authorization server'
+  return null
+}
+
+export async function waitForWorker(origin, request = fetch, delay = sleep, report = console.log) {
+  const started = Date.now()
+  let last
+  for (let attempt = 1; attempt <= 40; attempt++) {
+    const reason = await probeWorker(origin, request).catch(networkFailure)
+    if (reason === null) return
+    if (Date.now() - started >= 180000 || attempt === 40) {
+      throw new Error(
+        'Could not verify authenticated MCP at ' +
+          origin +
+          '/mcp. ' +
+          reason +
+          '. Your deployment is saved. Check ' +
+          origin +
+          '/.well-known/oauth-protected-resource/mcp in a browser. If unreachable, try another network and rerun setup.'
+      )
+    }
+    if (attempt === 1 || attempt % 6 === 0 || reason !== last)
+      report('Waiting for workers.dev (' + attempt + '/40). ' + reason + '. Retrying...')
+    last = reason
+    await delay(4500)
+  }
 }
 
 function execute(file, args, label, { cwd = root, env = process.env, input, capture = false } = {}) {

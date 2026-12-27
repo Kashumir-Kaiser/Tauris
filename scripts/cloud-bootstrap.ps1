@@ -70,7 +70,7 @@ try {
     Write-Host 'Installing the locked Cloudflare tools...'
     & $node (Join-Path $bin 'node_modules\npm\bin\npm-cli.js') ci --prefix cloud --include=dev --include=optional --ignore-scripts --prefer-offline --no-fund --no-audit
     if ($LASTEXITCODE -ne 0) { throw 'Could not install Cloudflare tools. Check your network and folder permissions.' }
-    & $node 'scripts\setup-cloud.mjs'
+    & $node --use-system-ca --dns-result-order=ipv4first 'scripts\setup-cloud.mjs'
     if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 } catch {
     [Console]::Error.WriteLine($_.Exception.Message)

@@ -68,6 +68,7 @@ function fixture() {
     const body = opts.body && JSON.parse(opts.body)
     if (path === '/workers/scripts/' + state.name + '/settings')
       return data.worker ? ok(data.worker) : missing()
+    if (path === '/workers/scripts/' + state.name + '/secrets') return ok(data.secrets)
     if (path === '/workers/subdomain') {
       if (opts.method === 'PUT') {
         assert.equal(data.domain, null)
@@ -159,7 +160,8 @@ test('resumes after a lost create response or interrupted deployment', async () 
     await provision(data.saved, hooks)
     assert.equal(data.writes, 2)
     assert.equal(data.domain.subdomain, 'existing')
-    assert.equal(data.calls[0].SYNC_SECRET, data.calls[1].SYNC_SECRET)
+    assert.equal(data.calls.length, 1)
+    assert.equal(data.saved.awaitingPair, undefined)
   }
 })
 
@@ -202,25 +204,125 @@ test('deployment uses a temporary secret-free configuration and piped secrets, c
   assert.ok(!existsSync(path))
 })
 
-test('waits for OAuth discovery and refuses unprotected or redirected URLs', async () => {
+test('recovers the original launcher timeout from saved IDs without publishing, rekeying or reprovisioning', async () => {
+  for (const listed of [false, true]) {
+    const { data, hooks, state } = fixture()
+    await provision(state, hooks)
+    const { deployed, ...old } = data.saved
+    const names = ['SYNC_SECRET', 'OWNER_SECRET']
+    if (listed) data.secrets = names.map((name) => ({ name }))
+    else data.worker.bindings.push(...names.map((name) => ({ name, type: 'secret_text' })))
+    data.paired = undefined
+    data.verifier = undefined
+    await assert.rejects(
+      provision(old, {
+        ...hooks,
+        ready: async () => {
+          throw Error('ENOTFOUND')
+        }
+      }),
+      /ENOTFOUND/
+    )
+    assert.equal(data.saved.awaitingPair, true)
+    assert.equal(data.verifier, undefined)
+    assert.equal(data.paired, undefined)
+    await provision(data.saved, hooks)
+    assert.equal(data.paired, data.ready)
+    assert.equal(data.writes, 2)
+    assert.equal(data.calls.length, 1)
+  }
+})
+
+test('does not replace a partially configured secret pair', async () => {
+  const { data, hooks, state } = fixture()
+  await provision(state, hooks)
+  delete data.saved.deployed
+  data.secrets = [{ name: 'OWNER_SECRET' }]
+  await assert.rejects(provision(data.saved, hooks), /secret is missing/)
+  assert.equal(data.calls.length, 1)
+})
+
+const origin = 'https://worker.example'
+const path = '/.well-known/oauth-protected-resource/mcp'
+const skipDelay = async () => {}
+const challenge = (url = origin + path) =>
+  new Response(null, {
+    status: 401,
+    headers: { 'WWW-Authenticate': 'Bearer realm="OAuth", resource_metadata="' + url + '", scope="tauris"' }
+  })
+
+test('retries DNS, TLS and HTTP failures without credentials and reports only safe diagnostics', async () => {
+  const notices = []
   let tries = 0
   const request = async (url, options) => {
-    assert.equal(options.redirect, 'error')
+    assert.equal(url, origin + '/mcp')
+    assert.equal(options.redirect, 'manual')
     assert.equal(options.headers, undefined)
-    if (++tries === 1) throw Error('DNS')
-    return new Response(null, {
-      status: 401,
-      headers: { 'WWW-Authenticate': 'Bearer resource_metadata="https://worker.example/"' }
-    })
+    tries++
+    if (tries < 3)
+      throw Error('private exception', { cause: { code: tries === 1 ? 'ENOTFOUND' : 'CERT_HAS_EXPIRED' } })
+    if (tries === 3) return new Response('private response', { status: 503 })
+    if (tries === 4)
+      return new Response('Configure two distinct Tauris secrets.', {
+        status: 503,
+        headers: { 'Content-Length': '38' }
+      })
+    return challenge()
   }
-  await waitForWorker('https://worker.example', request, async () => {})
-  assert.equal(tries, 2)
-  await assert.rejects(
-    waitForWorker(
-      'https://wrong.example',
-      async () => new Response(),
-      async () => {}
-    ),
-    /authenticated MCP/
+  await waitForWorker(origin, request, skipDelay, (s) => notices.push(s))
+  assert.equal(tries, 5)
+  assert.match(notices.join(' '), /DNS.*TLS.*HTTP 503.*SYNC_SECRET/)
+  assert.doesNotMatch(notices.join(' '), /private/)
+})
+
+test('requires a real 401 and pinned discovery when challenge headers are stripped', async () => {
+  const requested = []
+  await waitForWorker(
+    origin,
+    async (url, options) => {
+      assert.equal(options.redirect, 'manual')
+      requested.push(url)
+      if (url === origin + '/mcp') return new Response(null, { status: 401 })
+      if (url === origin + path)
+        return Response.json({ resource: origin + '/mcp', authorization_servers: [origin] })
+      return Response.json({
+        issuer: origin,
+        authorization_endpoint: origin + '/authorize',
+        token_endpoint: origin + '/token'
+      })
+    },
+    skipDelay,
+    () => {}
   )
+  assert.deepEqual(requested, [
+    origin + '/mcp',
+    origin + path,
+    origin + '/.well-known/oauth-authorization-server'
+  ])
+})
+
+test('rejects login redirects, anonymous success, incorrect discovery, and persistent DNS failures', async () => {
+  const scenarios = [
+    [async () => Response.redirect('https://other.example'), /redirect refused/],
+    [async () => new Response('HTML login page'), /HTTP 200/],
+    [async () => challenge('https://other.example' + path), /unexpected OAuth challenge/],
+    [
+      async (url) =>
+        url === origin + '/mcp'
+          ? new Response(null, { status: 401 })
+          : Response.json({ resource: 'https://other.example/mcp' }),
+      /Unexpected OAuth resource/
+    ],
+    [
+      async () => {
+        throw Error('hidden', { cause: { code: 'EAI_AGAIN' } })
+      },
+      /DNS lookup failed \(EAI_AGAIN\)/
+    ]
+  ]
+  for (const [request, reason] of scenarios)
+    await assert.rejects(
+      waitForWorker(origin, request, skipDelay, () => {}),
+      reason
+    )
 })
