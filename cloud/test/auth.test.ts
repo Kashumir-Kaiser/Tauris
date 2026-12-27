@@ -182,3 +182,20 @@ it('grants scoped access using PKCE, refreshes and invalidates on owner rotation
   expect((await mcp(renewed.access_token, rotated)).status).toBe(401)
   expect((await exchange({ ...refresh, refresh_token: renewed.refresh_token }, rotated)).status).toBe(400)
 })
+
+it('honors a launcher code once and rejects expired and wrong codes', async () => {
+  const code = 'tc-0123456789abcdef01234567'
+  const { createHmac } = await import('node:crypto')
+  const verifier = createHmac('sha256', bindings.OWNER_SECRET).update(code).digest('base64')
+  const issue = async (seconds: number) =>
+    bindings.DB.prepare('INSERT OR REPLACE INTO pairing VALUES(1,?,unixepoch()+?)')
+      .bind(verifier, seconds)
+      .run()
+  const first = await start()
+  await issue(-1)
+  expect((await first.submit(code)).status).toBe(403)
+  await issue(1200)
+  expect((await first.submit(code.slice(0, -1) + '8')).status).toBe(403)
+  expect((await first.submit(code)).status).toBe(303)
+  expect((await (await start()).submit(code)).status).toBe(403)
+})

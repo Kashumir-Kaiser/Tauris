@@ -66,6 +66,7 @@ test('cloud sync distinguishes local pause from remote access and reports the la
   await expect(region.getByText(/^Optional\./)).toBeVisible()
   await expect(region.getByText(/Files stay on this computer/)).toBeVisible()
   await region.locator('summary').click()
+  await expect(region.getByText('Setup Tauris Cloud.cmd', { exact: true })).toBeVisible()
   await expect(region.getByText('TAURIS_CLOUD_URL', { exact: true })).toBeVisible()
   await expect(region.locator('input')).toHaveCount(0)
 

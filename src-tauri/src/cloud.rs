@@ -1,6 +1,8 @@
 //! Optional outbound-only Cloudflare sync. Nothing from a local file, draft,
 //! sheet or tool response belongs in the wire format, even on errors.
 use super::*;
+#[cfg(windows)]
+mod windows;
 use reqwest::{blocking::Client, redirect::Policy, Url};
 use serde::Deserialize;
 use std::{env, io::Read, sync::Arc, thread, time::Duration};
@@ -95,25 +97,74 @@ pub(super) fn start(store: Arc<Store>) {
         return;
     }
     let (url, token) = (env::var("TAURIS_CLOUD_URL"), env::var("TAURIS_CLOUD_TOKEN"));
-    if url.is_err() && token.is_err() {
+    let (config, report) = if url.is_err() && token.is_err() {
+        #[cfg(not(windows))]
         return;
-    }
-    let Some(config) = Config::new(&url.unwrap_or_default(), token.unwrap_or_default()) else {
-        store.cloud.lock().unwrap().error = Some(CONFIG_ERROR);
-        return;
+        #[cfg(windows)]
+        match windows::load(&store) {
+            Ok(Some((config, path))) => (config, Some(path)),
+            Ok(None) => return,
+            Err(_) => {
+                store.cloud.lock().unwrap().error = Some(
+                    "Could not load your Windows pairing. Check the workspace and rerun setup.",
+                );
+                return;
+            }
+        }
+    } else {
+        let Some(config) = Config::new(&url.unwrap_or_default(), token.unwrap_or_default()) else {
+            store.cloud.lock().unwrap().error = Some(CONFIG_ERROR);
+            return;
+        };
+        (config, None)
     };
     store.cloud.lock().unwrap().configured = true;
     let worker = store.clone();
     if thread::Builder::new()
         .name("cloud-sync".into())
-        .spawn(move || run(&worker, config))
+        .spawn(move || run(&worker, config, report))
         .is_err()
     {
         store.cloud.lock().unwrap().error = Some("Could not start desktop sync. Restart Tauris.");
     }
 }
 
-fn run(store: &Store, config: Config) {
+// This entry point is reached only on explicit setup startup. The durable
+// binding prevents later setup runs from undoing a pause or a recovery.
+#[cfg(any(windows, test))]
+fn enroll_once(store: &Store) -> Result<()> {
+    let path = store.dir.join("cloud-binding.json");
+    if path.try_exists()? {
+        return Ok(());
+    }
+    let data = store.call("get_bootstrap", json!({}), "user")?;
+    let epoch = text(&data, "workspace_epoch")?;
+    store.call(
+        "set_preferences",
+        json!({"assistant":true,"workspace_epoch":epoch}),
+        "user",
+    )?;
+    bind(&store.dir, text(&data, "workspace_id")?, epoch)
+}
+
+fn report_state(path: &Path, state: &str) -> Result<()> {
+    let mut file = tempfile::NamedTempFile::new_in(path.parent().context("Invalid path")?)?;
+    serde_json::to_writer(&mut file, &json!({"pid":std::process::id(),"state":state}))?;
+    file.persist(path)?;
+    Ok(())
+}
+
+fn run(store: &Store, config: Config, report: Option<PathBuf>) {
+    // The Windows setup helper waits for a response from this exact PID.
+    // Failure to write this diagnostic must never interrupt workspace sync.
+    let mut previous = "";
+    let mut report_change = |state: &'static str| {
+        if let Some(path) = &report {
+            if previous != state && report_state(path, state).is_ok() {
+                previous = state;
+            }
+        }
+    };
     let Ok(client) = Client::builder()
         .https_only(true)
         .no_proxy()
@@ -129,6 +180,7 @@ fn run(store: &Store, config: Config) {
     let mut retry = 15;
     loop {
         if !store.assistant_enabled() {
+            report_change("paused");
             session = Session::default();
             thread::sleep(Duration::from_secs(5));
             continue;
@@ -155,6 +207,11 @@ fn run(store: &Store, config: Config) {
             }
         };
         drop(status);
+        report_change(if result.is_ok() {
+            "connected"
+        } else {
+            "failed"
+        });
         thread::sleep(Duration::from_secs(delay));
     }
 }
@@ -431,6 +488,38 @@ mod tests {
             })
             .unwrap();
         body
+    }
+
+    #[test]
+    fn first_pairing_respects_later_pause_and_restores() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path()).unwrap();
+        assert!(!store.assistant_enabled());
+        enroll_once(&store).unwrap();
+        assert!(store.assistant_enabled());
+        let path = dir.path().join("cloud-binding.json");
+        let initial = fs::read(&path).unwrap();
+        user(&store, "set_preferences", json!({"assistant":false}));
+        enroll_once(&store).unwrap();
+        assert!(!store.assistant_enabled());
+        store
+            .lock()
+            .unwrap()
+            .execute(
+                r#"UPDATE settings SET value='"rotated"' WHERE key='workspace_epoch'"#,
+                [],
+            )
+            .unwrap();
+        enroll_once(&store).unwrap();
+        assert!(!store.assistant_enabled());
+        assert_eq!(fs::read(path).unwrap(), initial);
+        let report = dir.path().join("status.json");
+        report_state(&report, "failed").unwrap();
+        report_state(&report, "connected").unwrap();
+        assert_eq!(
+            serde_json::from_slice::<Value>(&fs::read(report).unwrap()).unwrap(),
+            json!({"pid":std::process::id(),"state":"connected"})
+        );
     }
 
     #[test]

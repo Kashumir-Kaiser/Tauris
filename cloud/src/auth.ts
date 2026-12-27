@@ -7,6 +7,7 @@ import {
 } from '@cloudflare/workers-oauth-provider'
 
 export interface AuthEnv {
+  DB: D1Database
   OAUTH_KV: KVNamespace
   OWNER_SECRET: string
   SYNC_SECRET: string
@@ -33,6 +34,28 @@ function chatGptCallback(uri: unknown) {
 
 function escapeHtml(text: string) {
   return text.replace(/[&<>"']/g, (char) => `&#${char.charCodeAt(0)};`)
+}
+
+// The launcher issues a short-lived code through the authenticated D1 API.
+// Rotating the owner secret also invalidates any unused code.
+async function validCredential(value: string, env: AuthEnv) {
+  if (crypto.subtle.timingSafeEqual(await digest(value), await digest(env.OWNER_SECRET))) return true
+  if (!/^tc-[0-9a-f]{24}$/.test(value)) return false
+  const key = await crypto.subtle.importKey(
+    'raw',
+    encode(env.OWNER_SECRET),
+    { name: 'HMAC', hash: 'SHA-256' },
+    false,
+    ['sign']
+  )
+  const signature = await crypto.subtle.sign('HMAC', key, encode(value))
+  const verifier = btoa(String.fromCharCode(...new Uint8Array(signature)))
+  const used = await env.DB.prepare(
+    'DELETE FROM pairing WHERE singleton=1 AND verifier=? AND expires>unixepoch() RETURNING singleton'
+  )
+    .bind(verifier)
+    .first()
+  return !!used
 }
 
 async function authorize(request: Request, env: AuthEnv, oauth: OAuthHelpers) {
@@ -69,7 +92,7 @@ async function authorize(request: Request, env: AuthEnv, oauth: OAuthHelpers) {
   <p>Requested permissions <code>${escapeHtml(auth.scope.join(' '))}</code>. Access can continue while your computer is offline.</p>
   <form method="post" action="/authorize">
     <input type="hidden" name="handle" value="${escapeHtml(handle)}">
-    <label>Tauris owner secret <input type="password" autocomplete="current-password" name="secret" required></label>
+    <label>Tauris setup code or owner secret <input type="password" autocomplete="off" name="secret" required></label>
     <button name="decision" value="allow">Allow access</button>
     <button name="decision" value="deny" formnovalidate>Cancel</button>
   </form>
@@ -90,9 +113,7 @@ async function authorize(request: Request, env: AuthEnv, oauth: OAuthHelpers) {
     const denied = await oauth.denyConsent(request, handle)
     return new Response(null, { status: 303, headers: denied.headers })
   }
-  if (
-    !crypto.subtle.timingSafeEqual(await digest(form.get('secret') ?? ''), await digest(env.OWNER_SECRET))
-  ) {
+  if (!(await validCredential(form.get('secret') ?? '', env))) {
     return new Response('Access denied. Go back and try again.', { status: 403 })
   }
   // The single-use handle is bound to this browser. All grant details come

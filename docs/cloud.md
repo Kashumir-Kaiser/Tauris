@@ -4,6 +4,23 @@ Tauris Cloud lets ChatGPT read the last synced schedule and queue work while you
 
 **Use a separate deployment for each workspace.** Anyone with access to the connected ChatGPT account can use the seven tools. Keep confirmations enabled. Use the [original local connection](MCP.md) for full document, attachment and spreadsheet work while Tauris is running.
 
+## Windows quick setup
+
+1. [Download the main branch ZIP](https://github.com/Kashumir-Kaiser/Tauris/archive/refs/heads/main.zip) and extract the **whole folder** to a short writable path. Save work, back up your workspace and quit the old Tauris from the tray.
+2. Double-click **Setup Tauris Cloud.cmd** from the extracted folder. Sign in to Cloudflare in your browser and approve the Tauris Wrangler profile. If you belong to multiple accounts, select your own account when asked.
+3. After desktop sync succeeds, setup opens [ChatGPT Plugins](https://chatgpt.com/plugins). Choose **+ → Add custom MCP server**, enter **Tauris Cloud**, paste the displayed HTTPS URL including `/mcp` and select **OAuth** with automatic registration.
+4. On the displayed Worker's consent page, enter the one-time code from the setup window and approve. Never send the code through chat. Review the tools, install the private plugin and try the [offline test](#5-connect-chatgpt).
+
+The launcher handles Node, the Windows build if needed, D1, KV, workers.dev, the Worker, secrets, desktop pairing and the first sync. It enables local MCP access for the initial pairing, so trusted local clients also have access. It does not create an OpenAI tunnel. Closing the setup window does not stop the Worker. Windows may need you to approve installer or license prompts for missing Rust and Microsoft build tools. If WinGet is unavailable, install the [Windows prerequisites](../README.md#build-the-windows-installer-yourself) and rerun setup.
+
+**Reruns.** The code works once and expires after 20 minutes. Run the launcher again for a new code, to resume an interrupted setup or to update the Worker. It keeps the same resources and secrets, checks the original account and resource IDs, and preserves a deliberate pause. For an existing compatible app, setup reuses the installation. Manual cloud variables, alternate data directories and nonstandard install locations require the manual instructions below. If Cloudflare requires email verification or Workers onboarding, complete it in that account and rerun the launcher.
+
+**Local records.** Keep `%LOCALAPPDATA%\TaurisCloud` private. Windows DPAPI protects the setup record and desktop token for your Windows login in `setup.bin` and `desktop.bin`. No permanent key needs copying. A separate Wrangler profile named `tauris-cloud` handles deployment. The launcher uses a randomly named Worker and matching D1 database, plus an OAuth namespace with the same name and an `-oauth` suffix. If no workers.dev subdomain exists it registers one for that account. Check the URL before approving. The short-lived verifier in D1 is removed on successful code use.
+
+**To disconnect automatic setup**, quit Tauris, disable the Worker in Cloudflare, disconnect the ChatGPT plugin and move the two encrypted files to private backup storage. Changing the remote secrets manually breaks the matching local credentials. If you need to rotate a compromised deployment, disable it first, review any pending work, then use a fresh deployment after archiving the old local binding and encrypted records. A rotated owner secret invalidates outstanding pairing codes and grants.
+
+The remaining steps are the manual alternative. Skip them after successful quick setup.
+
 ## 1. Build the updated app
 
 Use a checkout of `main` that includes `cloud/`. The 1.1.1 release predates this feature. On Windows, [install the build prerequisites](../README.md#build-the-windows-installer-yourself), back up the workspace, quit Tauris from the tray, then run **Build Tauris.cmd** from the repository root. Check that **Settings → Cloudflare sync** appears. You can also run the browser host from this checkout.

@@ -383,6 +383,11 @@
         </div>
         <details>
           <summary><ChevronDown size={15} /> Set up Cloudflare sync</summary>
+          <p>
+            On Windows, quit Tauris and run <code>Setup Tauris Cloud.cmd</code> from the extracted project. Sign
+            in to Cloudflare, then use the displayed URL and one-time code to connect ChatGPT.
+          </p>
+          <p>For manual setup, follow these steps.</p>
           <ol>
             <li>Deploy your private Worker and D1 database following <code>docs/cloud.md</code>.</li>
             <li>

@@ -55,7 +55,9 @@ The full test suite needs Python 3. Desktop builds need [Tauri’s platform depe
 
 ## ChatGPT and Codex
 
-**While your PC is off**, [set up Tauris Cloud](docs/cloud.md) to check the last synced schedule and queue deadline changes, blank sheets and draft suggestions. Files and notifications stay local. The tunnel instructions below cover live access to a running computer.
+**Use ChatGPT while your PC is off.** Extract the [main ZIP](https://github.com/Kashumir-Kaiser/Tauris/archive/refs/heads/main.zip), quit Tauris and double-click **Setup Tauris Cloud.cmd**. Sign in to Cloudflare and add the private ChatGPT plugin using the URL and one-time code shown. [Windows setup and troubleshooting](docs/cloud.md#windows-quick-setup)
+
+Cloud sync shares deadline metadata and queues changes. Existing files and notifications stay local. Use the tunnel below for live file access.
 
 On Windows, turn on **Settings → MCP access** and choose **Connect ChatGPT**. Save your tunnel key once in the Windows prompt and leave sign-in startup enabled. Tauris reconnects from the tray.
 

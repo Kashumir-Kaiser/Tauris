@@ -3,7 +3,6 @@ import { mcp } from './mcp'
 import { sync } from './sync'
 
 export interface Bindings extends AuthEnv {
-  DB: D1Database
   AUTH_LIMIT: RateLimit
 }
 

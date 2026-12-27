@@ -1,0 +1,24 @@
+name: Tauris Cloud setup
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'Setup Tauris Cloud.cmd'
+      - 'scripts/cloud-*'
+      - 'scripts/setup-cloud*'
+      - '.github/workflows/cloud-setup.yml'
+permissions:
+  contents: read
+jobs:
+  windows-setup:
+    runs-on: windows-2025
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - run: node --test scripts/setup-cloud.test.mjs scripts/cloud-windows.test.mjs

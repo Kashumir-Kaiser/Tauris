@@ -28,3 +28,4 @@ __pycache__/
 /cloud/.dev.vars*
 /cloud/.env*
 /cloud/wrangler.jsonc
+/cloud/.tauris-*.jsonc
