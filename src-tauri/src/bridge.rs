@@ -101,14 +101,37 @@ fn receive(stream: &mut TcpStream, secret: &str, store: &Store) -> Result<Value>
     Ok(result)
 }
 
-pub fn start_bridge(store: Arc<Store>) -> Result<()> {
+/// Return true only on the initial Windows cloud enrollment so the app
+/// can register background sync at login without overriding later choices.
+pub fn start_bridge(store: Arc<Store>) -> Result<bool> {
+    let start_at_login = cloud::start(store.clone());
+    if store.cloud.lock().unwrap().configured && !store.assistant_enabled() {
+        // Cloud uses outbound HTTPS only. Defer even the loopback listener
+        // until the owner explicitly enables a local adapter.
+        let _ = fs::remove_file(store.dir.join("bridge.json"));
+        *store.pending_bridge.lock().unwrap() = Some(Arc::downgrade(&store));
+    } else {
+        start_local(store)?;
+    }
+    Ok(start_at_login)
+}
+
+pub(super) fn start_pending(store: &Store) -> Result<()> {
+    let mut pending = store.pending_bridge.lock().unwrap();
+    if let Some(host) = pending.as_ref() {
+        start_local(host.upgrade().context("Tauris is shutting down")?)?;
+        *pending = None;
+    }
+    Ok(())
+}
+
+fn start_local(store: Arc<Store>) -> Result<()> {
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
     let port = listener.local_addr()?.port();
     let token = uuid::Uuid::new_v4().to_string();
     let mut info = tempfile::NamedTempFile::new_in(&store.dir)?;
     serde_json::to_writer(&mut info, &json!({"port":port,"token":token}))?;
     info.persist(store.dir.join("bridge.json"))?;
-    let cloud_store = store.clone();
     std::thread::Builder::new()
         .name("mcp-bridge".into())
         .spawn(move || {
@@ -134,7 +157,6 @@ pub fn start_bridge(store: Arc<Store>) -> Result<()> {
                 });
             }
         })?;
-    cloud::start(cloud_store);
     Ok(())
 }
 

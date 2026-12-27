@@ -10,7 +10,7 @@ The default installation folder is `%LOCALAPPDATA%\Tauris`. The app, [MCP adapte
 
 ## Connect ChatGPT once
 
-Stop any old PowerShell tunnel with **Ctrl+C**. Choose **Settings → MCP access → Connect ChatGPT**, verify the tunnel ID and enter its restricted key in the Windows prompt. Leave background startup enabled to reconnect at sign-in. Keep your existing plugin. [Setup, testing and disconnection](MCP.md#windows-setup)
+[Set up Tauris Cloud](cloud.md#windows-quick-setup) for a single ChatGPT connection that works while the PC is on or off. The setup window supplies the HTTPS URL and one-time code. Use **Settings → Tauris Cloud** to check sync. Leave local MCP off. No tunnel or command prompt is required for everyday use.
 
 ## Protect your work
 

@@ -6,12 +6,12 @@ import { readFileSync, writeFileSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { setTimeout as sleep } from 'node:timers/promises'
-import { createInterface } from 'node:readline/promises'
 
 const root = new URL('../', import.meta.url)
 const cloud = new URL('cloud/', root)
 const template = new URL('wrangler.example.jsonc', cloud)
 const profile = 'tauris-cloud'
+const workerVersion = 2
 const hex = (n) => randomBytes(n).toString('hex')
 const accountID = /^[0-9a-f]{32}$/
 const databaseID = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/
@@ -51,8 +51,7 @@ export async function chooseAccount(accounts, saved, ask) {
     return saved
   }
   if (accounts.length === 1) return accounts[0].id
-  accounts.forEach((a, i) => console.log(i + 1, JSON.stringify(a.name), a.id))
-  const index = Number(await ask('Multiple Cloudflare accounts. Enter the account number to use: ')) - 1
+  const index = Number(await ask({ accounts: accounts.map(({ name, id }) => ({ name, id })) })) - 1
   check(Number.isInteger(index) && accounts[index], 'No valid account selected.')
   return accounts[index].id
 }
@@ -183,14 +182,19 @@ export async function provision(state, { api, save, publish, ready, pair }) {
       )
     }
   }
-  if (resume) {
-    console.log('Found the existing deployment. Resuming pairing without publishing or changing secrets.')
+  // Upgrade the original Worker in place even after a v1 readiness timeout.
+  // A retry of this version can resume immediately. Preserve both secrets.
+  if (resume && state.workerVersion === workerVersion) {
+    console.log('Resuming pairing with the existing Worker.')
   } else {
+    const existing = state.deployed || resume
+    if (existing) console.log('Updating the same Worker. Keeping the database, URL and secrets.')
     await publish(
       configuration(state),
-      state.deployed ? null : { SYNC_SECRET: state.token, OWNER_SECRET: state.owner }
+      existing ? null : { SYNC_SECRET: state.token, OWNER_SECRET: state.owner }
     )
   }
+  state.workerVersion = workerVersion
   state.deployed = true
   state.awaitingPair = true
   save(state)
@@ -329,6 +333,13 @@ function powershell(args, options) {
     options
   )
 }
+function showSetup(details) {
+  return powershell(['-File', 'scripts/cloud-connect.ps1'], {
+    input: JSON.stringify(details) + '\n',
+    capture: !!details.accounts
+  })
+}
+
 function desktop(phase, credentials) {
   powershell(
     ['-File', 'scripts/cloud-desktop.ps1', '-Phase', phase],
@@ -434,14 +445,7 @@ async function main() {
   desktop('Prepare')
   console.log('Checking your Tauris Cloudflare login...')
   const { accounts, token } = await signIn()
-  const account = await chooseAccount(accounts, prior?.account, async (prompt) => {
-    const reader = createInterface({ input: process.stdin, output: process.stdout })
-    try {
-      return await reader.question(prompt)
-    } finally {
-      reader.close()
-    }
-  })
+  const account = await chooseAccount(accounts, prior?.account, showSetup)
   const state = prior ?? initialState(account)
   if (!prior) stateFile(state)
   console.log('Setting up Tauris resources in Cloudflare account ' + account + ' ...')
@@ -452,12 +456,8 @@ async function main() {
     ready: waitForWorker,
     pair: (details) => desktop('Pair', details)
   })
-  console.log('\nTauris Cloud is ready. In ChatGPT Plugins choose + > Add custom MCP server.')
-  console.log('Name: Tauris Cloud     Authentication: OAuth (automatic registration)')
-  console.log('Server URL: ' + url)
-  console.log('One-time code for the Tauris consent page only (20 minutes): ' + code)
-  console.log('Never paste the code into chat. Rerun setup for another code.')
-  powershell(['-Command', "Start-Process 'https://chatgpt.com/plugins' -ErrorAction SilentlyContinue"])
+  console.log('Tauris Cloud is ready. Finish connecting in the setup window. Cloudflare runs independently.')
+  showSetup({ url, code })
 }
 
 if (import.meta.main ?? (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url))

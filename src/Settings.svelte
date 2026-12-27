@@ -47,6 +47,7 @@
   let prefs = $state<Settings>()
   const cloud = $derived(prefs?.cloud_status)
   let desktop = $state<{ autostart: boolean; notifications: boolean; chatgpt: boolean }>()
+  let showLocal = $state(false)
   let permission = $state(browserPermission())
   let backups = $state<string[]>([])
   let backupPath = $state('')
@@ -120,7 +121,7 @@
     }
   }
 
-  function save(patch: Pick<Settings, 'assistant'>) {
+  function save(patch: Pick<Settings, 'assistant'> | { cloud_sync: boolean }) {
     return run('saving', async () => {
       await call('set_preferences', patch)
       await refresh()
@@ -261,99 +262,29 @@
       <section><PhoneAccess /></section>
     {/if}
 
-    <section>
-      <div class="row">
-        <div class="description">
-          <h2><Cable size={16} /> <label for="assistant">MCP access</label></h2>
-          <p>
-            Assistants connected to this computer can search all projects, read pages and images, import
-            files, update deadlines, add research and discuss issues. Requested content can enter chat. Only
-            you can approve edits to existing documents and sheets or resolve issues.
-          </p>
-          {#if cloud?.configured}
-            <p>
-              Turning this off pauses local sync. ChatGPT can still read synced deadlines and queue changes
-              until you disable the Worker in Cloudflare.
-            </p>
-          {/if}
-        </div>
-        <button
-          class="toggle"
-          type="button"
-          id="assistant"
-          role="switch"
-          aria-label="MCP access"
-          aria-checked={prefs.assistant}
-          disabled={!!busy}
-          onclick={() => save({ assistant: !prefs?.assistant })}
-        ></button>
-      </div>
-      <div class="activity">
-        <span class={{ enabled: prefs.assistant }}>{prefs.assistant ? 'Enabled' : 'Disabled'}</span>
-        <span>
-          {prefs.last_call
-            ? 'Last request ' + dateFormat.format(new Date(prefs.last_call * 1000))
-            : 'No requests this session'}
-        </span>
-        <button
-          class="icon"
-          aria-label="Refresh last MCP request"
-          title="Refresh last MCP request"
-          onclick={refresh}
-        >
-          <RefreshCw size={13} />
-        </button>
-      </div>
-      {#if desktop?.chatgpt}
-        <ChatGPT
-          enabled={prefs.assistant}
-          autostart={desktop.autostart}
-          refreshDesktop={async () => {
-            desktop = await call('native_status')
-          }}
-        />
-      {/if}
-      <details>
-        <summary>
-          <ChevronDown size={15} />
-          {desktop?.chatgpt ? 'New plugin or local Codex setup' : 'Connect ChatGPT or Codex'}
-        </summary>
-        <ol>
-          {#if desktop?.chatgpt}
-            <li>
-              Create a private OpenAI tunnel and a restricted runtime key with Tunnels Read and Use. Connect
-              above.
-            </li>
-            <li>
-              In ChatGPT Plugins, add a custom MCP server using the same tunnel. Keep your existing plugin if
-              already connected.
-            </li>
-          {:else}
-            <li>
-              Run Tauris with MCP access enabled. Use the bundled <code>tauris-mcp</code> or build it from source.
-            </li>
-            <li>
-              Configure a private OpenAI Secure MCP Tunnel to launch the adapter over stdio. Add that tunnel
-              in ChatGPT Plugins and keep its client running.
-            </li>
-          {/if}
-          <li>
-            For local Codex, run <code>codex mcp add tauris -- /path/to/tauris-mcp</code> with the adapter path.
-          </li>
-        </ol>
-        <p>
-          Use a tunnel only you can access. Turn off MCP access to block requests to this computer. See <code>
-            docs/MCP.md
-          </code> for details.
-        </p>
-      </details>
-    </section>
-
     {#if cloud}
       <section aria-labelledby="cloud-title">
         <div class="description">
-          <h2 id="cloud-title"><Cloud size={16} /> Cloudflare sync</h2>
+          <h2 id="cloud-title"><Cloud size={16} /> Tauris Cloud</h2>
+          <p>
+            Use one ChatGPT plugin to check and update deadlines even when this computer is off. Tauris
+            applies queued changes when it reconnects. Files stay on this computer.
+          </p>
           {#if cloud.configured}
+            <div class="row login">
+              <label for="cloud-sync">Cloudflare sync on this computer</label>
+              <button
+                class="toggle"
+                type="button"
+                id="cloud-sync"
+                aria-label="Cloudflare sync on this computer"
+                role="switch"
+                aria-checked={cloud.enabled}
+                aria-describedby="cloud-help"
+                disabled={!!busy}
+                onclick={() => save({ cloud_sync: !cloud?.enabled })}
+              ></button>
+            </div>
             <div class="activity">
               <span role="status" class={{ enabled: cloud.enabled && !cloud.error }}>
                 {cloud.enabled ? (cloud.error ? 'Sync failed' : 'Enabled') : 'Paused on this computer'}
@@ -372,37 +303,95 @@
                 <RefreshCw size={13} />
               </button>
             </div>
-          {:else}
-            <p>Optional. Let ChatGPT check deadlines and queue changes while this computer is off.</p>
+            <p id="cloud-help">
+              Pausing stops this computer from syncing. ChatGPT can still read synced deadlines and queue
+              changes until you disable the Worker in Cloudflare.
+            </p>
           {/if}
           {#if cloud.error}<p role="alert" class="error">{cloud.error}</p>{/if}
-          <p>
-            Files stay on this computer. Sync sends deadline titles, project names, schedules, reminders,
-            status, priority and revision numbers to Cloudflare. Queued requests include proposed text.
-          </p>
         </div>
-        <details>
-          <summary><ChevronDown size={15} /> Set up Cloudflare sync</summary>
-          <p>
-            On Windows, quit Tauris and run <code>Setup Tauris Cloud.cmd</code> from the extracted project. Sign
-            in to Cloudflare, then use the displayed URL and one-time code to connect ChatGPT.
-          </p>
-          <p>For manual setup, follow these steps.</p>
+        <details open={!cloud.configured}>
+          <summary><ChevronDown size={15} /> Connect ChatGPT to Tauris Cloud</summary>
           <ol>
-            <li>Deploy your private Worker and D1 database following <code>docs/cloud.md</code>.</li>
             <li>
-              Set <code>TAURIS_CLOUD_URL</code> to the Worker origin and <code>TAURIS_CLOUD_TOKEN</code> to your
-              sync secret in the app’s environment. Keep the token out of chat.
+              On Windows, save your work, quit Tauris from the tray and double-click
+              <code>Setup Tauris Cloud.cmd</code> in the extracted project. Sign in to Cloudflare if prompted.
             </li>
             <li>
-              If you use a custom <code>TAURIS_DATA_DIR</code>, set <code>TAURIS_CLOUD_WORKSPACE</code> to the same
-              absolute path.
+              In ChatGPT Plugins, add a custom MCP server using the displayed HTTPS URL ending in
+              <code>/mcp</code>. Choose OAuth with automatic registration.
             </li>
-            <li>Quit and restart Tauris, then turn on MCP access.</li>
+            <li>
+              Enter the one-time code only on the Tauris consent page. After setup, you can close the window.
+              No tunnel or terminal needs to stay open.
+            </li>
           </ol>
+        </details>
+        <details>
+          <summary><ChevronDown size={15} /> What syncs to Cloudflare?</summary>
+          <p>
+            Tauris sends deadline titles, project names, schedules, reminders, status, priority, IDs and
+            revision numbers. Queued requests include proposed text until acknowledged. Documents, spreadsheet
+            contents, attachments and notifications stay local. See <code>docs/cloud.md</code> for details.
+          </p>
         </details>
       </section>
     {/if}
+
+    <section>
+      <details bind:open={showLocal}>
+        <summary id="local-access">
+          <ChevronDown size={15} /> Advanced · Local MCP access {prefs.assistant ? '(enabled)' : ''}
+        </summary>
+        <div class="row">
+          <div class="description">
+            <h2><Cable size={16} /> <label for="assistant">Local MCP access</label></h2>
+            <p>
+              Optional for local clients and the OpenAI tunnel. Tauris Cloud works with this off. Enabling it
+              lets connected assistants read projects, pages and images, import files, update deadlines and
+              add research. Requested content can enter chat. Only you can approve edits to existing documents
+              and sheets or resolve issues.
+            </p>
+          </div>
+          <button
+            class="toggle"
+            type="button"
+            id="assistant"
+            aria-label="Local MCP access"
+            role="switch"
+            aria-checked={prefs.assistant}
+            disabled={!!busy}
+            onclick={() => save({ assistant: !prefs?.assistant })}
+          ></button>
+        </div>
+        <div class="activity">
+          <span class={{ enabled: prefs.assistant }}>{prefs.assistant ? 'Enabled' : 'Disabled'}</span>
+          <span>
+            {prefs.last_call
+              ? 'Last request ' + dateFormat.format(new Date(prefs.last_call * 1000))
+              : 'No requests this session'}
+          </span>
+          <button
+            class="icon"
+            aria-label="Refresh last MCP request"
+            title="Refresh last MCP request"
+            onclick={refresh}
+          >
+            <RefreshCw size={13} />
+          </button>
+        </div>
+        {#if showLocal && desktop?.chatgpt}
+          <ChatGPT
+            enabled={prefs.assistant}
+            autostart={desktop.autostart}
+            refreshDesktop={async () => {
+              desktop = await call('native_status')
+            }}
+          />
+        {/if}
+        <p>For private tunnel and local Codex setup, see <code>docs/MCP.md</code>.</p>
+      </details>
+    </section>
 
     <section>
       <div class="row">
@@ -467,7 +456,8 @@
   <h2 id="restore-heading">Restore this workspace?</h2>
   <p>
     Replace current data with <strong>{describeBackup(chosen)}</strong>. Tauris will save a backup of the
-    current workspace first, turn off MCP access and reload.
+    current workspace first, pause desktop sync, turn off local MCP access and reload. The cloud plugin stays
+    available.
   </p>
   <code>{chosen}</code>
   <footer>

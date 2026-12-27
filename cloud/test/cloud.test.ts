@@ -22,6 +22,7 @@ const create = {
   due_local: '2027-04-05',
   timezone: 'Asia/Ho_Chi_Minh'
 }
+const synced = { ...item, sync_status: 'synced' }
 
 beforeEach(async () => {
   await env.DB.exec('DELETE FROM workspace; DELETE FROM operations; DELETE FROM deadlines;')
@@ -87,7 +88,7 @@ it('requires desktop credentials and a single bound workspace, rejecting files o
     ).status
   ).toBe(409)
   expect(await exchange({})).toHaveLength(1)
-  expect(await call('get_deadline', { id: item.id })).toEqual(item)
+  expect(await call('get_deadline', { id: item.id })).toEqual(synced)
 })
 
 it('serves only supported tools and refreshes changed or removed metadata', async () => {
@@ -103,16 +104,87 @@ it('serves only supported tools and refreshes changed or removed metadata', asyn
   ])
   const second = { ...item, id: crypto.randomUUID(), status: 'completed', due_local: '2027-04-01' }
   await exchange({ deadlines: [second, item] })
-  expect(await call('list_deadlines', { limit: 1 })).toEqual({ items: [item], next_offset: 1 })
+  expect(await call('list_deadlines', { limit: 1 })).toEqual({ items: [synced], next_offset: 1 })
   expect(
     (await call('list_deadlines', { from: '2027-04-01', status: 'completed', project: 'Study' })).items
-  ).toEqual([second])
-  expect((await call('list_deadlines', { to: '2027-03-30' })).items).toEqual([item])
+  ).toEqual([{ ...second, sync_status: 'synced' }])
+  expect((await call('list_deadlines', { to: '2027-03-30' })).items).toEqual([synced])
   await exchange({ deadlines: [{ ...second, revision: 2 }] })
   await call('get_deadline', { id: item.id }, true)
   expect((await call('get_deadline', { id: second.id })).revision).toBe(2)
   await exchange({ deadlines: [] })
   expect((await call('list_deadlines')).items).toEqual([])
+})
+
+it('shows queued deadlines immediately, pages them with synced items and resolves IDs after sync', async () => {
+  await exchange({ deadlines: [item] })
+  // The caller might supply an operation ID that is already a *different* deadline UUID.
+  const early = { ...create, operation_id: item.id, due_local: '2027-03-01', project: 'Study' }
+  const { deadline_id } = await call('create_deadline', early)
+  expect(deadline_id).toBe('pending:' + early.operation_id)
+  expect((await call('create_deadline', early)).deadline_id).toBe(deadline_id)
+  const late = await call('create_deadline', create)
+  const queued = await call('get_deadline', { id: deadline_id })
+  expect(queued).toEqual({
+    ...early,
+    priority: 'normal',
+    id: deadline_id,
+    status: 'open',
+    sync_status: 'pending'
+  })
+  expect(await call('get_deadline', { id: item.id })).toEqual(synced)
+  expect(await call('list_deadlines', { limit: 1 })).toEqual({ items: [queued], next_offset: 1 })
+  expect(await call('list_deadlines', { offset: 1, limit: 1 })).toEqual({ items: [synced], next_offset: 2 })
+  expect(await call('list_deadlines', { offset: 2, limit: 1 })).toEqual({
+    items: [await call('get_deadline', { id: late.deadline_id })],
+    next_offset: null
+  })
+  expect((await call('list_deadlines', { project: 'Personal' })).items).toMatchObject([
+    { id: late.deadline_id }
+  ])
+  expect((await call('list_deadlines', { project: 'study', to: early.due_local })).items).toEqual([queued])
+  await call('create_sheet', { operation_id: crypto.randomUUID(), deadline_id, title: 'Budget' }, true)
+  await call(
+    'update_deadline',
+    { operation_id: crypto.randomUUID(), id: deadline_id, revision: 1, status: 'completed' },
+    true
+  )
+  const saved = { ...item, id: crypto.randomUUID(), title: early.title, due_local: early.due_local }
+  await exchange({
+    deadlines: [item, saved],
+    receipts: [
+      { operation_id: early.operation_id, status: 'applied', id: saved.id },
+      { operation_id: create.operation_id, status: 'conflict' }
+    ]
+  })
+  const resolved = { ...saved, sync_status: 'synced' }
+  expect(await call('get_deadline', { id: deadline_id })).toEqual(resolved)
+  expect((await call('create_deadline', early)).deadline_id).toBe(saved.id)
+  expect((await call('list_deadlines')).items).toEqual([resolved, synced])
+  await call('get_deadline', { id: late.deadline_id }, true)
+})
+
+it('shows a pending completion once, respects newer revisions and excludes draft text', async () => {
+  await exchange({ deadlines: [item] })
+  const operation_id = crypto.randomUUID()
+  const complete = { operation_id, id: item.id, status: 'completed', revision: 1 }
+  await call('propose_document_edit', {
+    operation_id: crypto.randomUUID(),
+    document_id: item.id,
+    revision: 3,
+    text: 'private suggestion'
+  })
+  await call('update_deadline', complete)
+  await call('update_deadline', complete)
+  await call('update_deadline', { ...complete, operation_id: crypto.randomUUID() }, true)
+  const pending = { ...item, operation_id, status: 'completed', sync_status: 'pending' }
+  expect((await call('list_deadlines', { status: 'open' })).items).toEqual([])
+  expect((await call('list_deadlines', { status: 'completed' })).items).toEqual([pending])
+  expect(await call('get_deadline', { id: item.id })).toEqual(pending)
+  await exchange({ deadlines: [{ ...item, revision: 2 }] })
+  expect((await call('list_deadlines')).items).toEqual([{ ...synced, revision: 2 }])
+  await exchange({ receipts: [{ operation_id, status: 'conflict' }] })
+  expect((await call('get_deadline', { id: item.id })).status).toBe('open')
 })
 
 it('queues with stable operation IDs, validates revisions, and scrubs text on receipt', async () => {
@@ -153,6 +225,7 @@ it('queues with stable operation IDs, validates revisions, and scrubs text on re
   const body = { receipts, deadlines: [{ ...item, status: 'completed', revision: 2 }] }
   expect(await exchange(body)).toEqual([])
   expect(await exchange(body)).toEqual([])
+  expect((await call('list_deadlines')).items).toEqual([{ ...synced, status: 'completed', revision: 2 }])
   expect((await call('update_deadline', complete)).status).toBe('applied')
   expect((await call('list_operations', { status: 'conflict' })).items).toHaveLength(1)
   expect(await env.DB.prepare('SELECT count(*) AS n FROM operations WHERE args IS NOT NULL').first('n')).toBe(
@@ -181,6 +254,14 @@ it('accepts 5000 deadline headers and rejects overflow without replacing the sna
   await exchange({ deadlines })
   expect((await poll({ deadlines: [item, ...deadlines] })).status).toBe(400)
   expect(await env.DB.prepare('SELECT count(*) AS n FROM deadlines').first('n')).toBe(5000)
+  // Exercise the bounded join even when all 500 pending changes target revision 1.
+  await env.DB.prepare(
+    `INSERT INTO operations(operation_id,action,fingerprint,args,queued_at)
+     SELECT id, 'update_deadline','test',json_object('operation_id',id,'id',id,'revision',1,'status','completed'),'test'
+     FROM deadlines LIMIT 500`
+  ).run()
+  expect((await call('list_deadlines', { status: 'completed', offset: 499 })).items).toHaveLength(1)
+  expect((await call('list_deadlines', { status: 'open', offset: 4499 })).items).toHaveLength(1)
   await exchange({ deadlines: [item] })
   expect(await env.DB.prepare('SELECT count(*) AS n FROM deadlines').first('n')).toBe(1)
 }, 15000)

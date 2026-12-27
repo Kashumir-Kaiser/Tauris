@@ -10,7 +10,8 @@ $state = Join-Path $env:LOCALAPPDATA 'TaurisCloud'
 $pairing = Join-Path $state 'desktop.bin'
 $binding = Join-Path $env:LOCALAPPDATA 'TaurisData\cloud-binding.json'
 $report = Join-Path $state 'desktop-status.json'
-$protocol = 'tauris-cloud-desktop-dpapi-v1'
+$protocol = 'tauris-cloud-independent-v2'
+$legacyProtocol = 'tauris-cloud-desktop-dpapi-v1'
 
 function Test-Compatible([string]$Path) {
     # The first compatible build and the preceding release have the same
@@ -69,7 +70,7 @@ function Install-Compilers {
 function Prepare-Desktop {
     $app = Get-Desktop
     if (Test-Compatible $exe) {
-        Write-Host 'The installed Tauris supports encrypted cloud pairing.'
+        Write-Host 'The installed Tauris supports independent cloud sync.'
         return
     }
     if ($app) { throw 'Quit the running copy of Tauris from the tray before upgrading.' }
@@ -112,7 +113,7 @@ function Save-Pairing {
         try {
             $bytes = [Security.Cryptography.ProtectedData]::Unprotect([IO.File]::ReadAllBytes($pairing), $null, $scope)
             $saved = [Text.Encoding]::UTF8.GetString($bytes) | ConvertFrom-Json
-            if ($saved.protocol -cne $protocol -or $saved.url -cne $request.url -or $saved.token -cne $request.token) {
+            if ($saved.protocol -cnotin @($legacyProtocol, $protocol) -or $saved.url -cne $request.url -or $saved.token -cne $request.token) {
                 throw 'Different pairing'
             }
         } catch { throw 'The existing encrypted desktop pairing differs. It was left unchanged.' }
@@ -146,12 +147,12 @@ function Start-PairedDesktop {
             $status = Get-Content -LiteralPath $report -Raw | ConvertFrom-Json
             if ($status.pid -eq $app.Id) {
                 if ($status.state -eq 'connected') { Write-Host 'Desktop sync verified.'; return }
-                if ($status.state -eq 'paused') { throw 'Tauris sync is paused. Review Settings and enable MCP access to resume.' }
+                if ($status.state -eq 'paused') { throw 'Sync is paused. To resume, enable Cloudflare sync under Settings > Tauris Cloud and rerun setup.' }
             }
         }
         Start-Sleep -Milliseconds 500
     }
-    throw 'No successful sync yet. Check Settings > Cloudflare sync, then rerun setup.'
+    throw 'No successful sync yet. Check Settings > Tauris Cloud, then rerun setup.'
 }
 
 try {

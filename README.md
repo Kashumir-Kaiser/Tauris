@@ -6,9 +6,17 @@ Tauris is a local workspace for deadlines, documents, spreadsheets and research.
 
 [Download Tauris for Windows](https://github.com/Kashumir-Kaiser/Tauris/releases/latest/download/Tauris-Setup-x64.exe) · [Releases and checksums](https://github.com/Kashumir-Kaiser/Tauris/releases)
 
-Double-click **Tauris-Setup-x64.exe** once, then open **Tauris** from Start or the desktop. The installer is unsigned and may show a SmartScreen warning. It downloads WebView2 if needed. Closing the window keeps reminders and any enabled MCP connection running in the tray. Choose **Quit Tauris** to stop it.
+Double-click **Tauris-Setup-x64.exe** once, then open **Tauris** from Start or the desktop. The installer is unsigned and may show a SmartScreen warning. It downloads WebView2 if needed. Closing the window keeps reminders and sync running in the tray. **Quit Tauris** stops desktop activity. The Cloudflare endpoint stays available.
 
 To upgrade, [back up your workspace](docs/windows.md#protect-your-work) and quit Tauris first.
+
+## Connect ChatGPT once
+
+**Use Tauris Cloud with the PC on or off.** [Download the project ZIP](https://github.com/Kashumir-Kaiser/Tauris/archive/refs/heads/main.zip), extract it, quit Tauris from the tray and double-click **Setup Tauris Cloud.cmd**. Sign in to Cloudflare if prompted. In ChatGPT Plugins, use the displayed HTTPS URL, OAuth and the one-time setup code. [Windows setup and troubleshooting](docs/cloud.md#windows-quick-setup)
+
+Use **@Tauris Cloud** every time. You can close setup and shut down the PC. No terminal, tunnel or second plugin is required. New deadlines and completions appear as pending immediately. Tauris syncs them in the background when you sign in. Existing files and Windows alerts stay on your PC.
+
+If you previously connected ChatGPT by tunnel, switch to the HTTPS plugin. Setup turns off local MCP access. [Optional local adapter for Codex and live file access](docs/MCP.md#windows-setup)
 
 ## Android companion
 
@@ -52,16 +60,6 @@ Open a filing beside a [research notebook](docs/guide.md#books-lectures-and-save
 | `./tauris.sh help` | Show all commands |
 
 The full test suite needs Python 3. Desktop builds need [Tauri’s platform dependencies](https://v2.tauri.app/start/prerequisites/).
-
-## ChatGPT and Codex
-
-**Use ChatGPT while your PC is off.** Extract the [main ZIP](https://github.com/Kashumir-Kaiser/Tauris/archive/refs/heads/main.zip), quit Tauris and double-click **Setup Tauris Cloud.cmd**. Sign in to Cloudflare and add the private ChatGPT plugin using the URL and one-time code shown. [Windows setup and troubleshooting](docs/cloud.md#windows-quick-setup)
-
-Cloud sync shares deadline metadata and queues changes. Existing files and notifications stay local. Use the tunnel below for live file access.
-
-On Windows, turn on **Settings → MCP access** and choose **Connect ChatGPT**. Save your tunnel key once in the Windows prompt and leave sign-in startup enabled. Tauris reconnects from the tray.
-
-Follow the [MCP setup guide](docs/MCP.md) to share a focused issue, look up a page or slide and check calculations from chat. You approve changes to existing sheets and drafts in Tauris. MCP access is off by default.
 
 [User guide and backups](docs/guide.md) · [MIT License](LICENSE)
 

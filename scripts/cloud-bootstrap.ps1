@@ -62,8 +62,9 @@ try {
 
     Write-Host 'Tauris Cloud setup'
     Write-Host 'Quit any running copy of Tauris from the system tray. Save your work first.'
-    Write-Host 'Setup installs the required tools, deploys a private Worker and pairs Tauris.'
-    Write-Host 'This enables MCP access and syncs deadline metadata. Documents and files stay local.'
+    Write-Host 'Use one HTTPS plugin with the PC on or off. No tunnel or ongoing terminal is needed.'
+    Write-Host 'Initial setup turns off local MCP and enables background sync at sign-in.'
+    Write-Host 'Cloudflare receives deadline metadata and queued requests. Existing files stay local.'
     $node = Get-TaurisNode $cache
     $bin = Split-Path -Parent $node
     $env:PATH = "$bin;$env:PATH"

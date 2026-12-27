@@ -6,7 +6,9 @@ test('preferences persist and restoring a snapshot always disables assistant acc
   await page.goto('/')
   const settings = page.locator('nav').getByRole('button', { name: 'Settings', exact: true })
   await settings.click()
-  const mcp = page.getByRole('switch', { name: 'MCP access' })
+  const local = page.locator('#local-access')
+  await local.click()
+  const mcp = page.getByRole('switch', { name: 'Local MCP access' })
   const dark = page.getByRole('button', { name: 'Dark', exact: true })
   const light = page.getByRole('button', { name: 'Light', exact: true })
   await dark.click()
@@ -15,6 +17,7 @@ test('preferences persist and restoring a snapshot always disables assistant acc
   await expect(mcp).toBeChecked()
   await page.reload()
   await settings.click()
+  await local.click()
   await expect(mcp).toBeChecked()
   await expect(dark).toHaveAttribute('aria-pressed', 'true')
 
@@ -35,6 +38,7 @@ test('preferences persist and restoring a snapshot always disables assistant acc
     dialog.getByRole('button', { name: 'Restore backup' }).click()
   ])
   await settings.click()
+  await local.click()
   await expect(mcp).not.toBeChecked()
   await expect(dark).toHaveAttribute('aria-pressed', 'true')
   await page.locator('summary').filter({ hasText: 'Restore points' }).click()
@@ -52,36 +56,54 @@ test('cloud sync distinguishes local pause from remote access and reports the la
     last_sync: null,
     error: null
   }
+  const changes: boolean[] = []
   await page.route('**/api', async (route) => {
-    if (!cloud.configured || route.request().postDataJSON().action !== 'get_settings') return route.continue()
+    const { action, args } = route.request().postDataJSON()
+    if (action === 'set_preferences') {
+      expect(args).not.toHaveProperty('assistant')
+      changes.push(args.cloud_sync)
+      cloud = { ...cloud, enabled: args.cloud_sync }
+      return route.fulfill({ json: { result: true } })
+    }
+    if (action !== 'get_settings') return route.continue()
     const response = await route.fetch()
     const data = await response.json()
     data.result.cloud_status = cloud
-    data.result.assistant = cloud.enabled
+    data.result.assistant = false
     await route.fulfill({ response, json: data })
   })
   await page.goto('/')
-  await page.locator('nav').getByRole('button', { name: 'Settings', exact: true }).click()
-  const region = page.getByRole('region', { name: 'Cloudflare sync' })
-  await expect(region.getByText(/^Optional\./)).toBeVisible()
+  const settings = page.locator('nav').getByRole('button', { name: 'Settings', exact: true })
+  await settings.click()
+  const region = page.getByRole('region', { name: 'Tauris Cloud' })
   await expect(region.getByText(/Files stay on this computer/)).toBeVisible()
-  await region.locator('summary').click()
   await expect(region.getByText('Setup Tauris Cloud.cmd', { exact: true })).toBeVisible()
-  await expect(region.getByText('TAURIS_CLOUD_URL', { exact: true })).toBeVisible()
+  await expect(region.getByText(/HTTPS URL/)).toContainText('OAuth')
   await expect(region.locator('input')).toHaveCount(0)
+  await expect(page.getByRole('switch', { name: 'Local MCP access' })).toBeHidden()
+  await expect(region.getByRole('switch')).toHaveCount(0)
+  await region.locator('summary').filter({ hasText: 'What syncs' }).click()
+  await expect(region.getByText(/Queued requests include proposed text/)).toBeVisible()
 
   cloud = { ...cloud, configured: true }
-  await page.getByRole('button', { name: 'Refresh last MCP request' }).click()
+  await page.reload()
+  await settings.click()
+  const sync = region.getByRole('switch', { name: 'Cloudflare sync' })
+  await expect(sync).not.toBeChecked()
   await expect(region.getByRole('status')).toHaveText('Paused on this computer')
-  await expect(page.getByText(/ChatGPT can still read synced deadlines/)).toBeVisible()
-  const refresh = region.getByRole('button', { name: 'Refresh sync status' })
-  cloud = { ...cloud, enabled: true, last_sync: 1700000000 }
-  await refresh.click()
+  await expect(region.getByText(/ChatGPT can still read synced deadlines/)).toBeVisible()
+  cloud = { ...cloud, last_sync: 1700000000 }
+  await sync.click()
+  await expect(sync).toBeChecked()
   await expect(region.getByRole('status')).toHaveText('Enabled')
   await expect(region.getByText(/^Last sync/)).toContainText('2023')
   cloud = { ...cloud, error: 'Could not reach the Worker.' }
-  await refresh.click()
+  await region.getByRole('button', { name: 'Refresh sync status' }).click()
   await expect(region.getByRole('status')).toHaveText('Sync failed')
   await expect(region.getByRole('alert')).toHaveText(cloud.error!)
   await expect(region.getByText(/^Last sync/)).toContainText('2023')
+  await sync.click()
+  await expect(sync).not.toBeChecked()
+  await expect(region.getByRole('status')).toHaveText('Paused on this computer')
+  expect(changes).toEqual([true, false])
 })

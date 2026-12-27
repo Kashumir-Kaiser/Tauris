@@ -68,11 +68,12 @@ pub(super) fn load(store: &Store) -> Result<Option<(Config, PathBuf)>> {
     File::open(path)?.take(8193).read_to_end(&mut bytes)?;
     let pairing = unprotect(bytes)?;
     // Keep the setup compatibility marker contiguous in optimized builds.
-    let protocol = std::hint::black_box("tauris-cloud-desktop-dpapi-v1");
-    ensure!(pairing.protocol == protocol, "Wrong setup version");
+    let legacy = std::hint::black_box("tauris-cloud-desktop-dpapi-v1");
+    let current = std::hint::black_box("tauris-cloud-independent-v2");
+    ensure!(
+        pairing.protocol == legacy || pairing.protocol == current,
+        "Wrong setup version"
+    );
     let config = Config::new(&pairing.url, pairing.token).context("Invalid pairing")?;
-    if env::var("TAURIS_CLOUD_ENROLL").as_deref() == Ok("1") {
-        enroll_once(store)?;
-    }
     Ok(Some((config, dir.join("desktop-status.json"))))
 }

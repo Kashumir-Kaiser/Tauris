@@ -1,6 +1,10 @@
 # Connect Tauris to ChatGPT or Codex
 
-**While your PC is off**, [set up Tauris Cloud](cloud.md) to check the last synced schedule and queue deadline changes, blank sheets and draft suggestions. Files and notifications stay local. The tunnel instructions below cover live access to a running computer.
+**For one ChatGPT connection whether the PC is on or off, [set up Tauris Cloud](cloud.md#windows-quick-setup).** Use its HTTPS URL and OAuth. You can skip the rest of this page.
+
+## Optional local access
+
+The following setup is only for local clients or live file access while the desktop is running. Enabling these controls is separate from cloud sync.
 
 The local app owns scheduling, writing and storage. A separate `tauris-mcp` executable speaks MCP over standard input and output. It forwards a limited set of commands to the running app using a per-launch credential on loopback. No inbound internet port is required.
 
@@ -9,7 +13,7 @@ The local app owns scheduling, writing and storage. A separate `tauris-mcp` exec
 The [Windows installer](windows.md) includes OpenAI’s tunnel runtime. Use a private tunnel that only you can access. If your current ChatGPT plugin already works, keep it and its tunnel ID.
 
 1. Stop the old tunnel once with **Ctrl+C** in its PowerShell window. Quit any separate tunnel launcher. Tauris leaves other processes alone.
-2. Open **Settings → MCP access**, turn access on and select **Connect ChatGPT**. Check the suggested ID from your `tauris.yaml` profile or paste your tunnel ID. Only the ID is imported. Custom commands, keys and server addresses from a profile are ignored.
+2. Open **Settings → Advanced · Local MCP access**, turn local access on and select **Connect tunnel**. Check the suggested ID from your `tauris.yaml` profile or paste your tunnel ID. Only the ID is imported. Custom commands, keys and server addresses from a profile are ignored.
 3. Leave **Start Tauris in the tray at Windows sign-in** checked for automatic startup. Select **Enter key in Windows**. Paste the restricted runtime key in the Windows dialog’s password field. Never type your Windows password or paste the key into chat.
 4. **Test connection** checks the runtime’s readiness and successful communication with OpenAI. The first poll can take a minute. Ask your existing ChatGPT plugin to list projects to check the complete connection. **Last request** shows local MCP activity from any client.
 

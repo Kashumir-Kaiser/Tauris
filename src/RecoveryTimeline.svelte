@@ -201,7 +201,7 @@
         <strong>Entire workspace</strong><small>
           {emergency
             ? 'Keep the damaged files and restore this copy.'
-            : 'Make a safety copy, turn off MCP and reload.'}
+            : 'Make a safety copy, pause sync, turn off local MCP and reload.'}
         </small>
       </span>
       <button class="secondary" disabled={!!busy} onclick={() => confirm()}>Restore workspace</button>
@@ -394,7 +394,7 @@
     <p>
       {emergency
         ? 'Tauris will keep the damaged database in a separate folder. Restart after recovery.'
-        : 'Later changes will be replaced. Tauris will keep a safety snapshot of the current workspace and turn off MCP.'}
+        : 'Later changes will be replaced. Tauris will keep a safety snapshot of the current workspace, pause desktop sync and turn off local MCP. Cloud access stays available.'}
     </p>
   {/if}
   {#if preview}<p>{when(preview.point)}</p>{/if}

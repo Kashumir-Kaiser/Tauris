@@ -248,7 +248,7 @@
         {#if !initialized}
           <section>
             <div class="section-title"><h2>Quick actions</h2></div>
-            {#each [{ name: 'Create a project', text: 'Organize related drafts, sources and deadlines', icon: FolderPlus, select: project }, { name: 'Connect ChatGPT', text: 'Set up MCP access in Settings', icon: MessageSquareText, select: settings }] as action}
+            {#each [{ name: 'Create a project', text: 'Organize related drafts, sources and deadlines', icon: FolderPlus, select: project }, { name: 'Connect ChatGPT', text: 'Set up Tauris Cloud in Settings', icon: MessageSquareText, select: settings }] as action}
               <button class="quick" onclick={action.select}>
                 <action.icon size={16} />
                 <span>

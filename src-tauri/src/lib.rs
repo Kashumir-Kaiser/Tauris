@@ -58,6 +58,8 @@ pub struct Store {
     recovery_only: Option<String>,
     recovery_error: Mutex<Option<String>>,
     pub(crate) assistant_enabled: std::sync::atomic::AtomicBool,
+    cloud_enabled: std::sync::atomic::AtomicBool,
+    pending_bridge: Mutex<Option<std::sync::Weak<Store>>>,
     last_call: std::sync::atomic::AtomicI64,
     cloud: Mutex<cloud::Status>,
 }
@@ -262,6 +264,7 @@ impl Store {
         journal::init(&db)?;
         journal::ensure_base(dir, &db)?;
         let enabled = setting(&db, "assistant")? == true;
+        let cloud_enabled = setting(&db, "cloud_sync")? == true;
         let reader = Connection::open_with_flags(
             dir.join("tauris.db"),
             rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
@@ -276,6 +279,8 @@ impl Store {
             recovery_only: None,
             recovery_error: Mutex::new(None),
             assistant_enabled: enabled.into(),
+            cloud_enabled: cloud_enabled.into(),
+            pending_bridge: Mutex::default(),
             last_call: 0.into(),
             cloud: Mutex::default(),
         })
@@ -295,6 +300,10 @@ impl Store {
     pub fn assistant_enabled(&self) -> bool {
         self.assistant_enabled
             .load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    fn cloud_enabled(&self) -> bool {
+        self.cloud_enabled.load(std::sync::atomic::Ordering::SeqCst)
     }
 
     pub fn subscribe(&self) -> broadcast::Receiver<Value> {
@@ -361,10 +370,17 @@ impl Store {
             self.read_lock()?
         };
         if actor == "assistant" {
-            ensure!(
-                self.assistant_enabled.load(SeqCst),
-                "Enable MCP access in Tauris settings first"
-            );
+            // Only cloud::Operation::apply can supply a cloud epoch, after
+            // checking its narrow list of actions, arguments and target IDs.
+            // No caller-supplied JSON field grants a local client this access.
+            if cloud_epoch.is_some() {
+                ensure!(self.cloud_enabled(), "Cloud sync is paused");
+            } else {
+                ensure!(
+                    self.assistant_enabled(),
+                    "Enable local MCP access in Tauris settings first"
+                );
+            }
             ensure!(
                 ASSISTANT.contains(&action),
                 "Tool not available to the assistant"
@@ -378,7 +394,9 @@ impl Store {
                     || (args["status"] != "trashed" && args["status"] != "archived"),
                 "This action requires the desktop app"
             );
-            self.last_call.store(Utc::now().timestamp(), SeqCst);
+            if cloud_epoch.is_none() {
+                self.last_call.store(Utc::now().timestamp(), SeqCst);
+            }
         } else {
             ensure!(actor == "user", "Invalid actor");
         }
@@ -481,11 +499,16 @@ impl Store {
                         [json!(theme).to_string()],
                     )?;
                 }
-                if let Some(enabled) = args["assistant"].as_bool() {
-                    tx.execute(
-                        "INSERT OR REPLACE INTO settings VALUES('assistant',?)",
-                        [json!(enabled).to_string()],
-                    )?;
+                if args["assistant"] == true {
+                    bridge::start_pending(self)?;
+                }
+                for key in ["assistant", "cloud_sync"] {
+                    if let Some(enabled) = args[key].as_bool() {
+                        tx.execute(
+                            "INSERT OR REPLACE INTO settings VALUES(?,?)",
+                            [key, &enabled.to_string()],
+                        )?;
+                    }
                 }
                 json!({})
             }
@@ -681,6 +704,9 @@ impl Store {
             if action == "set_preferences" {
                 if let Some(enabled) = args["assistant"].as_bool() {
                     self.assistant_enabled.store(enabled, SeqCst);
+                }
+                if let Some(enabled) = args["cloud_sync"].as_bool() {
+                    self.cloud_enabled.store(enabled, SeqCst);
                 }
             }
             if notify {

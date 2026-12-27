@@ -18,7 +18,10 @@
     <h1><History size={22} /> Workspace recovery</h1>
     {#if preserved}
       <h2>Recovery complete</h2>
-      <p>Restart Tauris to open the recovered workspace. MCP access is off.</p>
+      <p>
+        Restart Tauris to open the recovered workspace. Local MCP access and desktop sync are off. The cloud
+        plugin stays available.
+      </p>
       <p>The previous database files are saved in <code>{preserved}</code>.</p>
       {#if native}
         <button class="primary" onclick={() => call('quit_app')}>Quit Tauris</button>
@@ -26,7 +29,7 @@
         <p>Stop the browser server and start it again.</p>
       {/if}
     {:else if info}
-      <p>Tauris paused editing, reminders and MCP to protect your data.</p>
+      <p>Tauris paused editing, reminders, local MCP access and desktop sync to protect your data.</p>
       <p role="alert">{info.error}</p>
       <p>Choose a point in time or verify a backup before restoring. The original files will be kept.</p>
       <Recovery emergency={true} backups={info.backups} restored={(path) => (preserved = path)} />

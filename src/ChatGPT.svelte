@@ -14,7 +14,7 @@
 
   const messages = {
     unconfigured: 'Use your existing private OpenAI tunnel and ChatGPT plugin.',
-    disabled: 'Paused. Turn on MCP access to reconnect.',
+    disabled: 'Paused. Turn on local MCP access to reconnect.',
     connecting: 'Connecting. The first successful check can take a minute.',
     connected: 'Connected to OpenAI. Ask ChatGPT for your project names to test the plugin.',
     offline: 'OpenAI is unreachable. Tauris will retry automatically.',
@@ -96,7 +96,7 @@
 
 <div class="connection">
   <div class="heading">
-    <h3>ChatGPT</h3>
+    <h3>OpenAI tunnel</h3>
     {#if status?.tunnel_id}
       <code>{status.tunnel_id}</code>
     {:else if !setup && enabled}
@@ -109,13 +109,13 @@
           void check(true)
         }}
       >
-        Connect ChatGPT
+        Connect tunnel
       </button>
     {/if}
   </div>
   <p role="status" class={{ online: enabled && status?.state === 'connected' }}>
     {#if !enabled}
-      Turn on MCP access to {status?.tunnel_id ? 'resume' : 'connect'} ChatGPT.
+      Turn on local MCP access to {status?.tunnel_id ? 'resume' : 'connect'} the tunnel.
     {:else if status}
       {messages[status.state]}
     {:else}
@@ -195,7 +195,7 @@
 </div>
 
 <dialog bind:this={confirmation} aria-labelledby="disconnect-title">
-  <h3 id="disconnect-title">Disconnect ChatGPT?</h3>
+  <h3 id="disconnect-title">Disconnect tunnel?</h3>
   <p>
     This stops the tunnel and removes its saved key from Windows. Your OpenAI plugin, local MCP access and
     sign-in preference stay unchanged.

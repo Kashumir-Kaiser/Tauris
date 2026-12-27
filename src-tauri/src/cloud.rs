@@ -19,14 +19,14 @@ const RESTORED: &str =
 
 #[derive(Default)]
 pub(super) struct Status {
-    configured: bool,
+    pub(super) configured: bool,
     last_sync: Option<i64>,
     error: Option<&'static str>,
 }
 
 pub(super) fn status(store: &Store) -> Value {
     let s = store.cloud.lock().unwrap();
-    json!({"configured":s.configured, "enabled":s.configured && store.assistant_enabled(),
+    json!({"configured":s.configured, "enabled":s.configured && store.cloud_enabled(),
            "last_sync":s.last_sync, "error":s.error})
 }
 
@@ -86,7 +86,7 @@ impl Config {
     }
 }
 
-pub(super) fn start(store: Arc<Store>) {
+pub(super) fn start(store: Arc<Store>) -> bool {
     // A user-wide variable must never silently enroll test or alternate workspaces.
     let target = env::var_os("TAURIS_CLOUD_WORKSPACE").map(PathBuf::from);
     if target
@@ -94,31 +94,36 @@ pub(super) fn start(store: Arc<Store>) {
         .is_some_and(|p| !p.is_absolute() || *p != store.dir)
         || (target.is_none() && env::var_os("TAURIS_DATA_DIR").is_some())
     {
-        return;
+        return false;
     }
     let (url, token) = (env::var("TAURIS_CLOUD_URL"), env::var("TAURIS_CLOUD_TOKEN"));
     let (config, report) = if url.is_err() && token.is_err() {
         #[cfg(not(windows))]
-        return;
+        return false;
         #[cfg(windows)]
         match windows::load(&store) {
             Ok(Some((config, path))) => (config, Some(path)),
-            Ok(None) => return,
+            Ok(None) => return false,
             Err(_) => {
                 store.cloud.lock().unwrap().error = Some(
                     "Could not load your Windows pairing. Check the workspace and rerun setup.",
                 );
-                return;
+                return false;
             }
         }
     } else {
         let Some(config) = Config::new(&url.unwrap_or_default(), token.unwrap_or_default()) else {
             store.cloud.lock().unwrap().error = Some(CONFIG_ERROR);
-            return;
+            return false;
         };
         (config, None)
     };
     store.cloud.lock().unwrap().configured = true;
+    let enroll = report.is_some() && env::var("TAURIS_CLOUD_ENROLL").as_deref() == Ok("1");
+    let Ok(start_at_login) = prepare_access(&store, enroll) else {
+        store.cloud.lock().unwrap().error = Some(RESTORED);
+        return false;
+    };
     let worker = store.clone();
     if thread::Builder::new()
         .name("cloud-sync".into())
@@ -126,25 +131,43 @@ pub(super) fn start(store: Arc<Store>) {
         .is_err()
     {
         store.cloud.lock().unwrap().error = Some("Could not start desktop sync. Restart Tauris.");
+        return false;
     }
+    start_at_login
 }
 
-// This entry point is reached only on explicit setup startup. The durable
-// binding prevents later setup runs from undoing a pause or a recovery.
-#[cfg(any(windows, test))]
-fn enroll_once(store: &Store) -> Result<()> {
-    let path = store.dir.join("cloud-binding.json");
-    if path.try_exists()? {
-        return Ok(());
+// An existing v1 binding used the local MCP switch for both permissions.
+// Copy that choice once, before any local switch changes can affect it.
+// Only an explicit Windows setup switches a workspace to cloud-only mode.
+fn prepare_access(store: &Store, enroll: bool) -> Result<bool> {
+    let bound = store.dir.join("cloud-binding.json").try_exists()?;
+    if !bound && !enroll {
+        return Ok(false);
     }
-    let data = store.call("get_bootstrap", json!({}), "user")?;
-    let epoch = text(&data, "workspace_epoch")?;
-    store.call(
-        "set_preferences",
-        json!({"assistant":true,"workspace_epoch":epoch}),
-        "user",
-    )?;
-    bind(&store.dir, text(&data, "workspace_id")?, epoch)
+    let db = store.read_lock()?;
+    let previous = setting(&db, "cloud_sync")?.as_bool();
+    let workspace = setting(&db, "workspace_id")?;
+    let epoch = setting(&db, "workspace_epoch")?;
+    drop(db);
+    let id = workspace.as_str().context("Missing workspace")?;
+    let epoch = epoch.as_str().context("Missing workspace epoch")?;
+    if bound {
+        // Never adjust preferences or adopt a previous queue after a restore.
+        bind(&store.dir, id, epoch)?;
+        if previous.is_some() && (!enroll || !store.assistant_enabled()) {
+            return Ok(false);
+        }
+    }
+    let enabled = previous.unwrap_or(!bound || store.assistant_enabled());
+    let mut prefs = json!({"cloud_sync":enabled,"workspace_epoch":epoch});
+    if enroll {
+        prefs["assistant"] = json!(false);
+    }
+    store.call("set_preferences", prefs, "user")?;
+    if !bound {
+        bind(&store.dir, id, epoch)?;
+    }
+    Ok(enroll && enabled && (!bound || previous.is_none()))
 }
 
 fn report_state(path: &Path, state: &str) -> Result<()> {
@@ -179,7 +202,7 @@ fn run(store: &Store, config: Config, report: Option<PathBuf>) {
     let mut session = Session::default();
     let mut retry = 15;
     loop {
-        if !store.assistant_enabled() {
+        if !store.cloud_enabled() {
             report_change("paused");
             session = Session::default();
             thread::sleep(Duration::from_secs(5));
@@ -285,8 +308,8 @@ impl Session {
         send: impl FnOnce(Vec<u8>) -> Result<Reply, &'static str>,
     ) -> Result<(), &'static str> {
         const LOCAL_ERROR: &str = "Unable to read local schedule data.";
-        const PAUSED: &str = "MCP access is off.";
-        if !store.assistant_enabled() {
+        const PAUSED: &str = "Cloud sync is paused.";
+        if !store.cloud_enabled() {
             return Err(PAUSED);
         }
         let (body, epoch, current) = {
@@ -323,11 +346,11 @@ impl Session {
         if bytes.len() > MAX_BYTES {
             return Err(TOO_LARGE);
         }
-        if !store.assistant_enabled() {
+        if !store.cloud_enabled() {
             return Err(PAUSED);
         }
         let reply = send(bytes)?;
-        if !store.assistant_enabled() {
+        if !store.cloud_enabled() {
             return Err(PAUSED);
         }
         if reply.operations.len() > 10
@@ -341,7 +364,7 @@ impl Session {
         self.sent = Some(current);
         self.receipts.clear();
         for op in reply.operations {
-            if !store.assistant_enabled() {
+            if !store.cloud_enabled() {
                 return Err(PAUSED);
             }
             let mut receipt = json!({"operation_id":op.args["operation_id"],"status":"conflict"});
@@ -463,7 +486,7 @@ mod tests {
     fn setup() -> (tempfile::TempDir, Store) {
         let dir = tempfile::tempdir().unwrap();
         let store = Store::open(dir.path()).unwrap();
-        user(&store, "set_preferences", json!({"assistant":true}));
+        user(&store, "set_preferences", json!({"cloud_sync":true}));
         (dir, store)
     }
 
@@ -494,24 +517,34 @@ mod tests {
     fn first_pairing_respects_later_pause_and_restores() {
         let dir = tempfile::tempdir().unwrap();
         let store = Store::open(dir.path()).unwrap();
+        user(&store, "set_preferences", json!({"assistant":true}));
+        assert!(!store.cloud_enabled());
+        assert!(prepare_access(&store, true).unwrap());
+        assert!(store.cloud_enabled());
         assert!(!store.assistant_enabled());
-        enroll_once(&store).unwrap();
-        assert!(store.assistant_enabled());
+        assert!(!prepare_access(&store, true).unwrap());
         let path = dir.path().join("cloud-binding.json");
         let initial = fs::read(&path).unwrap();
-        user(&store, "set_preferences", json!({"assistant":false}));
-        enroll_once(&store).unwrap();
+        let point = user(&store, "protect_now", json!({}));
+        user(&store, "set_preferences", json!({"cloud_sync":false}));
+        assert!(!prepare_access(&store, true).unwrap());
+        assert!(!store.cloud_enabled());
+        user(
+            &store,
+            "set_preferences",
+            json!({"cloud_sync":true,"assistant":true}),
+        );
+        user(
+            &store,
+            "restore_point",
+            json!({"sequence":point["sequence"],"branch":point["branch"]}),
+        );
         assert!(!store.assistant_enabled());
-        store
-            .lock()
-            .unwrap()
-            .execute(
-                r#"UPDATE settings SET value='"rotated"' WHERE key='workspace_epoch'"#,
-                [],
-            )
-            .unwrap();
-        enroll_once(&store).unwrap();
-        assert!(!store.assistant_enabled());
+        assert!(!store.cloud_enabled());
+        drop(store);
+        let store = Store::open(dir.path()).unwrap();
+        assert!(prepare_access(&store, true).is_err());
+        assert!(!store.cloud_enabled());
         assert_eq!(fs::read(path).unwrap(), initial);
         let report = dir.path().join("status.json");
         report_state(&report, "failed").unwrap();
@@ -520,6 +553,76 @@ mod tests {
             serde_json::from_slice::<Value>(&fs::read(report).unwrap()).unwrap(),
             json!({"pid":std::process::id(),"state":"connected"})
         );
+    }
+
+    #[test]
+    fn legacy_pairing_migrates_the_previous_permission_only_once() {
+        for active in [true, false] {
+            let dir = tempfile::tempdir().unwrap();
+            let store = Store::open(dir.path()).unwrap();
+            user(&store, "set_preferences", json!({"assistant":active}));
+            let bootstrap = user(&store, "get_bootstrap", json!({}));
+            bind(
+                dir.path(),
+                text(&bootstrap, "workspace_id").unwrap(),
+                text(&bootstrap, "workspace_epoch").unwrap(),
+            )
+            .unwrap();
+            assert!(!prepare_access(&store, false).unwrap());
+            assert_eq!(store.cloud_enabled(), active);
+            assert_eq!(store.assistant_enabled(), active);
+            user(&store, "set_preferences", json!({"assistant":!active}));
+            drop(store);
+            let store = Store::open(dir.path()).unwrap();
+            assert!(!prepare_access(&store, false).unwrap());
+            assert_eq!(store.cloud_enabled(), active);
+            assert_eq!(store.assistant_enabled(), !active);
+            assert!(!prepare_access(&store, true).unwrap());
+            assert!(!store.assistant_enabled());
+            assert_eq!(store.cloud_enabled(), active);
+        }
+    }
+
+    #[test]
+    fn cloud_only_sync_does_not_grant_local_mcp_access() {
+        let (_dir, store) = setup();
+        store.cloud.lock().unwrap().configured = true;
+        let local = || {
+            store.call(
+                "list_deadlines",
+                json!({"cloud_sync":true,"cloud_epoch":"forged"}),
+                "assistant",
+            )
+        };
+        assert!(local().is_err());
+        let mut session = Session::default();
+        poll(
+            &store,
+            &mut session,
+            vec![op(
+                "create_deadline",
+                json!({"title":"Cloud","due_local":"2099-01-01","timezone":"UTC"}),
+            )],
+        );
+        assert_eq!(session.receipts[0]["status"], "applied");
+        let settings = user(&store, "get_settings", json!({}));
+        assert_eq!(settings["assistant"], false);
+        assert_eq!(settings["last_call"], 0);
+        assert_eq!(settings["cloud_status"]["enabled"], true);
+        assert!(local().is_err());
+
+        user(
+            &store,
+            "set_preferences",
+            json!({"assistant":true,"cloud_sync":false}),
+        );
+        assert!(local().is_ok());
+        assert!(session.exchange(&store, |_| unreachable!()).is_err());
+        let bootstrap = user(&store, "get_bootstrap", json!({}));
+        let epoch = text(&bootstrap, "workspace_epoch").unwrap();
+        assert!(op("create_sheet", json!({"title":"Blocked"}))
+            .apply(&store, epoch)
+            .is_err());
     }
 
     #[test]
@@ -543,21 +646,21 @@ mod tests {
     fn disabled_or_restored_workspace_never_sends() {
         let (dir, store) = setup();
         let mut session = Session::default();
-        user(&store, "set_preferences", json!({"assistant":false}));
+        user(&store, "set_preferences", json!({"cloud_sync":false}));
         assert!(session.exchange(&store, |_| unreachable!()).is_err());
         assert!(!dir.path().join("cloud-binding.json").exists());
-        user(&store, "set_preferences", json!({"assistant":true}));
+        user(&store, "set_preferences", json!({"cloud_sync":true}));
         assert!(session
             .exchange(&store, |_| {
-                // A change in MCP permissions during the round trip blocks writes.
-                user(&store, "set_preferences", json!({"assistant":false}));
+                // Pausing sync during the round trip blocks writes.
+                user(&store, "set_preferences", json!({"cloud_sync":false}));
                 Ok(Reply {
                     operations: vec![op("create_sheet", json!({"title":"Disabled"}))],
                 })
             })
             .is_err());
         assert_eq!(user(&store, "list_sheets", json!({})), json!([]));
-        user(&store, "set_preferences", json!({"assistant":true}));
+        user(&store, "set_preferences", json!({"cloud_sync":true}));
         store
             .lock()
             .unwrap()
@@ -769,14 +872,17 @@ mod tests {
                     json!({"title":"Injected","cells":{"A1":{"raw":"=1"}}}),
                 ),
                 op("read_document", json!({"document_id":id})),
-                op("set_preferences", json!({"assistant":false})),
+                op(
+                    "set_preferences",
+                    json!({"assistant":true,"cloud_sync":false}),
+                ),
             ],
         );
         assert!(session
             .receipts
             .iter()
             .all(|r| r["status"] == "conflict" && r.as_object().unwrap().len() == 2));
-        assert!(store.assistant_enabled());
+        assert!(store.cloud_enabled());
         let current = user(&store, "get_deadline", json!({"id":id}));
         assert_eq!(current["title"], "New");
         assert_eq!(current["status"], "open");

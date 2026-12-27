@@ -400,8 +400,13 @@ fn open_workspace(directory: &std::path::Path) -> anyhow::Result<Store> {
 
 fn setup_desktop(app: &mut tauri::App) -> anyhow::Result<()> {
     let store = Arc::new(open_workspace(&tauris::data_dir())?);
-    if !store.in_recovery() {
-        tauris::start_bridge(store.clone())?;
+    if !store.in_recovery() && tauris::start_bridge(store.clone())? {
+        let startup = app.autolaunch();
+        if !startup.is_enabled().unwrap_or(false) {
+            if let Err(error) = startup.enable() {
+                eprintln!("Could not enable Tauris startup at sign-in: {error}");
+            }
+        }
     }
     #[cfg(windows)]
     app.manage(tunnel::Tunnel::new(store.clone()));

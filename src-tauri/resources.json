@@ -7,6 +7,7 @@
       "../docs/guide.md": "docs/guide.md",
       "../docs/windows.md": "docs/windows.md",
       "../docs/MCP.md": "docs/MCP.md",
+      "../docs/cloud.md": "docs/cloud.md",
       "../README.md": "README.md"
     }
   }

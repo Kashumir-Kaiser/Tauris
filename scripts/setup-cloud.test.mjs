@@ -204,11 +204,11 @@ test('deployment uses a temporary secret-free configuration and piped secrets, c
   assert.ok(!existsSync(path))
 })
 
-test('recovers the original launcher timeout from saved IDs without publishing, rekeying or reprovisioning', async () => {
+test('upgrades an interrupted v1 deployment once, keeping URL, IDs and both secrets', async () => {
   for (const listed of [false, true]) {
     const { data, hooks, state } = fixture()
     await provision(state, hooks)
-    const { deployed, ...old } = data.saved
+    const { deployed, workerVersion, ...old } = data.saved
     const names = ['SYNC_SECRET', 'OWNER_SECRET']
     if (listed) data.secrets = names.map((name) => ({ name }))
     else data.worker.bindings.push(...names.map((name) => ({ name, type: 'secret_text' })))
@@ -228,8 +228,10 @@ test('recovers the original launcher timeout from saved IDs without publishing, 
     assert.equal(data.paired, undefined)
     await provision(data.saved, hooks)
     assert.equal(data.paired, data.ready)
+    assert.equal(data.paired, 'https://' + old.name + '.' + old.domain + '.workers.dev')
     assert.equal(data.writes, 2)
-    assert.equal(data.calls.length, 1)
+    assert.equal(data.calls.length, 2)
+    assert.equal(data.calls[1], null)
   }
 })
 

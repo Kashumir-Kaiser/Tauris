@@ -242,7 +242,7 @@ impl Stage {
             files::publish_attachment(&self.files, dir, &id)?
         }
         let tx = self.db.unchecked_transaction()?;
-        tx.execute("DELETE FROM settings WHERE key IN ('assistant','last_maintenance','pending_backup','backup_error')",[])?;
+        tx.execute("DELETE FROM settings WHERE key IN ('assistant','cloud_sync','last_maintenance','pending_backup','backup_error')",[])?;
         tx.execute(
             "INSERT OR REPLACE INTO settings VALUES('workspace_epoch',?)",
             [json!(Uuid::new_v4().to_string()).to_string()],
@@ -303,6 +303,8 @@ impl Store {
             changes: broadcast::channel(8).0,
             _lock: lock,
             assistant_enabled: false.into(),
+            cloud_enabled: false.into(),
+            pending_bridge: Mutex::default(),
             last_call: 0.into(),
             cloud: Mutex::default(),
             recovery_only: Some(reason),
@@ -527,6 +529,7 @@ impl Store {
         _exclusive.flush_prepared_statement_cache();
         db.restore(MAIN_DB, stage.temp.path().join("tauris.db"), NO_PROGRESS)?;
         self.assistant_enabled.store(false, Ordering::SeqCst);
+        self.cloud_enabled.store(false, Ordering::SeqCst);
         configure(&db)?;
         journal::init(&db)?;
         let _ = self.changes.send(json!({"action":action,"actor":"user"}));

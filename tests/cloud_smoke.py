@@ -114,7 +114,9 @@ def exercise(directory, port, cert):
     with server(cmd, env, local):
         item = ui(local, "create_deadline", title="Local", description="NEVER_SYNC",
                   due_local="2099-04-01", timezone="Asia/Ho_Chi_Minh")
-        ui(local, "set_preferences", assistant=True)
+        ui(local, "set_preferences", cloud_sync=True)
+        assert not ui(local, "get_settings")["assistant"]
+        assert not (data / "bridge.json").exists()
         for _ in range(100):
             cloud = ui(local, "get_settings")["cloud_status"]
             assert not cloud["error"], cloud
@@ -122,6 +124,7 @@ def exercise(directory, port, cert):
                 break
             time.sleep(.15)
         assert cloud["last_sync"], cloud
+        assert call("get_deadline", id=item["id"])["sync_status"] == "synced"
 
     # The desktop is completely stopped during these MCP calls.
     deadline = call("get_deadline", id=item["id"])
@@ -135,8 +138,16 @@ def exercise(directory, port, cert):
     ]:
         op = str(uuid.uuid4())
         for _ in range(2):
-            assert call(name, operation_id=op, **args)["status"] == "pending"
+            receipt = call(name, operation_id=op, **args)
+            assert receipt["status"] == "pending"
+            if name == "create_deadline":
+                alias = receipt["deadline_id"]
+                pending = call("get_deadline", id=alias)
+                assert pending["sync_status"] == "pending" and pending["title"] == "Remote"
     assert len(call("list_operations")["items"]) == 4
+    assert [d["id"] for d in call("list_deadlines", status="open")["items"]] == [alias]
+    finished = call("get_deadline", id=item["id"])
+    assert finished["status"] == "completed" and finished["sync_status"] == "pending"
     with server(cmd, env, local):
         for _ in range(60):
             receipts = call("list_operations")["items"]
@@ -146,6 +157,10 @@ def exercise(directory, port, cert):
         else:
             raise AssertionError((receipts, ui(local, "get_settings")["cloud_status"]))
         assert len(call("list_deadlines")["items"]) == 2
+        synced = call("get_deadline", id=alias)
+        assert synced["sync_status"] == "synced" and synced["id"] != alias
+        assert not (data / "bridge.json").exists()
+        assert not ui(local, "get_settings")["assistant"]
         saved = ui(local, "get_deadline", id=item["id"])
         assert saved["description"] == "NEVER_SYNC" and saved["status"] == "completed"
         entries = ui(local, "list_deadlines", status="all")
@@ -157,7 +172,20 @@ def exercise(directory, port, cert):
         sheet_id = next(row["result_id"] for row in receipts if row["action"] == "create_sheet")
         sheet = ui(local, "read_sheet", id=sheet_id)
         assert sheet["title"] == "Budget" and not sheet["cells"]
-    print("Cloud smoke passed: OAuth, offline queue, desktop restart, retries, privacy and receipts.")
+        # Same HTTPS endpoint and OAuth token for a write with the desktop online.
+        op = str(uuid.uuid4())
+        call("update_deadline", operation_id=op, id=synced["id"],
+             revision=synced["revision"], status="completed")
+        for _ in range(48):
+            if call("list_operations", operation_id=op)["items"][0]["status"] == "applied":
+                break
+            time.sleep(1)
+        else:
+            raise AssertionError("Online update never reached Tauris")
+        assert ui(local, "get_deadline", id=synced["id"])["status"] == "completed"
+        assert not (data / "bridge.json").exists()
+    assert len(call("list_deadlines", status="completed")["items"]) == 2
+    print("Cloud smoke passed with local MCP off: OAuth, offline and online writes, restart, privacy and receipts.")
 
 
 def main(directory):
