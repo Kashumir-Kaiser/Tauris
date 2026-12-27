@@ -1,6 +1,6 @@
 import { createExecutionContext, waitOnExecutionContext } from 'cloudflare:test'
 import { env } from 'cloudflare:workers'
-import { expect, it } from 'vitest'
+import { beforeEach, expect, it } from 'vitest'
 import app from '../src/index'
 
 const bindings = env
@@ -9,13 +9,18 @@ const resource = origin + '/mcp'
 const redirect = 'https://chatgpt.com/connector_platform_oauth_redirect'
 const verifier = 'x'.repeat(64)
 
+// Miniflare shares the edge rate limiter across tests. Model separate visitors
+// without changing the actual per-IP limit or resetting it between retries.
+let visitor = 0
+beforeEach(() => {
+  visitor++
+})
+
 async function send(path: string, init?: RequestInit<IncomingRequestCfProperties>, config = bindings) {
   const ctx = createExecutionContext()
-  const result = await app.fetch(
-    new Request<unknown, IncomingRequestCfProperties>(origin + path, init),
-    config,
-    ctx
-  )
+  const request = new Request<unknown, IncomingRequestCfProperties>(origin + path, init)
+  request.headers.set('CF-Connecting-IP', '192.0.2.' + visitor)
+  const result = await app.fetch(request, config, ctx)
   await waitOnExecutionContext(ctx)
   return result
 }
@@ -67,7 +72,7 @@ async function start() {
       headers: { Origin: source, Cookie: binding },
       body: new URLSearchParams({ decision, secret, handle })
     })
-  return { client_id, submit, params }
+  return { client_id, submit, params, html }
 }
 
 function exchange(params: Record<string, string>, config = bindings) {
@@ -183,19 +188,46 @@ it('grants scoped access using PKCE, refreshes and invalidates on owner rotation
   expect((await exchange({ ...refresh, refresh_token: renewed.refresh_token }, rotated)).status).toBe(400)
 })
 
-it('honors a launcher code once and rejects expired and wrong codes', async () => {
-  const code = 'tc-0123456789abcdef01234567'
+const code = 'tc-0123456789abcdef01234567'
+async function issue(seconds = 1200) {
   const { createHmac } = await import('node:crypto')
   const verifier = createHmac('sha256', bindings.OWNER_SECRET).update(code).digest('base64')
-  const issue = async (seconds: number) =>
-    bindings.DB.prepare('INSERT OR REPLACE INTO pairing VALUES(1,?,unixepoch()+?)')
-      .bind(verifier, seconds)
-      .run()
+  await bindings.DB.prepare('INSERT OR REPLACE INTO pairing VALUES(1,?,unixepoch()+?)')
+    .bind(verifier, seconds)
+    .run()
+}
+
+it('explains recovery and accepts a corrected code on the same form exactly once', async () => {
   const first = await start()
+  expect(first.html).toContain('Setup Tauris Cloud.cmd')
+  expect(first.html).toContain('Get Tauris Code.cmd')
+  expect(first.html).toContain('10 minutes')
+  expect(first.html).not.toContain(bindings.OWNER_SECRET)
   await issue(-1)
   expect((await first.submit(code)).status).toBe(403)
-  await issue(1200)
-  expect((await first.submit(code.slice(0, -1) + '8')).status).toBe(403)
+  await issue()
+  const wrong = await first.submit(code.slice(0, -1) + '8')
+  expect(wrong.status).toBe(403)
+  expect(await wrong.text()).toContain('Get Tauris Code.cmd')
   expect((await first.submit(code)).status).toBe(303)
   expect((await (await start()).submit(code)).status).toBe(403)
+})
+
+it('does not consume a fresh code on a stale form or in the wrong browser', async () => {
+  const stale = await start()
+  await stale.submit('', 'deny')
+  await issue()
+  const expired = await stale.submit(code)
+  expect(expired.status).toBe(400)
+  expect(await expired.text()).toContain('Reconnect from ChatGPT')
+  const fresh = await start()
+  expect((await fresh.submit(code, 'allow', origin, '')).status).toBe(400)
+  expect((await fresh.submit(code)).status).toBe(303)
+})
+
+it('allows only one of two concurrent approvals using the same setup code', async () => {
+  await issue()
+  const forms = await Promise.all([start(), start()])
+  const results = await Promise.all(forms.map((form) => form.submit(code)))
+  expect(results.map((response) => response.status).sort()).toEqual([303, 403])
 })

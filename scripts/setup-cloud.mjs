@@ -11,7 +11,7 @@ const root = new URL('../', import.meta.url)
 const cloud = new URL('cloud/', root)
 const template = new URL('wrangler.example.jsonc', cloud)
 const profile = 'tauris-cloud'
-const workerVersion = 2
+const workerVersion = 3
 const hex = (n) => randomBytes(n).toString('hex')
 const accountID = /^[0-9a-f]{32}$/
 const databaseID = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/
@@ -201,6 +201,15 @@ export async function provision(state, { api, save, publish, ready, pair }) {
   console.log('Checking authenticated MCP at ' + origin + '/mcp')
   await ready(origin)
   await pair({ url: origin, token: state.token })
+  const details = await issueCode(state, api)
+  delete state.awaitingPair
+  save(state)
+  return details
+}
+
+// Only the verifier goes to D1. A replacement invalidates any unused code,
+// leaving the deployment, desktop pairing, and existing OAuth grants intact.
+async function issueCode(state, api) {
   const code = 'tc-' + hex(12)
   const verifier = createHmac('sha256', state.owner).update(code).digest('base64')
   const rows = await api('/d1/database/' + state.database + '/query', 'POST', {
@@ -208,9 +217,23 @@ export async function provision(state, { api, save, publish, ready, pair }) {
     params: [verifier]
   })
   check(rows[0]?.success, 'Could not issue the plugin pairing code.')
-  delete state.awaitingPair
-  save(state)
-  return { url: origin + '/mcp', code }
+  return { url: 'https://' + state.name + '.' + state.domain + '.workers.dev/mcp', code }
+}
+
+export async function recoverCode(state, login = signIn, apiFor = makeApi) {
+  check(state, 'No saved setup found. Use the same Windows login that ran setup.')
+  validate(state)
+  check(
+    state.deployed === true &&
+      !state.awaitingPair &&
+      databaseID.test(state.database) &&
+      typeof state.domain === 'string' &&
+      hostLabel.test(state.domain),
+    'First sync has not finished. Run Setup Tauris Cloud.cmd to finish pairing.'
+  )
+  const { accounts, token } = await login()
+  const account = await chooseAccount(accounts, state.account)
+  return issueCode(state, apiFor(account, token))
 }
 
 function networkFailure(error) {
@@ -306,13 +329,18 @@ export async function waitForWorker(origin, request = fetch, delay = sleep, repo
   }
 }
 
-function execute(file, args, label, { cwd = root, env = process.env, input, capture = false } = {}) {
+function execute(
+  file,
+  args,
+  label,
+  { cwd = root, env = process.env, input, capture = false, visible = false } = {}
+) {
   const p = spawnSync(file, args, {
     cwd,
     env,
     input,
     encoding: 'utf8',
-    windowsHide: true,
+    windowsHide: !visible,
     stdio: [
       input === undefined ? 'inherit' : 'pipe',
       capture ? 'pipe' : 'inherit',
@@ -333,11 +361,68 @@ function powershell(args, options) {
     options
   )
 }
-function showSetup(details) {
-  return powershell(['-File', 'scripts/cloud-connect.ps1'], {
+function selectAccount(details) {
+  return powershell(['-STA', '-File', 'scripts/cloud-connect.ps1'], {
     input: JSON.stringify(details) + '\n',
-    capture: !!details.accounts
+    capture: true,
+    visible: true
   })
+}
+
+// The original launcher is the only surface needed for pairing. Always print
+// before browser/clipboard actions so neither can prevent delivery of the code.
+export function showCode(
+  { url, code },
+  recovery,
+  write = console.log,
+  run = spawnSync,
+  interactive = process.stdin.isTTY && process.stdout.isTTY,
+  openPlugins = () =>
+    powershell(['-Command', "Start-Process 'https://chatgpt.com/plugins' -ErrorAction SilentlyContinue"])
+) {
+  write('\nTauris Cloud   |   Server URL')
+  write(url)
+  write('\nONE-TIME CODE   |   Valid for 20 minutes')
+  write(code)
+  write('')
+  if (!recovery) {
+    write('In ChatGPT Plugins, add a custom MCP server with the URL above and OAuth.')
+    write('Use automatic registration. Leave client credentials blank.')
+  } else {
+    write('This replaces the old code. If the page has been open for 10 minutes,')
+    write('start Connect again in ChatGPT to open a fresh authorization page.')
+  }
+  write('Check the hostname above. Paste the code into the Tauris setup code box.')
+  write('Click Allow access. Never send this code in chat or screenshots.')
+  if (!recovery) {
+    try {
+      openPlugins()
+    } catch {
+      write('Open https://chatgpt.com/plugins in your browser.')
+    }
+  }
+  if (!interactive) return
+  const system = join(process.env.SystemRoot ?? 'C:\\Windows', 'System32')
+  for (;;) {
+    const result = run(
+      join(system, 'choice.exe'),
+      ['/C', 'CUS', '/N', '/M', 'Press C to copy the code, U to copy the URL or S to skip.'],
+      { stdio: 'inherit' }
+    )
+    if (result.status !== 1 && result.status !== 2) break
+    const copyCode = result.status === 1
+    const copied = run(join(system, 'clip.exe'), [], {
+      input: copyCode ? code : url,
+      stdio: ['pipe', 'ignore', 'ignore'],
+      windowsHide: true
+    })
+    if (copied.status !== 0) {
+      write('Clipboard unavailable. Select the text above and press Ctrl+C.')
+      break
+    }
+    write(copyCode ? 'Code copied. Paste it into the Tauris consent page.' : 'URL copied.')
+    if (copyCode) break
+  }
 }
 
 function desktop(phase, credentials) {
@@ -441,11 +526,16 @@ export async function signIn(run = cli, request = fetch) {
 async function main() {
   check(process.platform === 'win32', 'Launch Setup Tauris Cloud.cmd on Windows.')
   const prior = stateFile()
+  if (process.argv[2] === '--code-only') {
+    showCode(await recoverCode(prior), true)
+    return
+  }
+  check(process.argv.length === 2, 'Unknown Tauris setup option.')
   if (prior) validate(prior)
   desktop('Prepare')
   console.log('Checking your Tauris Cloudflare login...')
   const { accounts, token } = await signIn()
-  const account = await chooseAccount(accounts, prior?.account, showSetup)
+  const account = await chooseAccount(accounts, prior?.account, selectAccount)
   const state = prior ?? initialState(account)
   if (!prior) stateFile(state)
   console.log('Setting up Tauris resources in Cloudflare account ' + account + ' ...')
@@ -456,8 +546,8 @@ async function main() {
     ready: waitForWorker,
     pair: (details) => desktop('Pair', details)
   })
-  console.log('Tauris Cloud is ready. Finish connecting in the setup window. Cloudflare runs independently.')
-  showSetup({ url, code })
+  console.log('Tauris Cloud is ready. Your code is in THIS window.')
+  showCode({ url, code }, false)
 }
 
 if (import.meta.main ?? (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url))

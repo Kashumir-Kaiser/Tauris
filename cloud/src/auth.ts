@@ -38,9 +38,10 @@ function escapeHtml(text: string) {
 
 // The launcher issues a short-lived code through the authenticated D1 API.
 // Rotating the owner secret also invalidates any unused code.
-async function validCredential(value: string, env: AuthEnv) {
-  if (crypto.subtle.timingSafeEqual(await digest(value), await digest(env.OWNER_SECRET))) return true
-  if (!/^tc-[0-9a-f]{24}$/.test(value)) return false
+async function checkCredential(value: string, env: AuthEnv) {
+  if (crypto.subtle.timingSafeEqual(await digest(value), await digest(env.OWNER_SECRET)))
+    return { verifier: null }
+  if (!/^tc-[0-9a-f]{24}$/.test(value)) return null
   const key = await crypto.subtle.importKey(
     'raw',
     encode(env.OWNER_SECRET),
@@ -50,12 +51,14 @@ async function validCredential(value: string, env: AuthEnv) {
   )
   const signature = await crypto.subtle.sign('HMAC', key, encode(value))
   const verifier = btoa(String.fromCharCode(...new Uint8Array(signature)))
-  const used = await env.DB.prepare(
-    'DELETE FROM pairing WHERE singleton=1 AND verifier=? AND expires>unixepoch() RETURNING singleton'
+  // A typo should leave the form usable. Wait for the provider to verify the
+  // browser and transaction before consuming a valid code.
+  const valid = await env.DB.prepare(
+    'SELECT singleton FROM pairing WHERE singleton=1 AND verifier=? AND expires>unixepoch()'
   )
     .bind(verifier)
     .first()
-  return !!used
+  return valid ? { verifier } : null
 }
 
 async function authorize(request: Request, env: AuthEnv, oauth: OAuthHelpers) {
@@ -90,6 +93,10 @@ async function authorize(request: Request, env: AuthEnv, oauth: OAuthHelpers) {
   <p>Client name (unverified) <bdi>${escapeHtml(client.clientName)}</bdi>. The authorization code goes to <strong>chatgpt.com</strong>.</p>
   <p>ChatGPT will be able to read synced deadlines and queue status, queue new deadlines and completions, create blank sheets, and propose text additions. Existing file contents stay on your computer.</p>
   <p>Requested permissions <code>${escapeHtml(auth.scope.join(' '))}</code>. Access can continue while your computer is offline.</p>
+  <h2>Where is my setup code?</h2>
+  <p>Copy the entire code starting with <code>tc-</code> from the same window that ran <strong>Setup Tauris Cloud.cmd</strong>. Paste it below and select <strong>Allow access</strong>. Never send the code in chat.</p>
+  <p>If the code is missing or expired, double-click <strong>Get Tauris Code.cmd</strong> on the Windows PC you used for setup. Only the newest code works, once, for 20 minutes.</p>
+  <p>This page expires after 10 minutes. If it has been open that long, reconnect from ChatGPT before entering your code.</p>
   <form method="post" action="/authorize">
     <input type="hidden" name="handle" value="${escapeHtml(handle)}">
     <label>Tauris setup code or owner secret <input type="password" autocomplete="off" name="secret" required></label>
@@ -113,12 +120,33 @@ async function authorize(request: Request, env: AuthEnv, oauth: OAuthHelpers) {
     const denied = await oauth.denyConsent(request, handle)
     return new Response(null, { status: 303, headers: denied.headers })
   }
-  if (!(await validCredential(form.get('secret') ?? '', env))) {
-    return new Response('Access denied. Go back and try again.', { status: 403 })
+  const credential = await checkCredential(form.get('secret') ?? '', env)
+  if (!credential) {
+    return new Response(
+      'Incorrect, expired or already used code. Go back and paste the newest code. For a fresh code, double-click Get Tauris Code.cmd on your Windows PC.',
+      { status: 403 }
+    )
   }
   // The single-use handle is bound to this browser. All grant details come
   // from the provider's stored, validated request, never from the form.
   const approved = await oauth.approveConsent(request, handle)
+  if (credential.verifier !== null) {
+    // Two forms may have passed the check. Only the one that atomically
+    // consumes the same unexpired verifier can receive an authorization grant.
+    const used = await env.DB.prepare(
+      'DELETE FROM pairing WHERE singleton=1 AND verifier=? AND expires>unixepoch() RETURNING singleton'
+    )
+      .bind(credential.verifier)
+      .first()
+    if (!used) {
+      return new Response(
+        'Code expired, replaced or already used. Reconnect from ChatGPT with a fresh code.',
+        {
+          status: 403
+        }
+      )
+    }
+  }
   const { redirectTo } = await oauth.completeAuthorization({
     request: approved.request,
     userId: 'owner',
@@ -165,7 +193,10 @@ export function withOAuth<E extends AuthEnv>(handler: Handler<E>): Handler<E> {
               return await authorize(request, env, env.OAUTH_PROVIDER!)
             } catch (error) {
               if (!(error instanceof AuthorizationError)) throw error
-              return new Response('Invalid or expired connection. Start again from ChatGPT.', { status: 400 })
+              return new Response(
+                'Invalid or expired form. Reconnect from ChatGPT and enter your latest code on the new page.',
+                { status: 400 }
+              )
             }
           }
         },

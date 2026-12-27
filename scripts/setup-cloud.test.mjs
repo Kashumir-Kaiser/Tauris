@@ -8,6 +8,8 @@ import {
   makeApi,
   provision,
   publish,
+  recoverCode,
+  showCode,
   signIn,
   waitForWorker
 } from './setup-cloud.mjs'
@@ -327,4 +329,80 @@ test('rejects login redirects, anonymous success, incorrect discovery, and persi
       waitForWorker(origin, request, skipDelay, () => {}),
       reason
     )
+})
+
+test('code recovery replaces only the verifier for the original deployment', async () => {
+  const { data, hooks, state } = fixture()
+  const first = await provision(state, hooks)
+  const saved = structuredClone(data.saved)
+  const login = async () => ({ accounts: [{ id: account }], token: 'mock' })
+  const calls = []
+  const fresh = await recoverCode(saved, login, (id, token) => {
+    assert.equal(id, account)
+    assert.equal(token, 'mock')
+    return (...args) => {
+      calls.push(args)
+      return hooks.api(...args)
+    }
+  })
+  assert.equal(fresh.url, first.url)
+  assert.notEqual(fresh.code, first.code)
+  assert.equal(data.verifier, createHmac('sha256', saved.owner).update(fresh.code).digest('base64'))
+  assert.equal(calls.length, 1)
+  assert.deepEqual(calls[0].slice(0, 2), ['/d1/database/' + database + '/query', 'POST'])
+  for (const secret of [saved.token, saved.owner, fresh.code])
+    assert.ok(!JSON.stringify(calls).includes(secret))
+  assert.deepEqual(saved, data.saved)
+  await assert.rejects(recoverCode(undefined), /No saved setup/)
+  for (const patch of [
+    { deployed: false },
+    { awaitingPair: true },
+    { database: null },
+    { domain: 'unsafe.example' }
+  ])
+    await assert.rejects(
+      recoverCode({ ...saved, ...patch }, () => assert.fail()),
+      /First sync/
+    )
+  await assert.rejects(
+    recoverCode(
+      saved,
+      async () => ({ accounts: [{ id: kv }] }),
+      () => assert.fail()
+    ),
+    /unavailable/
+  )
+})
+
+test('the code appears before any browser or clipboard action, even when those fail', () => {
+  const details = { code: 'tc-' + '9'.repeat(24), url: 'https://test.example.workers.dev/mcp' }
+  for (const recovery of [true, false]) {
+    const lines = []
+    const inputs = []
+    const choices = [2, 1]
+    let browser = false
+    const run = (file, args, options) => {
+      assert.ok(lines.includes(details.code))
+      assert.ok(!args.join(' ').includes(details.code))
+      if (file.endsWith('choice.exe')) return { status: choices.shift() }
+      assert.ok(file.endsWith('clip.exe'))
+      inputs.push(options.input)
+      return { status: inputs.length === 1 ? 0 : 1 }
+    }
+    showCode(
+      details,
+      recovery,
+      (s) => lines.push(s),
+      run,
+      true,
+      () => {
+        browser = lines.includes(details.code)
+        throw Error('No browser available')
+      }
+    )
+    assert.equal(browser, !recovery)
+    assert.deepEqual(inputs, [details.url, details.code])
+    assert.match(lines.join(' '), /Clipboard unavailable/)
+    assert.equal(lines.filter((s) => s.includes(details.code)).length, 1)
+  }
 })

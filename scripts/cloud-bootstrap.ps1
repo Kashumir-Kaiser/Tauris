@@ -1,4 +1,5 @@
 #Requires -Version 5.1
+param([switch]$CodeOnly)
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 Set-StrictMode -Version Latest
@@ -54,24 +55,37 @@ try {
     }
     $cache = Join-Path $env:LOCALAPPDATA 'TaurisCloud'
     [IO.Directory]::CreateDirectory($cache) | Out-Null
-    try {
-        $lock = [IO.File]::Open((Join-Path $cache 'setup.lock'), 'OpenOrCreate', 'ReadWrite', 'None')
-    } catch [IO.IOException] {
-        throw 'Could not lock the setup directory. Check that another setup is not running.'
+    # Older launchers can still be waiting for an invisible dialog while
+    # holding setup.lock. Code recovery reads the last committed DPAPI file
+    # and replaces only the short-lived D1 pairing verifier.
+    if ($CodeOnly) {
+        Write-Host 'Getting a new one-time code for your existing Tauris Cloud connection...'
+        if (!(Test-Path -LiteralPath (Join-Path $cache 'setup.bin') -PathType Leaf)) {
+            throw 'No saved Tauris Cloud setup for this Windows user. Run this on the PC and Windows account used for setup.'
+        }
+    } else {
+        try {
+            $lock = [IO.File]::Open((Join-Path $cache 'setup.lock'), 'OpenOrCreate', 'ReadWrite', 'None')
+        } catch [IO.IOException] {
+            throw 'Could not lock the setup directory. Check that another setup is not running.'
+        }
+        Write-Host 'Tauris Cloud setup'
+        Write-Host 'Quit any running copy of Tauris from the system tray. Save your work first.'
+        Write-Host 'Use one HTTPS plugin with the PC on or off. No tunnel or ongoing terminal is needed.'
+        Write-Host 'Initial setup turns off local MCP and enables background sync at sign-in.'
+        Write-Host 'Cloudflare receives deadline metadata and queued requests. Existing files stay local.'
     }
-
-    Write-Host 'Tauris Cloud setup'
-    Write-Host 'Quit any running copy of Tauris from the system tray. Save your work first.'
-    Write-Host 'Use one HTTPS plugin with the PC on or off. No tunnel or ongoing terminal is needed.'
-    Write-Host 'Initial setup turns off local MCP and enables background sync at sign-in.'
-    Write-Host 'Cloudflare receives deadline metadata and queued requests. Existing files stay local.'
     $node = Get-TaurisNode $cache
     $bin = Split-Path -Parent $node
     $env:PATH = "$bin;$env:PATH"
-    Write-Host 'Installing the locked Cloudflare tools...'
-    & $node (Join-Path $bin 'node_modules\npm\bin\npm-cli.js') ci --prefix cloud --include=dev --include=optional --ignore-scripts --prefer-offline --no-fund --no-audit
-    if ($LASTEXITCODE -ne 0) { throw 'Could not install Cloudflare tools. Check your network and folder permissions.' }
-    & $node --use-system-ca --dns-result-order=ipv4first 'scripts\setup-cloud.mjs'
+    if (!$CodeOnly -or !(Test-Path -LiteralPath 'cloud\node_modules\wrangler\bin\wrangler.js')) {
+        Write-Host 'Installing the locked Cloudflare tools...'
+        & $node (Join-Path $bin 'node_modules\npm\bin\npm-cli.js') ci --prefix cloud --include=dev --include=optional --ignore-scripts --prefer-offline --no-fund --no-audit
+        if ($LASTEXITCODE -ne 0) { throw 'Could not install Cloudflare tools. Check your network and folder permissions.' }
+    }
+    $mode = @()
+    if ($CodeOnly) { $mode = @('--code-only') }
+    & $node --use-system-ca --dns-result-order=ipv4first 'scripts\setup-cloud.mjs' @mode
     if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 } catch {
     [Console]::Error.WriteLine($_.Exception.Message)
