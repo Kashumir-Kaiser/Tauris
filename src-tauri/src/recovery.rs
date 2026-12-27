@@ -304,6 +304,7 @@ impl Store {
             _lock: lock,
             assistant_enabled: false.into(),
             last_call: 0.into(),
+            cloud: Mutex::default(),
             recovery_only: Some(reason),
             recovery_error: Mutex::new(None),
         })

@@ -68,6 +68,12 @@ export type Theme = 'light' | 'dark' | 'system'
 export type Settings = {
   assistant: boolean
   last_call: number
+  cloud_status: {
+    configured: boolean
+    enabled: boolean
+    last_sync: number | null
+    error: string | null
+  }
   theme: Theme | null
   path: string
   backup_error?: string

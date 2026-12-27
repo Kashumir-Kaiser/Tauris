@@ -1,6 +1,7 @@
 //! Both the desktop UI and the optional web host use this service. The MCP
 //! adapter is a client of the running service and never opens the database.
 mod bridge;
+mod cloud;
 mod entities;
 mod files;
 mod issues;
@@ -58,6 +59,7 @@ pub struct Store {
     recovery_error: Mutex<Option<String>>,
     pub(crate) assistant_enabled: std::sync::atomic::AtomicBool,
     last_call: std::sync::atomic::AtomicI64,
+    cloud: Mutex<cloud::Status>,
 }
 
 const READ: &[&str] = &[
@@ -275,6 +277,7 @@ impl Store {
             recovery_error: Mutex::new(None),
             assistant_enabled: enabled.into(),
             last_call: 0.into(),
+            cloud: Mutex::default(),
         })
     }
 
@@ -315,7 +318,17 @@ impl Store {
         }
         Ok(next)
     }
-    pub fn call(&self, action: &str, mut args: Value, actor: &str) -> Result<Value> {
+    pub fn call(&self, action: &str, args: Value, actor: &str) -> Result<Value> {
+        self.call_scoped(action, args, actor, None)
+    }
+
+    fn call_scoped(
+        &self,
+        action: &str,
+        mut args: Value,
+        actor: &str,
+        cloud_epoch: Option<&str>,
+    ) -> Result<Value> {
         use std::sync::atomic::Ordering::SeqCst;
         ensure!(args.is_object(), "Expected an object");
         if let Some(reason) = &self.recovery_only {
@@ -371,6 +384,12 @@ impl Store {
         }
         if write {
             recovery::check_epoch(&db, &args)?;
+            if let Some(epoch) = cloud_epoch {
+                ensure!(
+                    setting(&db, "workspace_epoch")? == epoch,
+                    "Workspace changed"
+                );
+            }
         }
         if action == "save_file" {
             return files::export(&self.dir, &args);
@@ -401,6 +420,9 @@ impl Store {
         } else {
             None
         };
+        if cloud_epoch.is_some() {
+            cloud::check_target(&tx, action, &args)?;
+        }
         let group = if write {
             args.as_object_mut().and_then(|a| a.remove("group_id"))
         } else {
@@ -442,7 +464,11 @@ impl Store {
                 json!({"now":now,"timezone":iana_time_zone::get_timezone().unwrap_or_else(|_|"UTC".into()),"projects":projects,"focus":projects::focus(&tx)?})
             }
             "get_settings" => {
-                json!({"assistant":self.assistant_enabled.load(SeqCst),"last_call":self.last_call.load(SeqCst),"theme":setting(&tx,"theme")?,"path":self.dir,"backup_error":setting(&tx,"backup_error")?})
+                json!({
+                    "assistant":self.assistant_enabled.load(SeqCst),"last_call":self.last_call.load(SeqCst),
+                    "theme":setting(&tx,"theme")?,"path":self.dir,"backup_error":setting(&tx,"backup_error")?,
+                    "cloud_status":cloud::status(self)
+                })
             }
             "set_preferences" => {
                 if let Some(theme) = args["theme"].as_str() {

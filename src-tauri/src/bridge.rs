@@ -108,6 +108,7 @@ pub fn start_bridge(store: Arc<Store>) -> Result<()> {
     let mut info = tempfile::NamedTempFile::new_in(&store.dir)?;
     serde_json::to_writer(&mut info, &json!({"port":port,"token":token}))?;
     info.persist(store.dir.join("bridge.json"))?;
+    let cloud_store = store.clone();
     std::thread::Builder::new()
         .name("mcp-bridge".into())
         .spawn(move || {
@@ -133,6 +134,7 @@ pub fn start_bridge(store: Arc<Store>) -> Result<()> {
                 });
             }
         })?;
+    cloud::start(cloud_store);
     Ok(())
 }
 

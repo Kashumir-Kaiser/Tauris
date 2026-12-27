@@ -4,6 +4,7 @@
   import ChatGPT from './ChatGPT.svelte'
   import PhoneAccess from './PhoneAccess.svelte'
   import Keyboard from '@lucide/svelte/icons/keyboard'
+  import Cloud from '@lucide/svelte/icons/cloud'
   import {
     Bell,
     BellRing,
@@ -44,6 +45,7 @@
   const browserPermission = () => ('Notification' in window ? Notification.permission : 'unsupported')
 
   let prefs = $state<Settings>()
+  const cloud = $derived(prefs?.cloud_status)
   let desktop = $state<{ autostart: boolean; notifications: boolean; chatgpt: boolean }>()
   let permission = $state(browserPermission())
   let backups = $state<string[]>([])
@@ -264,10 +266,16 @@
         <div class="description">
           <h2><Cable size={16} /> <label for="assistant">MCP access</label></h2>
           <p>
-            Connected assistants can search all projects, read pages and images, import files, update
-            deadlines, add research and discuss issues. Requested content can enter chat. Only you can approve
-            edits to existing documents and sheets or resolve issues.
+            Assistants connected to this computer can search all projects, read pages and images, import
+            files, update deadlines, add research and discuss issues. Requested content can enter chat. Only
+            you can approve edits to existing documents and sheets or resolve issues.
           </p>
+          {#if cloud?.configured}
+            <p>
+              Turning this off pauses local sync. ChatGPT can still read synced deadlines and queue changes
+              until you disable the Worker in Cloudflare.
+            </p>
+          {/if}
         </div>
         <button
           class="toggle"
@@ -334,12 +342,62 @@
           </li>
         </ol>
         <p>
-          Use a tunnel only you can access. Turn off MCP access to block new requests immediately. See <code>
+          Use a tunnel only you can access. Turn off MCP access to block requests to this computer. See <code>
             docs/MCP.md
           </code> for details.
         </p>
       </details>
     </section>
+
+    {#if cloud}
+      <section aria-labelledby="cloud-title">
+        <div class="description">
+          <h2 id="cloud-title"><Cloud size={16} /> Cloudflare sync</h2>
+          {#if cloud.configured}
+            <div class="activity">
+              <span role="status" class={{ enabled: cloud.enabled && !cloud.error }}>
+                {cloud.enabled ? (cloud.error ? 'Sync failed' : 'Enabled') : 'Paused on this computer'}
+              </span>
+              <span>
+                {cloud.last_sync
+                  ? 'Last sync ' + dateFormat.format(new Date(cloud.last_sync * 1000))
+                  : 'No successful sync this session'}
+              </span>
+              <button
+                class="icon"
+                aria-label="Refresh sync status"
+                title="Refresh sync status"
+                onclick={refresh}
+              >
+                <RefreshCw size={13} />
+              </button>
+            </div>
+          {:else}
+            <p>Optional. Let ChatGPT check deadlines and queue changes while this computer is off.</p>
+          {/if}
+          {#if cloud.error}<p role="alert" class="error">{cloud.error}</p>{/if}
+          <p>
+            Files stay on this computer. Sync sends deadline titles, project names, schedules, reminders,
+            status, priority and revision numbers to Cloudflare. Queued requests include proposed text.
+          </p>
+        </div>
+        <details>
+          <summary><ChevronDown size={15} /> Set up Cloudflare sync</summary>
+          <ol>
+            <li>Deploy your private Worker and D1 database following <code>docs/cloud.md</code>.</li>
+            <li>
+              Set <code>TAURIS_CLOUD_URL</code> to the Worker origin and <code>TAURIS_CLOUD_TOKEN</code> to your
+              sync secret in the app’s environment. Keep the token out of chat.
+            </li>
+            <li>
+              If you use a custom <code>TAURIS_DATA_DIR</code>, set <code>TAURIS_CLOUD_WORKSPACE</code> to the same
+              absolute path.
+            </li>
+            <li>Quit and restart Tauris, then turn on MCP access.</li>
+          </ol>
+        </details>
+      </section>
+    {/if}
 
     <section>
       <div class="row">

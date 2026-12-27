@@ -22,3 +22,9 @@ __pycache__/
 *.jks
 *.p12
 *.apk
+
+/cloud/node_modules/
+/cloud/.wrangler/
+/cloud/.dev.vars*
+/cloud/.env*
+/cloud/wrangler.jsonc

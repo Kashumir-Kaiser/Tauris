@@ -1,5 +1,7 @@
 # Connect Tauris to ChatGPT or Codex
 
+**While your PC is off**, [set up Tauris Cloud](cloud.md) to check the last synced schedule and queue deadline changes, blank sheets and draft suggestions. Files and notifications stay local. The tunnel instructions below cover live access to a running computer.
+
 The local app owns scheduling, writing and storage. A separate `tauris-mcp` executable speaks MCP over standard input and output. It forwards a limited set of commands to the running app using a per-launch credential on loopback. No inbound internet port is required.
 
 ## Windows setup

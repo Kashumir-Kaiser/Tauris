@@ -55,6 +55,8 @@ The full test suite needs Python 3. Desktop builds need [Tauri’s platform depe
 
 ## ChatGPT and Codex
 
+**While your PC is off**, [set up Tauris Cloud](docs/cloud.md) to check the last synced schedule and queue deadline changes, blank sheets and draft suggestions. Files and notifications stay local. The tunnel instructions below cover live access to a running computer.
+
 On Windows, turn on **Settings → MCP access** and choose **Connect ChatGPT**. Save your tunnel key once in the Windows prompt and leave sign-in startup enabled. Tauris reconnects from the tray.
 
 Follow the [MCP setup guide](docs/MCP.md) to share a focused issue, look up a page or slide and check calculations from chat. You approve changes to existing sheets and drafts in Tauris. MCP access is off by default.

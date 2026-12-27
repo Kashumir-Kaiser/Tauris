@@ -24,6 +24,10 @@ export default defineConfig({
     timeout: 240_000,
     env: {
       TAURIS_DIST: join(process.cwd(), 'dist'),
+      // Never pair the disposable test workspace with a developer's live Worker.
+      TAURIS_CLOUD_URL: '',
+      TAURIS_CLOUD_TOKEN: '',
+      TAURIS_CLOUD_WORKSPACE: '',
       TAURIS_BACKUP_DIR: '',
       TAURIS_DATA_DIR: dataDir,
       TAURIS_PORT: port
