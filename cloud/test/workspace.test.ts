@@ -5,7 +5,7 @@ import type { Tool } from '@modelcontextprotocol/sdk/types.js'
 import { mcp } from '../src/mcp'
 import { WorkspaceRelay } from '../src/relay'
 import desktop from '../src/desktop-tools.json'
-import { queued } from '../src/catalog'
+import { liveWrites, queued, priorCatalog, catalog } from '../src/catalog'
 
 const workspace_id = crypto.randomUUID()
 const entity = {
@@ -30,13 +30,14 @@ const deadline = {
   reminders: []
 }
 
-function sync(body: object, full = true, bulk = false) {
+function sync(body: object, full = true, bulk = false, workspace = false) {
   return SELF.fetch('https://example.com/sync', {
     method: 'POST',
     headers: {
       Authorization: 'Bearer ' + env.SYNC_SECRET,
       ...(full ? { 'X-Tauris-Tools': '1' } : {}),
-      ...(bulk ? { 'X-Tauris-Bulk': '1' } : {})
+      ...(bulk ? { 'X-Tauris-Bulk': '1' } : {}),
+      ...(workspace ? { 'X-Tauris-Workspace': '1' } : {})
     },
     body: JSON.stringify({ workspace_id, receipts: [], ...body })
   })
@@ -49,7 +50,13 @@ beforeEach(async () => {
   expect(response.status).toBe(200)
   expect(response.headers.get('X-Tauris-Tools')).toBe('1')
 })
-async function rpc(method: string, params: object, full = true, relay: DurableObjectNamespace = env.RELAY) {
+async function rpc(
+  method: string,
+  params: object,
+  full = true,
+  relay: DurableObjectNamespace = env.RELAY,
+  expanded = true
+) {
   const response = await mcp(
     new Request('https://example.com/mcp', {
       method: 'POST',
@@ -57,7 +64,8 @@ async function rpc(method: string, params: object, full = true, relay: DurableOb
       body: JSON.stringify({ jsonrpc: '2.0', id: 4, method, params })
     }),
     env.DB,
-    full ? relay : undefined
+    full ? relay : undefined,
+    expanded
   )
   expect(response.status).toBe(200)
   const { result } = await response.json<{
@@ -72,7 +80,7 @@ async function call(name: string, args: object = {}, full = true) {
 }
 async function reject(name: string, args: object, full = true) {
   const result = await rpc('tools/call', { name, arguments: args }, full)
-  expect(result.isError).toBe(true)
+  expect(result.isError, name).toBe(true)
 }
 
 it('exposes every Rust tool and property, preserves annotations and routes every write explicitly', async () => {
@@ -84,7 +92,7 @@ it('exposes every Rust tool and property, preserves annotations and routes every
     expect(Object.keys(cloud.inputSchema.properties ?? {})).toEqual(
       expect.arrayContaining(Object.keys(local.inputSchema.properties ?? {}))
     )
-    expect(queued.has(local.name)).toBe(!local.annotations.readOnlyHint && local.name !== 'import_source')
+    expect(queued.has(local.name)).toBe(!local.annotations.readOnlyHint && !liveWrites.has(local.name))
   }
   expect(tools.find((t) => t.name === 'import_source')!._meta?.['openai/fileParams']).toEqual(['file'])
   expect(JSON.stringify(tools.find((t) => t.name === 'update_deadline'))).not.toContain('"open"')
@@ -551,4 +559,264 @@ it('upgrades an existing v3 snapshot and pending writes without losing retries o
   expect(await env.DB.prepare('SELECT count(*) AS n FROM operations WHERE args IS NOT NULL').first('n')).toBe(
     0
   )
+})
+
+it('separates old and expanded MCP schemas after either one is cached and denies every new action to previous owners', async () => {
+  const oldCall = (name: string, args: object) =>
+    rpc('tools/call', { name, arguments: args }, true, env.RELAY, false)
+  const previous = await rpc('tools/list', {}, true, env.RELAY, false)
+  expect(previous.tools).toHaveLength(43)
+  expect(previous.tools.slice(0, -1)).toEqual(priorCatalog)
+  const oldNames = new Set(previous.tools.map((t) => t.name))
+  const extra = catalog.map((t) => t.name).filter((name) => !oldNames.has(name))
+  expect(extra.length).toBe(59)
+  for (const name of extra) {
+    const result = await oldCall(name, {})
+    expect(result.isError).toBe(true)
+    expect(result.content[0].text).toContain('Reconnect Tauris Cloud')
+  }
+  const relay = {
+    idFromName: () => workspace_id,
+    get: () => ({ fetch: async () => Response.json({ result: 'ok' }) })
+  } as unknown as DurableObjectNamespace
+  for (const [name, args] of [
+    ['read_project', { project_id: 'personal', link_offset: 300 }],
+    ['get_connections', { id: entity.id, kind: 'entity', offset: 100 }]
+  ] as const) {
+    const now = () => rpc('tools/call', { name, arguments: args }, true, relay)
+    const prior = () => rpc('tools/call', { name, arguments: args }, true, relay, false)
+    expect((await now()).isError).toBeFalsy()
+    expect((await prior()).isError).toBe(true)
+    expect((await now()).isError).toBeFalsy()
+  }
+  expect((await call('list_operations')).items).toHaveLength(0)
+})
+
+it('delivers project membership, layout and links in order only to upgraded desktops, and blocks old receipt lookups', async () => {
+  const group_id = crypto.randomUUID()
+  const projectArgs = {
+    operation_id: crypto.randomUUID(),
+    group_id,
+    name: 'Private project',
+    color: '#123ABC'
+  }
+  const saved = await call('save_project', projectArgs)
+  const project_id = 'pending:' + projectArgs.operation_id
+  expect(saved.project_id).toEqual(project_id)
+  const node = {
+    id: entity.id,
+    kind: 'entity',
+    group: 'Private group',
+    label: 'Private label',
+    x: -120,
+    y: 40,
+    pinned: true
+  }
+  const items = Array.from({ length: 100 }, () => ({ ...node, id: crypto.randomUUID() }))
+  const links = items.map(({ id }) => ({
+    from_kind: 'entity',
+    from_id: node.id,
+    to_kind: 'entity',
+    to_id: id,
+    label: 'Private link'
+  }))
+  const ops = [
+    { action: 'save_project', args: projectArgs },
+    {
+      action: 'add_project_item',
+      args: { operation_id: crypto.randomUUID(), group_id, project_id, ...node }
+    },
+    {
+      action: 'bulk_add_project_items',
+      args: { operation_id: crypto.randomUUID(), group_id, project_id, items }
+    },
+    { action: 'bulk_link_items', args: { operation_id: crypto.randomUUID(), group_id, links } },
+    {
+      action: 'save_position',
+      args: { operation_id: crypto.randomUUID(), group_id, project_id, ...node, x: 0, y: 0 }
+    },
+    {
+      action: 'purge_entity',
+      args: { operation_id: crypto.randomUUID(), group_id, id: entity.id, revision: 1 }
+    }
+  ]
+  for (const { action, args } of ops) {
+    const receipt = await call(action, args)
+    expect(receipt.status).toBe('pending')
+    if (action.startsWith('bulk_')) expect(receipt.count).toBe(100)
+    if (action === 'purge_entity') expect(receipt.requires_local_review).toBe(true)
+    expect(await call(action, args)).toEqual(receipt)
+  }
+  await reject('save_project', { ...projectArgs, color: '#000000' })
+  const prior = async (name: string, args: object) => {
+    const result = await rpc('tools/call', { name, arguments: args }, true, env.RELAY, false)
+    expect(result.isError).toBeFalsy()
+    return JSON.parse(result.content[0].text).result
+  }
+  expect((await prior('list_operations', {})).items).toHaveLength(0)
+  expect((await prior('get_operation_status', { group_id })).items).toHaveLength(0)
+  expect((await prior('get_operation_status', { operation_id: saved.operation_id })).items).toHaveLength(0)
+  const receipts = ops.map(({ args }) => ({
+    operation_id: args.operation_id,
+    status: 'applied',
+    id: crypto.randomUUID()
+  }))
+  for (const [full, bulk, workspace] of [
+    [false, false, false],
+    [true, false, false],
+    [true, true, false],
+    [false, true, true],
+    [true, false, true]
+  ]) {
+    const previous = await sync({ receipts }, full, bulk, workspace)
+    expect(await previous.json()).toEqual({ operations: [] })
+    expect(previous.headers.has('X-Tauris-Workspace')).toBe(false)
+  }
+  const statuses = await call('get_operation_status', { group_id })
+  expect(statuses.items).toHaveLength(ops.length)
+  expect(statuses.items.every((row: { status: string }) => row.status === 'pending')).toBe(true)
+  expect(JSON.stringify([statuses, await call('list_operations')])).not.toContain('Private')
+  const current = await sync({}, true, true, true)
+  expect(current.headers.get('X-Tauris-Workspace')).toBe('1')
+  expect(await current.json()).toEqual({ operations: ops })
+  expect(await (await sync({ receipts }, true, true, true)).json()).toEqual({ operations: [] })
+  expect((await call('save_project', projectArgs)).project_id).toEqual(receipts[0].id)
+  expect((await call('list_operations')).items[0]).toMatchObject({
+    action: 'purge_entity',
+    status: 'applied',
+    requires_local_review: true
+  })
+  expect(
+    await env.DB.prepare(
+      'SELECT count(*) AS n FROM operations WHERE args IS NOT NULL OR entity_index IS NOT NULL'
+    ).first('n')
+  ).toBe(0)
+})
+
+it('does not let an older desktop skip a pending project to receive or acknowledge a dependent note', async () => {
+  const project = await call('save_project', {
+    name: 'Pending',
+    color: '#ff0033',
+    operation_id: crypto.randomUUID()
+  })
+  const note = await call('save_research_note', {
+    project_id: project.project_id,
+    title: 'Waiting for project',
+    operation_id: crypto.randomUUID()
+  })
+  const receipt = { operation_id: note.operation_id, status: 'applied', id: crypto.randomUUID() }
+  expect(await (await sync({}, true, true)).json()).toEqual({ operations: [] })
+  expect(await (await sync({ receipts: [receipt] }, true, true)).json()).toEqual({ operations: [] })
+  const current = await sync({}, true, true, true)
+  expect(await current.json()).toMatchObject({
+    operations: [
+      { action: 'save_project', args: { operation_id: project.operation_id } },
+      {
+        action: 'save_research_note',
+        args: { operation_id: note.operation_id, project_id: project.project_id }
+      }
+    ]
+  })
+})
+
+it('fails closed on unsupported map rows, arbitrary local paths, owner-only toggles and malformed source data', async () => {
+  const node = { id: entity.id, kind: 'entity', project_id: 'personal' }
+  const link = { from_kind: 'entity', from_id: entity.id, to_kind: 'deadline', to_id: deadline.id }
+  for (const [name, data] of [
+    ['add_project_item', { ...node, x: 1 }],
+    ['save_position', node],
+    ['save_position', { ...node, x: 1e8, y: 0 }],
+    ['set_focus', { kind: 'project' }],
+    ['bulk_add_project_items', { project_id: 'personal', items: [] }],
+    [
+      'bulk_add_project_items',
+      { project_id: 'personal', items: [{ ...node, project_id: undefined, group: 'đ'.repeat(251) }] }
+    ],
+    ['bulk_link_items', { links: new Array(101).fill(link) }],
+    ['bulk_link_items', { links: [{ ...link, locator: 'x'.repeat(2001) }] }],
+    ['bulk_link_items', { links: [{ ...link, to_kind: 'entity', to_id: entity.id }] }],
+    ['bulk_link_items', { links: [{ ...link, action: 'restore_item' }] }],
+    ['save_project', { name: 'Project', color: 'red' }],
+    ['set_preferences', { assistant: true, theme: 'dark' }],
+    ['set_preferences', { theme: 'dark', cloud_sync: false }],
+    ['set_preferences', { theme: 'unknown' }],
+    ['create_source', { project_id: 'personal', url: 'file:///etc/passwd' }],
+    ['create_source', { project_id: 'personal', url: 'https://user:password@example.com' }],
+    ['save_file', { name: '../file.txt', data: 'AA==' }],
+    ['load_file', { name: 'file.txt', data: 'not valid base64' }],
+    ['save_document', { document_id: crypto.randomUUID(), revision: 1, mode: 'replace', text: 'direct' }]
+  ] as const)
+    await reject(name, { operation_id: crypto.randomUUID(), ...data })
+  expect((await call('list_operations')).items).toHaveLength(0)
+})
+
+it('never persists live files, and filters new actions out of old grants’ desktop receipt results', async () => {
+  const forwarded: { name: string; workspace: string | null }[] = []
+  const result = {
+    operations: [
+      { action: 'load_file', result: { name: 'Private' } },
+      { action: 'create_entity', result: { name: 'Visible' } }
+    ]
+  }
+  const relay = {
+    idFromName: () => workspace_id,
+    get: () => ({
+      fetch: async (_url: string, init: RequestInit) => {
+        const { action } = JSON.parse(String(init.body))
+        forwarded.push({ name: action, workspace: new Headers(init.headers).get('X-Tauris-Workspace') })
+        return Response.json({ result })
+      }
+    })
+  } as unknown as DurableObjectNamespace
+  const operation_id = crypto.randomUUID()
+  for (const name of ['load_file', 'save_file', 'export_source', 'create_backup', 'protect_now']) {
+    const data =
+      name === 'export_source'
+        ? { id: crypto.randomUUID() }
+        : name.endsWith('_file')
+          ? { name: 'sample.txt', data: 'QQ==' }
+          : {}
+    const reply = await rpc('tools/call', { name, arguments: { operation_id, ...data } }, true, relay)
+    expect(reply.isError).toBeFalsy()
+    expect(forwarded.at(-1)).toEqual({ name, workspace: '1' })
+  }
+  const outcome = { name: 'get_operation_status', arguments: { operation_id, live: true } }
+  const old = await rpc('tools/call', outcome, true, relay, false)
+  expect(JSON.parse(old.content[0].text).result.operations).toEqual([result.operations[1]])
+  const latest = await rpc('tools/call', outcome, true, relay)
+  expect(JSON.parse(latest.content[0].text).result).toEqual(result)
+  expect((await call('list_operations')).items).toHaveLength(0)
+})
+
+it('prevents new live calls from reaching older desktop polls, without forwarding relay headers or unrelated jobs', async () => {
+  vi.useFakeTimers()
+  try {
+    const relay = new WorkspaceRelay()
+    const job = { id: crypto.randomUUID(), action: 'get_document', args: { document_id: 'private' } }
+    const request = (path: string, body: object, workspace: boolean) =>
+      relay.fetch(
+        new Request('https://relay/' + path, {
+          method: 'POST',
+          headers: workspace ? { 'X-Tauris-Workspace': '1' } : {},
+          body: JSON.stringify(body)
+        })
+      )
+    const pending = request('call', job, true)
+    await vi.advanceTimersByTimeAsync(1)
+    const old = request('poll', { workspace_id }, false)
+    await vi.advanceTimersByTimeAsync(1)
+    expect((await pending).status).toBe(426)
+    await vi.advanceTimersByTimeAsync(21000)
+    expect((await old).status).toBe(204)
+    const after = request('call', job, true)
+    await vi.advanceTimersByTimeAsync(1)
+    expect(await (await request('poll', { workspace_id }, true)).json()).toEqual(job)
+    const done = request('poll', { workspace_id, reply: { id: job.id, result: 'ok' } }, true)
+    await vi.advanceTimersByTimeAsync(1)
+    expect((await after).status).toBe(200)
+    await vi.advanceTimersByTimeAsync(21000)
+    await done
+  } finally {
+    vi.useRealTimers()
+  }
 })

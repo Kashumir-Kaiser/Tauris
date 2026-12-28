@@ -11,7 +11,7 @@ const root = new URL('../', import.meta.url)
 const cloud = new URL('cloud/', root)
 const template = new URL('wrangler.example.jsonc', cloud)
 const profile = 'tauris-cloud'
-const workerVersion = 5
+const workerVersion = 6
 const hex = (n) => randomBytes(n).toString('hex')
 const accountID = /^[0-9a-f]{32}$/
 const databaseID = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/
@@ -310,6 +310,14 @@ async function probeWorker(origin, request) {
 export async function verifyCatalog(origin, token, request = fetch, delay = sleep) {
   const desktop = JSON.parse(readFileSync(new URL('src/desktop-tools.json', cloud), 'utf8'))
   const expected = [...desktop.map((t) => t.name), 'list_operations'].sort()
+  check(
+    expected.length === 102 &&
+      new Set(expected).size === 102 &&
+      ['add_project_item', 'bulk_add_project_items', 'bulk_link_items', 'bulk_create_entities'].every((t) =>
+        expected.includes(t)
+      ),
+    'This setup folder has a missing or out-of-date catalog. Extract the complete 1.1.3 bundle and retry.'
+  )
   check(/^https:\/\/[a-z0-9-]+\.[a-z0-9-]+\.workers\.dev$/.test(origin), 'Unexpected Worker URL.')
   for (let i = 0; i < 12; i++) {
     try {
@@ -326,7 +334,11 @@ export async function verifyCatalog(origin, token, request = fetch, delay = slee
           tools.length === expected.length &&
           tools.sort().every((name, i) => name === expected[i])
         ) {
-          console.log('Verified all ' + expected.length + ' Worker tools, including bulk_create_entities.')
+          console.log(
+            'Verified all ' +
+              expected.length +
+              ' Worker tools, including add_project_item and bulk_add_project_items.'
+          )
           return
         }
       }
@@ -424,9 +436,8 @@ export function showCode(
   write('')
   if (existing && !recovery) {
     write('In ChatGPT Plugins, open your existing Tauris Cloud connection.')
-    write('Select Refresh. If bulk_create_entities is listed, start a new chat. You are done.')
-    write('Only if the old seven tools remain, disconnect and reconnect the same server')
-    write('to authorize workspace access. Keep the same URL and use the code above.')
+    write('Disconnect and reconnect that same server to approve the expanded permissions.')
+    write('Keep the same URL. Press C here to copy the one-time code above.')
   } else if (!recovery) {
     write('In ChatGPT Plugins, add a custom MCP server with the URL above and OAuth.')
     write('Use automatic registration. Leave client credentials blank.')
@@ -437,8 +448,8 @@ export function showCode(
   write('If prompted, check the hostname and paste the code into the Tauris setup code box.')
   write('Click Allow access. Never send this code in chat or screenshots.')
   if (existing && !recovery) {
-    write('After reconnecting, select Refresh. Check for create_entity, save_research_note')
-    write('and bulk_create_entities in the tool list. Start a new chat.')
+    write('After reconnecting, select Refresh and check for add_project_item and')
+    write('bulk_add_project_items in the tool list. Start a new chat.')
   }
   if (!recovery) {
     try {

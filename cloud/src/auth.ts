@@ -24,6 +24,20 @@ async function ownerTag(env: AuthEnv) {
   return btoa(String.fromCharCode(...new Uint8Array(await digest(env.OWNER_SECRET))))
 }
 
+// A stale browser tab can retain an earlier consent form across deployments.
+// Bind the approval to the version of the permissions actually shown.
+async function workspacePermission(handle: string, env: AuthEnv) {
+  const key = await crypto.subtle.importKey(
+    'raw',
+    encode(env.OWNER_SECRET),
+    { name: 'HMAC', hash: 'SHA-256' },
+    false,
+    ['sign']
+  )
+  const tag = await crypto.subtle.sign('HMAC', key, encode('tauris-workspace-v2:' + handle))
+  return btoa(String.fromCharCode(...new Uint8Array(tag)))
+}
+
 function chatGptCallback(uri: unknown) {
   return (
     typeof uri === 'string' &&
@@ -93,13 +107,17 @@ async function authorize(request: Request, env: AuthEnv, oauth: OAuthHelpers) {
   <p>Client name (unverified) <bdi>${escapeHtml(client.clientName)}</bdi>. The authorization code goes to <strong>chatgpt.com</strong>.</p>
   <p>ChatGPT can read synced deadlines, entity names, symbols and aliases, and check queued operations even while your PC is off. Changes you request, including research notes, links, sheet cells, issues and editing proposals, wait in Cloudflare D1 until Tauris acknowledges them.</p>
   <p>While Tauris is running, ChatGPT can also request workspace data including document text, spreadsheet cells, research, source passages and images, and import ChatGPT attachments. Requested results pass through Cloudflare to ChatGPT. The relay does not save them. Your files stay on your PC.</p>
-  <p>Document and sheet proposals require review in Tauris. ChatGPT cannot delete or reopen deadlines.</p>
+  <h2>Additional workspace permissions</h2>
+  <p>ChatGPT can edit projects, relationship maps, entity tags and research, change the theme and focus, delete sheets, issues and work sessions, and move entities to or from trash. Queued changes apply automatically when your PC syncs. Pending text and cell edits stay in D1 until acknowledged.</p>
+  <p>While Tauris runs, ChatGPT can read file attachments, revision and activity history and backup details. It can save supported files to Tauris, export sources locally and start a local backup. File transfers pass through Cloudflare without entering the D1 queue.</p>
+  <p>Document and sheet edits, proposal decisions, permanent entity deletion, deadline undo and recovery restores require confirmation in Tauris. ChatGPT cannot directly delete or reopen deadlines or enable a tunnel.</p>
   <p>Requested permissions <code>${escapeHtml(auth.scope.join(' '))}</code>. Access can continue while your computer is offline.</p>
   <h2>Where is my setup code?</h2>
   <p>Copy the entire code starting with <code>tc-</code> from the same window that ran <strong>Setup Tauris Cloud.cmd</strong>. Paste it below and select <strong>Allow access</strong>. Never send the code in chat.</p>
   <p>If the code is missing or expired, double-click <strong>Get Tauris Code.cmd</strong> on the Windows PC you used for setup. Only the newest code works, once, for 20 minutes.</p>
   <p>This page expires after 10 minutes. If it has been open that long, reconnect from ChatGPT before entering your code.</p>
-  <form method="post" action="/authorize?tools=1">
+  <form method="post" action="/authorize?tools=2">
+    <input type="hidden" name="permission" value="${await workspacePermission(handle, env)}">
     <input type="hidden" name="handle" value="${escapeHtml(handle)}">
     <label>Tauris setup code or owner secret <input type="password" autocomplete="off" name="secret" required></label>
     <button name="decision" value="allow">Allow access</button>
@@ -121,6 +139,11 @@ async function authorize(request: Request, env: AuthEnv, oauth: OAuthHelpers) {
   if (form.get('decision') !== 'allow') {
     const denied = await oauth.denyConsent(request, handle)
     return new Response(null, { status: 303, headers: denied.headers })
+  }
+  const version = url.searchParams.get('tools')
+  const workspaceTools = version === '2' ? 2 : version === '1' ? 1 : 0
+  if (workspaceTools === 2 && form.get('permission') !== (await workspacePermission(handle, env))) {
+    return new Response('Reconnect Tauris to review the updated workspace permissions.', { status: 400 })
   }
   const credential = await checkCredential(form.get('secret') ?? '', env)
   if (!credential) {
@@ -154,7 +177,7 @@ async function authorize(request: Request, env: AuthEnv, oauth: OAuthHelpers) {
     userId: 'owner',
     metadata: {},
     scope: approved.request.scope,
-    props: { ownerTag: await ownerTag(env), workspaceTools: url.searchParams.get('tools') === '1' ? 1 : 0 }
+    props: { ownerTag: await ownerTag(env), workspaceTools }
   })
   approved.headers.set('Location', redirectTo)
   return new Response(null, { status: 303, headers: approved.headers })

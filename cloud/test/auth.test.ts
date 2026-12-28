@@ -64,13 +64,22 @@ async function start() {
   const html = await page.text()
   expect(html).not.toContain('<script>')
   const handle = html.match(/name="handle" value="([^"]+)"/)?.[1]
+  const permission = html.match(/name="permission" value="([^"]+)"/)?.[1]
+  if (!permission) throw new Error('Missing workspace consent')
   const cookie = page.headers.get('Set-Cookie')?.split(';')[0]
   if (!handle || !cookie) throw new Error('Missing consent binding')
-  const submit = (secret = bindings.OWNER_SECRET, decision = 'allow', source = origin, binding = cookie) =>
-    send('/authorize?tools=1', {
+  const submit = (
+    secret = bindings.OWNER_SECRET,
+    decision = 'allow',
+    source = origin,
+    binding = cookie,
+    level = '2',
+    signature = permission
+  ) =>
+    send('/authorize?tools=' + level, {
       method: 'POST',
       headers: { Origin: source, Cookie: binding },
-      body: new URLSearchParams({ decision, secret, handle })
+      body: new URLSearchParams({ decision, secret, handle, permission: signature })
     })
   return { client_id, submit, params, html }
 }
@@ -230,4 +239,61 @@ it('allows only one of two concurrent approvals using the same setup code', asyn
   const forms = await Promise.all([start(), start()])
   const results = await Promise.all(forms.map((form) => form.submit(code)))
   expect(results.map((response) => response.status).sort()).toEqual([303, 403])
+})
+
+it('binds the expanded owner consent to the displayed form, preserving all three grants through refresh', async () => {
+  const previous = await start()
+  const latest = await start()
+  const mismatch = previous.html.match(/name="permission" value="([^"]+)"/)?.[1]
+  expect(latest.html).toContain('/authorize?tools=2')
+  expect(latest.html).toContain('delete sheets')
+  expect(latest.html).toContain('require confirmation in Tauris')
+  expect(latest.html).toContain('File transfers')
+  expect((await latest.submit(undefined, 'allow', origin, undefined, '2', '')).status).toBe(400)
+  expect((await latest.submit(undefined, 'allow', origin, undefined, '2', mismatch)).status).toBe(400)
+  for (const [level, count] of [
+    ['0', 7],
+    ['1', 43],
+    ['2', 102]
+  ] as const) {
+    const { client_id, submit } = level === '2' ? latest : level === '1' ? previous : await start()
+    const allowed = await submit(undefined, 'allow', origin, undefined, level)
+    expect(allowed.status).toBe(303)
+    const callback = new URL(allowed.headers.get('Location')!)
+    const token = await exchange({
+      client_id,
+      grant_type: 'authorization_code',
+      code: callback.searchParams.get('code')!,
+      redirect_uri: redirect,
+      code_verifier: verifier
+    })
+    expect(token.status).toBe(200)
+    const first = await token.json<{ access_token: string; refresh_token: string }>()
+    const renewed = await exchange({
+      client_id,
+      grant_type: 'refresh_token',
+      refresh_token: first.refresh_token
+    })
+    expect(renewed.status).toBe(200)
+    const second = await renewed.json<{ access_token: string }>()
+    for (const { access_token } of [first, second]) {
+      const response = await send('/mcp', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Accept: 'application/json, text/event-stream',
+          Authorization: 'Bearer ' + access_token
+        },
+        body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list', params: {} })
+      })
+      expect(response.status).toBe(200)
+      const names = (await response.json<{ result: { tools: { name: string }[] } }>()).result.tools.map(
+        (t) => t.name
+      )
+      expect(names).toHaveLength(count)
+      expect(names.includes('bulk_create_entities')).toBe(level !== '0')
+      expect(names.includes('add_project_item')).toBe(level === '2')
+      expect(names.includes('delete_sheet')).toBe(level === '2')
+    }
+  }
 })

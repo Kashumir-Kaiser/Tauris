@@ -75,8 +75,8 @@ try {
         Write-Host 'Use one HTTPS plugin with the PC on or off. No tunnel or ongoing terminal is needed.'
         Write-Host 'Initial setup turns off local MCP and enables background sync at sign-in.'
         Write-Host 'Cloudflare stores deadline and entity metadata, plus queued requests until sync.'
-        Write-Host 'Files stay local. While Tauris runs, requested text, cells and images can pass'
-        Write-Host 'through Cloudflare to ChatGPT after you authorize the new tools.'
+        Write-Host 'Files stay local. Requested files and excerpts can pass through Cloudflare'
+        Write-Host 'to ChatGPT while Tauris runs. Reconnect your plugin to approve workspace edits.'
     }
     $node = Get-TaurisNode $cache
     $bin = Split-Path -Parent $node

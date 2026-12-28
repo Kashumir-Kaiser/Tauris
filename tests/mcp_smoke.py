@@ -128,6 +128,9 @@ def check_validation(call, invoked, tools, *, cloud):
         for required in tool["inputSchema"].get("required", []):
             assert required in args, (name, required)
             invalid.append({k: v for k, v in args.items() if k != required})
+            invalid.append({**args, required: None})
+        if cloud and not tool["annotations"]["readOnlyHint"]:
+            invalid.append({**args, "operation_id": "invalid-uuid"})
         for payload in invalid:
             rejected = call(name, fails=True, **payload)
             if cloud:

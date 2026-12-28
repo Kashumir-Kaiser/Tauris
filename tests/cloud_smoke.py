@@ -1,6 +1,7 @@
 """Linux loopback smoke test. Uses local D1/KV and Durable Objects, disposable keys and a real tauris-web process."""
 import base64
-from contextlib import contextmanager
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import ExitStack, contextmanager
 import hashlib
 import http.client
 import json
@@ -17,6 +18,7 @@ import time
 from urllib.parse import parse_qs, urlencode, urlsplit
 import uuid
 
+from workspace_smoke import READS, WRITES, LIVE_WRITES, Workspace, check_personal_map, check_workspace
 from mcp_smoke import (
     BIN, PNG, Client, boundary_rows, bulk_rows, check_boundary, check_bulk, check_deadline_defaults,
     check_entity_search,
@@ -55,6 +57,22 @@ def server(command, env, port):
 
 
 @contextmanager
+def restartable_desktop(cmd, env, local):
+    """Stop the entire host between batches while Wrangler keeps its local D1."""
+    with ExitStack() as running:
+        @contextmanager
+        def offline_batch():
+            running.close()  # server exits and waits for tauris-web to terminate
+            with socket.socket() as sock:
+                assert sock.connect_ex(("127.0.0.1", local)) != 0
+            yield
+            running.enter_context(server(cmd, env, local))
+
+        running.enter_context(server(cmd, env, local))
+        yield offline_batch
+
+
+@contextmanager
 def adapter(workspace):
     # Ask the actual adapter binary, independently of any checked-in MCP schema.
     env = dict(os.environ, TAURIS_DATA_DIR=str(workspace))
@@ -74,7 +92,7 @@ def adapter(workspace):
                 proc.kill()
 
 
-def connect(port, cert, desktop, *, legacy=False):
+def connect(port, cert, desktop, *, grant=2):
     origin = f"https://127.0.0.1:{port}"
     resource = origin + "/mcp"
     redirect = "https://chatgpt.com/connector_platform_oauth_redirect"
@@ -115,9 +133,12 @@ def connect(port, cert, desktop, *, legacy=False):
         response_type="code", redirect_uri=redirect, code_challenge_method="S256", code_challenge=challenge)))
     handle = re.search('name="handle" value="([^"]+)"', page)[1]
     action = re.search('<form method="post" action="([^"]+)"', page)[1]
-    assert action == "/authorize?tools=1"
-    _, approval = request("/authorize" if legacy else action, form=dict(secret=OWNER, handle=handle, decision="allow"),
-                          Origin=origin, Cookie=headers["Set-Cookie"].split(";")[0])
+    assert action == "/authorize?tools=2"
+    form = dict(secret=OWNER, handle=handle, decision="allow")
+    if grant == 2:
+        form["permission"] = re.search('name="permission" value="([^"]+)"', page)[1]
+    target = "/authorize" if grant == 0 else f"/authorize?tools={grant}"
+    _, approval = request(target, form=form, Origin=origin, Cookie=headers["Set-Cookie"].split(";")[0])
     # Capture the callback locally. No request goes to ChatGPT.
     code = parse_qs(urlsplit(approval["Location"]).query)["code"][0]
     reply, _ = request("/token", form=dict(grant_type="authorization_code", client_id=client,
@@ -137,13 +158,42 @@ def connect(port, cert, desktop, *, legacy=False):
 
     advertised = rpc("tools/list")["result"]["tools"]
     tools = {tool["name"]: tool for tool in advertised}
-    if legacy:
+    if grant == 0:
         assert set(tools) == {"get_deadline", "list_deadlines", "list_operations", "create_deadline",
                               "update_deadline", "create_sheet", "propose_document_edit"}
         return rpc
     names = {tool["name"] for tool in desktop}
     assert len(desktop) == len(names) == 42
-    assert len(advertised) == len(tools) and tools.keys() == names | {"list_operations"}, names ^ tools.keys()
+    expected = names | {"list_operations"}
+    if grant == 1:
+        desktop = json.loads((ROOT / "cloud/src/desktop-tools-v4.json").read_text())
+        assert {t["name"] for t in desktop} == names
+    if grant == 2:
+        assert not (expected & (READS | WRITES | LIVE_WRITES))
+        expected |= READS | WRITES | LIVE_WRITES
+        assert len(expected) == 102
+        stdio = {tool["name"]: tool for tool in desktop}
+        desktop = json.loads((ROOT / "cloud/src/desktop-tools.json").read_text())
+        assert {t["name"] for t in desktop} == expected - {"list_operations"}
+        for tool in desktop:
+            name = tool["name"]
+            if name in stdio:
+                assert stdio[name]["annotations"] == tool["annotations"], name
+                schema = tool["inputSchema"]
+                optional_fields = {
+                    "get_connections": {"limit": "integer", "offset": "integer"},
+                    "read_project": {"link_offset": "integer"},
+                    "create_deadline": {"document_id": "string"},
+                }.get(name)
+                if optional_fields:
+                    # Workspace extends the stdio inputs for pagination and
+                    # promoting an existing standalone draft to a deadline.
+                    fields = schema["properties"].copy()
+                    for key, field_type in optional_fields.items():
+                        assert field_type in fields.pop(key)["type"]
+                    schema = {**schema, "properties": fields}
+                assert stdio[name]["inputSchema"] == schema, name
+    assert len(advertised) == len(tools) and tools.keys() == expected, expected ^ tools.keys()
     for tool in desktop:
         name = tool["name"]
         cloud = tools[name]
@@ -163,6 +213,10 @@ def connect(port, cert, desktop, *, legacy=False):
         assert fields == local.get("properties", {}), name
         optional = {"create_sheet": "cells", "propose_document_edit": "mode"}.get(name)
         assert set(remote.get("required", [])) == set(local.get("required", [])) - {optional}, name
+    if grant == 1:
+        return rpc
+    writes = {name for name, tool in tools.items() if not tool["annotations"]["readOnlyHint"]}
+    assert writes - names == WRITES | LIVE_WRITES, writes
     # Match setup's post-deploy check, including Node's empty POST body.
     request("/sync/catalog", empty_post=True, expect_error=401, Authorization="Bearer " + token)
     request("/sync/catalog", dict(method="tools/call"), expect_error=400, Authorization="Bearer " + TOKEN)
@@ -197,7 +251,8 @@ def wait_applied(call, local, expected):
     for _ in range(180):
         rows = call("list_operations", limit=50)["items"]
         found = {row["operation_id"]: row for row in rows if row["operation_id"] in expected}
-        assert all(row["status"] != "conflict" for row in found.values()), found
+        conflicts = [row for row in found.values() if row["status"] == "conflict"]
+        assert not conflicts, conflicts
         if len(found) == len(expected) and all(row["status"] == "applied" for row in found.values()):
             return found
         time.sleep(.25)
@@ -211,16 +266,21 @@ def offline(call, item, project, source, doc):
     deadline = call("get_deadline", id=key)
     assert "NEVER_SYNC" not in json.dumps(deadline)
     call("read_document", fails=True, deadline_id=key)
+    file_op = str(uuid.uuid4())
+    call("save_file", operation_id=file_op, name="Offline.txt", data="YWJj", fails=True)
+    assert not call("list_operations", operation_id=file_op)["items"]
     for status in ["trashed", "open"]:
         call("update_deadline", fails=True, operation_id=str(uuid.uuid4()), id=key,
              revision=deadline["revision"], status=status)
     call("set_preferences", fails=True, assistant=True)
     call("save_research_note", fails=True, operation_id=str(uuid.uuid4()), title="Private", body="Denied")
     queued = {}
+    payloads = {}
 
     def enqueue(action, **args):
         op = str(uuid.uuid4())
         queued[action] = op
+        payloads[action] = dict(operation_id=op, **args)
         receipt = call(action, operation_id=op, **args)
         assert receipt["status"] == "pending" and receipt["operation_id"] == op
         assert call(action, operation_id=op, **args) == receipt
@@ -260,8 +320,27 @@ def offline(call, item, project, source, doc):
     call("bulk_create_entities", fails=True, operation_id=batch, group_id=group, entities=rows[:1])
     pending_rows = check_entity_search(call, pending=batch)
     assert rows[0]["note"]["summary"] not in json.dumps(pending_rows)
-    operations = call("list_operations")["items"]
-    assert len(operations) == len(queued) == 13, operations
+    assert len(queued) == 13
+    # Create a separate project offline. Resolve nested links, memberships,
+    # and parent references after the actual UUIDs are assigned by Tauris.
+    planned = enqueue("save_project", name="Offline project", color="#204060")["project_id"]
+    planned_doc = enqueue("create_document", project_id=planned, title="Offline draft")["document_id"]
+    bookmark = enqueue("create_source", project_id=planned, title="Saved site",
+                       url="https://example.org/resource")["source_id"]
+    enqueue("add_project_item", project_id=planned, kind="entity", id=entity)
+    enqueue("save_position", project_id=planned, kind="entity", id=entity, x=42, y=-12, group="Figures")
+    enqueue("bulk_add_project_items", project_id=planned, items=[
+        dict(kind="note", id="pending:" + queued["save_research_note"]), dict(kind="sheet", id=sheet)
+    ])
+    enqueue("bulk_link_items", links=[
+        dict(from_kind="document", from_id=planned_doc, to_kind="entity", to_id=entity, label="Describes"),
+        dict(from_kind="entity", from_id=entity, to_kind="source", to_id=bookmark, label="Source")
+    ])
+    enqueue("update_document_info", id=planned_doc, title="Offline report", word_target=500,
+            original_title="Offline draft", original_target=0)
+    enqueue("set_focus", kind="project", id=planned)
+    operations = call("list_operations", limit=50)["items"]
+    assert len(operations) == len(queued) == 22, operations
     for private in [QUOTE, SUMMARY, rows[0]["note"]["summary"], "For local review", "=25*5", "Check sales", "The source gives 125.", "NEVER_SYNC"]:
         assert private not in json.dumps(operations)
     call("get_operation_status", fails=True, group_id=group, operation_id=queued["create_entity"])
@@ -275,7 +354,7 @@ def offline(call, item, project, source, doc):
     assert [d["id"] for d in call("list_deadlines")["items"]] == [alias]
     finished = call("get_deadline", id=key)
     assert finished["status"] == "completed" and finished["sync_status"] == "pending"
-    return queued, alias
+    return queued, alias, payloads
 
 
 def online(call, local, workspace, item, project, source, image, doc, queued, alias):
@@ -290,6 +369,21 @@ def online(call, local, workspace, item, project, source, image, doc, queued, al
     entity = rows[queued["create_entity"]]["result_id"]
     note = rows[queued["save_research_note"]]["result_id"]
     sheet = rows[queued["create_sheet"]]["result_id"]
+    applied = rows[queued["save_project"]]["result_id"]
+    draft = rows[queued["create_document"]]["result_id"]
+    bookmark = rows[queued["create_source"]]["result_id"]
+    assert call("get_context")["focus"]["id"] == applied
+    assert call("get_document", document_id=draft)["word_target"] == 500
+    snapshot = call("read_project", project_id=applied)
+    assert snapshot["project"]["name"] == "Offline project"
+    members = {m["id"]: m for m in snapshot["items"]}
+    assert set(members) == {entity, draft, note, sheet, bookmark}, members
+    assert members[draft]["title"] == "Offline report"
+    assert members[bookmark]["title"] == "Saved site"
+    assert [members[entity][k] for k in ("x", "y", "group")] == [42, -12, "Figures"]
+    assert {(link["from_id"], link["to_id"], link["label"]) for link in snapshot["links"] if link["manual"]} == {
+        (draft, entity, "Describes"), (entity, bookmark, "Source")
+    }
     assert call("get_recovery_status")["sequence"] > 0
     assert project in {p["id"] for p in call("get_context")["projects"]}
     assert len(call("list_deadlines", status="all")["items"]) == 2
@@ -412,16 +506,45 @@ def check_local_receipt(call, op, local_id, remote_id=None):
         assert default == remote
 
 
+def check_disconnected(call, invoked, queueable, operation):
+    # Use the same valid inputs that reached the live desktop. A transport
+    # failure must be explicit and must never create a pending attachment,
+    # file export or backup job for the next time Tauris opens.
+    snapshot = {"get_deadline", "list_deadlines", "get_operation_status", "search_entities"}
+    assert call("get_operation_status", operation_id=operation)["items"][0]["status"] == "applied"
+    assert call("list_operations", operation_id=operation)["items"][0]["status"] == "applied"
+    live = set(invoked) - queueable - snapshot - {"list_operations"}
+    assert len(live) == 53, live
+
+    def rejected(name):
+        args = dict(invoked[name])
+        if name in snapshot:
+            args["live"] = True
+        write = name in LIVE_WRITES or name == "import_source"
+        if write:
+            args["operation_id"] = str(uuid.uuid4())
+        reply = call(name, fails=True, **args)
+        assert "No live Tauris reply" in reply["result"]["content"][0]["text"], (name, reply)
+        if write:
+            assert not call("list_operations", operation_id=args["operation_id"])["items"]
+
+    # The relay limits concurrent calls to eight.
+    with ThreadPoolExecutor(max_workers=5) as pool:
+        list(pool.map(rejected, sorted(live | snapshot)))
+    print("All 53 live actions and 4 explicit live reads reported an offline desktop without queueing.")
+
+
 def exercise(directory, port, cert):
     with adapter(directory / "inventory") as client:
         desktop = client.send("tools/list", {})["result"]["tools"]
-    legacy = connect(port, cert, desktop, legacy=True)
+    legacy = connect(port, cert, desktop, grant=0)
+    prior_workspace = connect(port, cert, desktop, grant=1)
     call, invoked, advertised = connect(port, cert, desktop)
     local = free_port()
     data = directory / "workspace"
     env = dict(os.environ, TAURIS_DATA_DIR=str(data), TAURIS_CLOUD_WORKSPACE=str(data),
                TAURIS_CLOUD_URL=f"https://127.0.0.1:{port}", TAURIS_CLOUD_TOKEN=TOKEN,
-               TAURIS_CLOUD_TOOLS="1", TAURIS_PORT=str(local), TAURIS_BACKUP_DIR="",
+               TAURIS_CLOUD_TOOLS="1", TAURIS_CLOUD_WORKSPACE_TOOLS="1", TAURIS_PORT=str(local), TAURIS_BACKUP_DIR="",
                TAURIS_DIST=str(ROOT / "dist"), SSL_CERT_FILE=str(cert))
     cmd = [str(BIN / "tauris-web")]
     # Simulate an upgrade from a local-only installation, then turn off
@@ -453,14 +576,32 @@ def exercise(directory, port, cert):
             time.sleep(.15)
         assert cloud["last_sync"], cloud
         assert call("get_deadline", id=item["id"])["sync_status"] == "synced"
+        # An existing full authorization for the previous 43 tools cannot
+        # silently acquire management permissions from a Worker update.
+        denied = prior_workspace("tools/call", name="add_project_item", arguments=dict(
+            project_id="personal", kind="source", id=source, operation_id=str(uuid.uuid4())))
+        assert "error" in denied or denied["result"].get("isError"), denied
         denied = legacy("tools/call", name="read_source", arguments={"id": source})
         assert "error" in denied or denied["result"].get("isError"), denied
 
-    queued, alias = offline(call, item, project, source, doc)
+    queued, alias, payloads = offline(call, item, project, source, doc)
     old = legacy("tools/call", name="list_operations", arguments={})["result"]
     assert json.loads(old["content"][0]["text"])["result"]["items"] == []
-    with server(cmd, env, local):
+    restricted = prior_workspace("tools/call", name="list_operations", arguments={"limit": 50})["result"]
+    old_rows = json.loads(restricted["content"][0]["text"])["result"]["items"]
+    assert len(old_rows) == 13 and not any(row["action"] in WRITES for row in old_rows), old_rows
+    restricted = prior_workspace("tools/call", name="get_operation_status",
+                                 arguments={"operation_id": queued["save_project"]})["result"]
+    assert not json.loads(restricted["content"][0]["text"])["result"]["items"]
+    with restartable_desktop(cmd, env, local) as offline_batch:
         online(call, local, data, item, project, source, image, doc, queued, alias)
+        for action, args in payloads.items():
+            receipt = call(action, **args)
+            assert receipt["status"] == "applied" and receipt["operation_id"] == queued[action], receipt
+        assert not (data / "exports" / "Offline.txt").exists()
+        restricted = prior_workspace("tools/call", name="get_operation_status",
+                                     arguments={"operation_id": queued["save_project"], "live": True})["result"]
+        assert not json.loads(restricted["content"][0]["text"])["result"]["operations"]
         check_local_receipt(call, op, saved["id"])
         call("create_entity", operation_id=op, kind="topic", name="After Cloud")
         remote = wait_applied(call, local, {op})[op]["result_id"]
@@ -472,6 +613,14 @@ def exercise(directory, port, cert):
         wait_applied(call, local, {batch})
         saved = call("get_operation_status", operation_id=batch, live=True)["operations"][0]
         check_boundary(call, saved["result"])
+        workspace = Workspace(call, lambda operations: wait_applied(call, local, operations), offline_batch)
+        check_workspace(workspace, data, item, source, doc, lambda *a, **kw: ui(local, *a, **kw))
+        check_personal_map(workspace)
+        writes = {tool["name"] for tool in advertised if not tool["annotations"]["readOnlyHint"]}
+        queueable = writes - LIVE_WRITES - {"import_source"}
+        tested = set(queued) | workspace.offline_actions
+        assert len(queueable) == 44 and tested == queueable, tested ^ queueable
+        print(f"All {len(tested)} queued write tools passed with the desktop stopped, retry and restart.")
         check_validation(call, invoked, advertised, cloud=True)
         assert not (data / "bridge.json").exists()
     assert len(call("list_deadlines", status="completed")["items"]) == 2
@@ -480,6 +629,7 @@ def exercise(directory, port, cert):
     call("read_source", fails=True, id=source)
     check_entity_search(call)
     check_deadline_defaults(call)
+    check_disconnected(call, invoked, queueable, queued["create_entity"])
     print(f"Cloud smoke passed. All {len(invoked)} tools with success and validation checks, "
           "including bulk import, rollback, local UUID collisions, staged import and unsafe URL rejection. "
           "Local MCP off during Cloud calls, offline writes, live reads, review, consent and restart.")

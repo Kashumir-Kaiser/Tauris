@@ -9,10 +9,11 @@ ROOT = Path(__file__).resolve().parents[1]
 EXE = "Tauris-Setup-x64.exe"
 FILES = (
     "Setup Tauris Cloud.cmd", "Get Tauris Code.cmd", "LICENSE", "package.json",
+    "docs/cloud.md", "docs/desktop-cloud-audit.md",
     "scripts/cloud-bootstrap.ps1", "scripts/cloud-connect.ps1", "scripts/cloud-desktop.ps1",
     "scripts/cloud-hash.ps1", "scripts/cloud-state.ps1", "scripts/setup-cloud.mjs", "scripts/cloud-installer.json",
     "cloud/package.json", "cloud/package-lock.json", "cloud/wrangler.example.jsonc",
-    "cloud/src/desktop-tools.json", "cloud/src/auth.ts", "cloud/src/catalog.ts",
+    "cloud/src/desktop-tools.json", "cloud/src/desktop-tools-v4.json", "cloud/src/auth.ts", "cloud/src/catalog.ts",
     "cloud/src/index.ts", "cloud/src/mcp.ts", "cloud/src/relay.ts", "cloud/src/sync.ts",
     "cloud/migrations/0001_cloud.sql", "cloud/migrations/0002_pairing.sql",
     "cloud/migrations/0003_workspace_tools.sql", "cloud/migrations/0004_entity_search.sql",
@@ -49,6 +50,6 @@ def package(archive, target):
 if __name__ == "__main__":
     parser = ArgumentParser(description=__doc__)
     parser.add_argument("archive", type=Path, help="Tauris-Setup-x64.zip from Windows installer CI")
-    parser.add_argument("target", type=Path, nargs="?", default=Path("Tauris-Cloud-Windows-x64.zip"))
+    parser.add_argument("target", type=Path, nargs="?", default=Path("Tauris-Cloud-" + json.loads((ROOT / "package.json").read_bytes())["version"] + "-Windows-x64.zip"))
     args = parser.parse_args()
     package(args.archive, args.target)

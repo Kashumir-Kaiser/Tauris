@@ -4,7 +4,7 @@
 
 ## Optional local access
 
-Use this setup for the optional local adapter. Tauris Cloud provides the same tools, including live file access while Tauris is running, with local access switched off.
+Use this setup for the optional local adapter. Tauris Cloud includes these 42 tools plus 59 more workspace tools and the queue reader. See the [complete command audit](desktop-cloud-audit.md) for project membership, map layout, files, recovery and review permissions. Local MCP can stay off.
 
 The local app owns scheduling, writing and storage. A separate `tauris-mcp` executable speaks MCP over standard input and output. It forwards a limited set of commands to the running app using a per-launch credential on loopback. No inbound internet port is required.
 

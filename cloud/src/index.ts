@@ -11,9 +11,9 @@ export interface Bindings extends AuthEnv {
 
 const oauth = withOAuth<Bindings>({
   fetch(request, env, ctx) {
-    // Grants issued before the expanded consent retain only their seven tools.
-    const full = (ctx.props as { workspaceTools?: number }).workspaceTools === 1
-    return mcp(request, env.DB, full ? env.RELAY : undefined)
+    // Never expand a grant when refreshing a token or installing a newer Worker.
+    const version = (ctx.props as { workspaceTools?: number }).workspaceTools
+    return mcp(request, env.DB, version === 1 || version === 2 ? env.RELAY : undefined, version === 2)
   }
 })
 

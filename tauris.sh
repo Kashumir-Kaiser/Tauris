@@ -75,6 +75,7 @@ find_python() {
 mcp_test() {
   local python bin
   python=$(find_python)
+  "$python" tests/test_desktop_cloud_audit.py
   cargo build "${portable[@]}" --bin tauris-web --bin tauris-mcp
   bin=$(debug_dir "$python")
   TAURIS_TEST_BIN="$bin" "$python" tests/mcp_smoke.py

@@ -89,6 +89,7 @@ export async function sync(request: Request, { DB, SYNC_SECRET }: Bindings) {
   }
   const full = request.headers.get('X-Tauris-Tools') === '1'
   const bulk = full && request.headers.get('X-Tauris-Bulk') === '1'
+  const workspace = bulk && request.headers.get('X-Tauris-Workspace') === '1'
   const max = full ? limit + 1024 * 1024 : limit
   if (Number(request.headers.get('content-length')) > max) return new Response(null, { status: 413 })
   const bytes = await request.arrayBuffer()
@@ -156,12 +157,23 @@ export async function sync(request: Request, { DB, SYNC_SECRET }: Bindings) {
           )
     )
   }
-  const compatible = bulk ? '1' : full ? "action <> 'bulk_create_entities'" : 'extended=0'
+  // A legacy desktop must not receive a newer operation, forge its receipt,
+  // or process later jobs that might depend on a pending project or document.
+  const compatible = workspace
+    ? '1'
+    : bulk
+      ? 'extended<=1'
+      : full
+        ? "extended<=1 AND action <> 'bulk_create_entities'"
+        : 'extended=0'
+  const beforeIncompatible = workspace
+    ? '1'
+    : `seq < coalesce((SELECT min(seq) FROM operations WHERE status='pending' AND NOT (${compatible})),9223372036854775807)`
   for (const receipt of receipts) {
     statements.push(
       DB.prepare(
         `UPDATE operations SET status=?2, result_id=?3, finished_at=?4, args=NULL
-      WHERE operation_id=?5 AND status='pending' AND ${compatible} AND ${owns}`
+      WHERE operation_id=?5 AND status='pending' AND ${compatible} AND ${beforeIncompatible} AND ${owns}`
       ).bind(workspace_id, receipt.status, receipt.id ?? null, now, receipt.operation_id)
     )
   }
@@ -171,7 +183,7 @@ export async function sync(request: Request, { DB, SYNC_SECRET }: Bindings) {
       workspace_id
     ),
     DB.prepare(
-      `SELECT action,args FROM operations WHERE status='pending' AND ${compatible} AND ${owns} ORDER BY seq LIMIT 10`
+      `SELECT action,args FROM operations WHERE status='pending' AND ${compatible} AND ${beforeIncompatible} AND ${owns} ORDER BY seq LIMIT 10`
     ).bind(workspace_id)
   )
   const results = await DB.batch<{ action: string; args: string }>(statements)
@@ -183,6 +195,12 @@ export async function sync(request: Request, { DB, SYNC_SECRET }: Bindings) {
         args: JSON.parse(String(row.args))
       }))
     },
-    { headers: { 'X-Tauris-Tools': '1', ...(bulk ? { 'X-Tauris-Bulk': '1' } : {}) } }
+    {
+      headers: {
+        'X-Tauris-Tools': '1',
+        ...(bulk ? { 'X-Tauris-Bulk': '1' } : {}),
+        ...(workspace ? { 'X-Tauris-Workspace': '1' } : {})
+      }
+    }
   )
 }

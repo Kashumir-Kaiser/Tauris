@@ -296,7 +296,7 @@ test(
 )
 
 test(
-  'Windows pairing requires the new app and upgrades only matching v1/v2/v3 DPAPI credentials',
+  'Windows pairing requires the new app and upgrades only matching v1/v2/v3/v4 DPAPI credentials',
   {
     skip: process.platform !== 'win32'
   },
@@ -310,13 +310,13 @@ test(
     $folder = Join-Path $env:LOCALAPPDATA 'Tauris'
     [void][IO.Directory]::CreateDirectory($folder)
     $appPath = Join-Path $folder 'tauris.exe'
-    [IO.File]::WriteAllText($appPath, 'tauris-cloud-bulk-v4')
+    [IO.File]::WriteAllText($appPath, 'tauris-cloud-workspace-v5')
     . .\scripts\cloud-desktop.ps1 -Phase Prepare
     Add-Type -AssemblyName System.Security
     $request = [Console]::In.ReadToEnd()
     $scope = [Security.Cryptography.DataProtectionScope]::CurrentUser
     [void][IO.Directory]::CreateDirectory($state)
-    foreach ($version in @($legacyProtocol, $independentProtocol, $toolsProtocol, $protocol)) {
+    foreach ($version in @($legacyProtocol, $independentProtocol, $toolsProtocol, $bulkProtocol, $protocol)) {
         [IO.File]::WriteAllText($appPath, $version)
         if ((Test-Compatible $appPath) -ne ($version -ceq $protocol)) { throw 'Wrong app eligibility' }
         $old = $request | ConvertFrom-Json
@@ -374,7 +374,7 @@ test(
     $ErrorActionPreference = 'Stop'
     $folder = Join-Path $env:LOCALAPPDATA 'Tauris'
     [void][IO.Directory]::CreateDirectory($folder)
-    [IO.File]::WriteAllText((Join-Path $folder 'tauris.exe'), 'tauris-cloud-bulk-v4')
+    [IO.File]::WriteAllText((Join-Path $folder 'tauris.exe'), 'tauris-cloud-workspace-v5')
     . .\scripts\cloud-desktop.ps1 -Phase Prepare
     $root = $env:LOCALAPPDATA
     $stage = Join-Path $root 'stage'

@@ -11,7 +11,8 @@ $state = Join-Path $env:LOCALAPPDATA 'TaurisCloud'
 $pairing = Join-Path $state 'desktop.bin'
 $binding = Join-Path $env:LOCALAPPDATA 'TaurisData\cloud-binding.json'
 $report = Join-Path $state 'desktop-status.json'
-$protocol = 'tauris-cloud-bulk-v4'
+$protocol = 'tauris-cloud-workspace-v5'
+$bulkProtocol = 'tauris-cloud-bulk-v4'
 $toolsProtocol = 'tauris-cloud-tools-v3'
 $independentProtocol = 'tauris-cloud-independent-v2'
 $legacyProtocol = 'tauris-cloud-desktop-dpapi-v1'
@@ -117,7 +118,7 @@ function Save-Pairing([bool]$Running = $false) {
         try {
             $bytes = [Security.Cryptography.ProtectedData]::Unprotect([IO.File]::ReadAllBytes($pairing), $null, $scope)
             $saved = [Text.Encoding]::UTF8.GetString($bytes) | ConvertFrom-Json
-            if ($saved.protocol -cnotin @($legacyProtocol, $independentProtocol, $toolsProtocol, $protocol) -or $saved.url -cne $request.url -or $saved.token -cne $request.token) {
+            if ($saved.protocol -cnotin @($legacyProtocol, $independentProtocol, $toolsProtocol, $bulkProtocol, $protocol) -or $saved.url -cne $request.url -or $saved.token -cne $request.token) {
                 throw 'Different pairing'
             }
         } catch { throw 'The existing encrypted desktop pairing differs. It was left unchanged.' }

@@ -147,12 +147,12 @@ test('fresh setup provisions once and reuses the encrypted state without rotatin
   assert.deepEqual(data.calls, [{ SYNC_SECRET: state.token, OWNER_SECRET: state.owner }, null])
 })
 
-test('v4 upgrades in place even after an interrupted pairing, with no new URL, D1 or secrets', async () => {
+test('v5 upgrades in place even after an interrupted pairing, with no new URL, D1 or secrets', async () => {
   const { data, hooks, state } = fixture()
   const first = await provision(state, hooks)
-  const previous = { ...data.saved, workerVersion: 4, awaitingPair: true }
+  const previous = { ...data.saved, workerVersion: 5, awaitingPair: true }
   const next = await provision(previous, hooks)
-  assert.equal(data.saved.workerVersion, 5)
+  assert.equal(data.saved.workerVersion, 6)
   assert.equal(data.saved.awaitingPair, undefined)
   assert.equal(next.url, first.url)
   assert.equal(data.writes, 2)
@@ -424,7 +424,7 @@ test('the code appears before any browser or clipboard action, even when those f
   }
 })
 
-test('upgrades refresh the existing plugin first and only reconnect old grants', () => {
+test('upgrades renew consent on the existing plugin and verify project tools', () => {
   const lines = []
   showCode(
     { url: origin + '/mcp', code: 'mock-code', existing: true },
@@ -436,7 +436,7 @@ test('upgrades refresh the existing plugin first and only reconnect old grants',
   )
   assert.match(
     lines.join(' '),
-    /existing Tauris Cloud.*Refresh.*bulk_create_entities.*seven tools.*disconnect.*Allow access.*Refresh.*create_entity.*save_research_note/
+    /existing Tauris Cloud.*Disconnect and reconnect.*same URL.*Press C.*Allow access.*Refresh.*add_project_item.*bulk_add_project_items/
   )
   assert.doesNotMatch(lines.join(' '), /add a custom MCP server/)
 })
@@ -445,7 +445,7 @@ test('ready requires the exact catalog, retries stale deployments and never foll
   const origin = 'https://tauris-a.example.workers.dev'
   const expected = JSON.parse(readFileSync('cloud/src/desktop-tools.json', 'utf8')).map((t) => t.name)
   expected.push('list_operations')
-  assert.equal(expected.length, 43)
+  assert.equal(expected.length, 102)
   const responses = [
     new Response(null, { status: 404 }),
     Response.json({ tools: expected.slice(0, 7) }),
@@ -462,7 +462,7 @@ test('ready requires the exact catalog, retries stale deployments and never foll
   }
   await verifyCatalog(origin, secret, request, async () => {})
   assert.equal(responses.length, 0)
-  const bad = expected.map((n) => (n === 'bulk_create_entities' ? 'create_entity' : n))
+  const bad = expected.map((n) => (n === 'add_project_item' ? 'create_entity' : n))
   await assert.rejects(
     verifyCatalog(
       origin,
@@ -470,7 +470,7 @@ test('ready requires the exact catalog, retries stale deployments and never foll
       async () => Response.json({ tools: bad }),
       async () => {}
     ),
-    /confirm all 43 tools/
+    /confirm all 102 tools/
   )
   await assert.rejects(
     verifyCatalog('https://example.org', secret, assert.fail, async () => {}),

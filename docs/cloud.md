@@ -7,15 +7,15 @@ Use **@Tauris Cloud** whether your PC is on or off. ChatGPT always calls the sam
 ## Upgrade an existing connection
 
 1. On the Windows PC and account used for setup, save your work and choose **Quit Tauris** in the system tray.
-2. Extract the complete **Tauris-Cloud-Windows-x64.zip** into a new writable folder and double-click **Setup Tauris Cloud.cmd**. The bundle includes the precompiled Windows app. The launcher verifies its SHA-256, installs it if needed, updates the same Worker and database, checks the deployed tool names and waits for desktop sync. Sign in to Cloudflare if prompted.
-3. In [ChatGPT Plugins](https://chatgpt.com/plugins), open your existing **Tauris Cloud** connection, select **Refresh** and check for **43 tools**, including `bulk_create_entities`, `create_entity` and `save_research_note`. Start a new chat.
-4. **Only if you still see the original seven tools**, disconnect and reconnect that existing plugin with the same URL. Check the hostname and the expanded permissions. Press **C** in the original setup window under **ONE-TIME CODE**, paste the code into the Tauris authorization form, click **Allow access** and refresh. A grant for the original seven tools cannot read your local content.
+2. Extract the complete **Tauris-Cloud-1.1.3-Windows-x64.zip** into a new writable folder and double-click **Setup Tauris Cloud.cmd**. The bundle includes the precompiled Windows app. The launcher verifies its SHA-256, installs it if needed, updates the same Worker and database, checks the deployed tool names and waits for desktop sync. Sign in to Cloudflare if prompted.
+3. In [ChatGPT Plugins](https://chatgpt.com/plugins), disconnect and reconnect your **existing Tauris Cloud** connection using the same URL. The old seven-tool and 43-tool authorizations keep their original permissions even after a refresh.
+4. Check the hostname and the expanded permissions. Press **C** in the **same setup window** under **ONE-TIME CODE**. Paste the code into **Tauris setup code or owner secret** and click **Allow access**. Select **Refresh**, check for `add_project_item` and `bulk_add_project_items`, then start a new chat.
 
 The [standalone updater](https://github.com/Kashumir-Kaiser/Tauris/blob/main/Update%20Tauris%20Cloud.cmd) downloads the current main branch. The source ZIP and the standalone updater can retrieve a missing installer from the public GitHub Actions archive via nightly.link. The launcher verifies the pinned archive and executable checksums before installation. If the artifact expires, use the complete Windows bundle. No setup path installs a compiler. Keep the encrypted setup files and your existing Worker URL. **Get Tauris Code.cmd** only replaces an expired code.
 
 ## Windows quick setup
 
-1. Use **Tauris-Cloud-Windows-x64.zip** or [download the main branch ZIP](https://github.com/Kashumir-Kaiser/Tauris/archive/refs/heads/main.zip) and extract the **whole folder** to a short writable path. Save your work and quit Tauris from the tray.
+1. Use **Tauris-Cloud-1.1.3-Windows-x64.zip** or [download the main branch ZIP](https://github.com/Kashumir-Kaiser/Tauris/archive/refs/heads/main.zip) and extract the **whole folder** to a short writable path. Save your work and quit Tauris from the tray.
 2. Double-click **Setup Tauris Cloud.cmd**. The progress window runs automatically. Sign in to Cloudflare if prompted. If several Cloudflare accounts are available, choose the account in the setup dialog.
 3. After the first sync, setup opens [ChatGPT Plugins](https://chatgpt.com/plugins). Choose **+ → Add custom MCP server**, name it **Tauris Cloud** and press **U** in the original setup window to copy the URL. Paste the HTTPS URL including `/mcp` and choose **OAuth** with automatic registration. Skip Tunnel.
 4. Check the hostname on the Tauris consent page against the URL in setup. Under **ONE-TIME CODE** in the original setup window, find the line starting with `tc-`. Press **C** to copy it. Paste it into **Tauris setup code or owner secret** and click **Allow access**. Never send it in chat. Review the tools and install the private plugin. Close setup. Try the [offline test](#5-connect-chatgpt).
@@ -32,7 +32,7 @@ The [standalone updater](https://github.com/Kashumir-Kaiser/Tauris/blob/main/Upd
 
 **What setup does.** The launcher handles Node, a desktop upgrade if needed, D1, KV, workers.dev, the Worker, secrets, desktop pairing and the first sync. It requests background startup at Windows sign-in on initial enrollment. You can check this setting under Reminders. The Windows installer is unsigned. The launcher checks its SHA-256 against the pinned build. It never compiles Tauris on your PC.
 
-**Updating or recovering from a timeout.** Keep the Cloudflare resources and the encrypted local files. Extract the current main ZIP and run **Setup Tauris Cloud.cmd** under the same Windows login. It checks the account and resource IDs, updates older Workers in place and preserves both secrets and any deliberate sync pause. After a failed readiness check on this version, setup resumes pairing without another upload. The code works once and expires after 20 minutes. Double-click **Get Tauris Code.cmd** if you need another after setup has finished. Existing HTTPS connections can use Refresh in ChatGPT to pick up new tool descriptions. Manual cloud variables, alternate data directories and nonstandard install locations require the manual instructions below.
+**Updating or recovering from a timeout.** Keep the Cloudflare resources and the encrypted local files. Extract the current main ZIP and run **Setup Tauris Cloud.cmd** under the same Windows login. It checks the account and resource IDs, updates older Workers in place and preserves both secrets and any deliberate sync pause. After a failed readiness check on this version, setup resumes pairing without another upload. The code works once and expires after 20 minutes. Double-click **Get Tauris Code.cmd** if you need another after setup has finished. Reconnect your existing plugin once to grant new workspace permissions. Refresh alone updates descriptions within an existing grant. Manual cloud variables, alternate data directories and nonstandard install locations require the manual instructions below.
 
 Setup also checks the database migration and compares the deployed MCP tool names against the bundled desktop catalog using an authenticated, read-only request to `/sync/catalog`. A cached ChatGPT tool list or an older grant still needs the steps above. A normal public MCP check returns HTTP 401 with an OAuth challenge. If the challenge header is missing, setup verifies both discovery documents on the Worker hostname. A DNS or TLS failure includes the error code. If the printed discovery link also fails in a browser, test from another network. Do not turn off certificate checks. If Cloudflare requires email verification or Workers onboarding, complete it in that account and rerun setup.
 
@@ -93,6 +93,7 @@ Quit Tauris from the tray. In Windows search for **Edit environment variables fo
 | `TAURIS_CLOUD_URL` | The Worker HTTPS origin, without `/mcp` or `/sync` |
 | `TAURIS_CLOUD_TOKEN` | The exact value of `SYNC_SECRET` |
 | `TAURIS_CLOUD_TOOLS` | Set to `1` to enable entity metadata, extended queued writes and live desktop requests. Without this opt-in a manual setup keeps the original sync protocol. |
+| `TAURIS_CLOUD_WORKSPACE_TOOLS` | Set to `1` alongside `TAURIS_CLOUD_TOOLS=1` for the 1.1.3 workspace actions. Reconnect the existing plugin after upgrading. |
 | `TAURIS_CLOUD_WORKSPACE` | Leave unset for the normal install. If you set `TAURIS_DATA_DIR`, use the same absolute directory for both variables. |
 
 Start Tauris again from a fresh session. Enable **Settings → Tauris Cloud → Cloudflare sync on this computer**. Refresh until the first successful sync appears. This binds D1 to your workspace. With the variables set and cloud sync enabled, sync starts automatically. The desktop normally polls every 30 seconds, checks for more work after one second when processing a batch, and backs off to five minutes on errors.
@@ -102,28 +103,34 @@ Start Tauris again from a fresh session. Enable **Settings → Tauris Cloud → 
 1. Open [ChatGPT Plugins](https://chatgpt.com/plugins) in a browser. Choose **+ → Add custom MCP server** and call it **Tauris Cloud**.
 2. Choose the HTTPS connection, enter the Worker URL followed by **/mcp**, and select **OAuth** with automatic client registration. Leave manual client credentials blank. Create the private plugin. Custom MCP availability depends on your account and workspace.
 3. Check that the sign-in page is on your exact Worker hostname. Enter **OWNER_SECRET** there and approve only a connection you initiated. Never enter the desktop token on this page.
-4. Review all 43 tools, install the plugin and select **@Tauris Cloud** in a new chat. Use this same plugin after starting or stopping the desktop.
+4. Review all 102 tools, install the plugin and select **@Tauris Cloud** in a new chat. Use this same plugin after starting or stopping the desktop.
 
 **Try it.** Quit Tauris and ask “@Tauris Cloud, list my open deadlines and the last sync time. Queue a test deadline for 1 April 2099 at 15:00 Asia/Ho_Chi_Minh with a 90-minute reminder. Give me the operation ID.” List open deadlines again. The new deadline should be visible immediately with `sync_status: pending`. Restart Tauris, then ask for the same operation ID again. Confirm one local entry and an applied receipt.
 
 ## What works with the PC off
 
-All 42 desktop tool names are available through the same connection, plus the cloud queue reader. Check the last sync timestamp before relying on an offline result. The local app assigns permanent IDs and validates revisions when it syncs.
+The [complete audit](desktop-cloud-audit.md) maps every desktop command and explains the local exceptions. Five tools return synced data or receipts with the PC off. Another 44 accept queued changes. The remaining 53 tools need Tauris running. Check the last sync time before relying on an offline result. The desktop assigns permanent IDs and checks revisions when it syncs.
 
-| Availability | Tools |
+| Availability | Selected tools |
 | --- | --- |
 | Read synced or pending records and receipts | `list_deadlines`, `get_deadline`, `search_entities`, `get_operation_status`, `list_operations` |
-| Queue scheduling changes | `create_deadline`, `update_deadline`, `schedule_work_session` |
-| Queue research, tagging and links | `create_entity`, `bulk_create_entities`, `save_research_note`, `tag_entity`, `link_items` |
-| Queue sheets, proposals and discussions | `create_sheet`, `propose_sheet_edit`, `propose_document_edit`, `create_issue`, `reply_to_issue` |
-| Live project and workspace access | `get_context`, `get_recovery_status`, `read_project`, `get_connections`, `search_workspace` |
-| Live research | `get_entity_context`, `list_entity_tags`, `suggest_entities`, `search_research`, `get_evidence`, `get_research_trail` |
-| Live sources and ChatGPT attachments | `list_sources`, `search_sources`, `read_source`, `get_source_passage`, `list_source_notes`, `read_source_image`, `import_source` |
-| Live files, issues and calendar details | `read_document`, `list_sheets`, `read_sheet`, `list_issues`, `get_issue_context`, `list_work_sessions`, `list_reminders` |
+| Queue scheduling and work | `create_deadline`, `update_deadline`, `schedule_work_session`, `delete_work_session` |
+| Queue project membership, placement and links | `save_project`, `add_project_item`, `bulk_add_project_items`, `save_position`, `remove_project_item`, `link_items`, `bulk_link_items`, `unlink_items` |
+| Queue research and tagging | `create_entity`, `bulk_create_entities`, `update_entity`, `save_research_note`, `update_research_note`, `tag_entity`, `untag_entity` |
+| Queue drafts, sheets and issues | `create_document`, `create_sheet`, `update_document_info`, `create_issue`, `update_issue`, `reply_to_issue` |
+| Queue for local review | `save_document`, `save_sheet`, `review_suggestion`, `review_sheet_suggestion`, `undo_deadline`, `purge_entity`, `restore_item`, `restore_point`, `restore_backup` |
+| Live project, research and workspace access | `get_context`, `get_bootstrap`, `list_items`, `read_project`, `get_connections`, `search_workspace`, `get_entity_context`, `get_evidence` |
+| Live documents, sources, files and history | `read_document`, `read_sheet`, `read_source`, `read_file`, `import_source`, `save_file`, `create_backup`, `preview_point` |
 
 For example, ask **“Create a mock topic called Test Revenue. Attach a note titled Test Gross Margin with the formula (Revenue − Cost of sales) / Revenue. Give me both operation IDs.”** The note can refer to the new entity's `pending:` ID before the PC comes online. After sync, use `get_entity_context` and `search_research` to verify the link and read the saved note. A standalone note defaults to the Personal project.
 
-Each write uses a fresh UUID. Retry identical requests with the original UUID. The desktop resolves pending references in order. For queued writes, `pending` means waiting for sync, `applied` means saved locally, and `conflict` means Tauris rejected the change. Document and spreadsheet proposals still require review. Only the owner can reopen or delete deadlines. Notifications run on the PC and cannot fire before it reconnects.
+Each write uses a fresh UUID. Retry identical requests with the original UUID. The desktop resolves pending references in order. For queued writes, `pending` means waiting for sync, `applied` means saved locally, and `conflict` means Tauris rejected the change. For proposed edits and requests requiring owner review, `applied` means Tauris saved the request. Check the underlying record after local approval. The Cloud requests panel handles proposal decisions, permanent entity deletion, deadline undo and restores. An owner must preview recovery before accepting a restore. Only the owner can reopen or delete deadlines. Notifications run on the PC and cannot fire before it reconnects.
+
+### Populate and verify a project map
+
+1. Get permanent entity IDs from live import receipts or `search_entities`. Use `project_id` of `personal` for Personal. To place one entity call `add_project_item` with `kind` of `entity`, its `id` and the project ID. Set `group`, `label`, `pinned`, `x` and `y` as needed.
+2. For a large map use `bulk_add_project_items` with the project ID and up to 100 rows in `items`. Add both endpoints. Use `bulk_link_items` with up to 100 `links` per batch. Each row has `from_kind`, `from_id`, `to_kind` and `to_id`, with an optional label. Placement and linking are separate operations.
+3. Check every operation ID. After sync, read each page of `read_project` with `next_offset`. Follow `next_link_offset` as `link_offset` within each page. Compare the set of member IDs and link endpoints to the requested sets, accounting for any links returned on more than one page. Page `get_connections` for individual items with many links.
 
 ### Import entities in batches
 
@@ -174,12 +181,13 @@ From `cloud/` run `npm ci`, `npm run check`, `npm test` and `npx wrangler deploy
 npm ci
 npm run build
 cargo build --locked --manifest-path src-tauri/Cargo.toml --no-default-features --bins
+python3 tests/test_desktop_cloud_audit.py
 python3 tests/mcp_smoke.py
 python3 tests/cloud_smoke.py
 ```
 
-The test compares the stdio tool catalog to Cloud, exercises all 43 tools, queues every supported change with the browser host stopped, then restarts the real host. It uses temporary TLS credentials, a local Worker, D1, KV, a Durable Object, a staged attachment and a disposable workspace. It never connects a real ChatGPT account.
+The audit checks native dispatch and frontend actions independently of either MCP catalog. The smoke tests call all 42 stdio and 102 Cloud tools, reject invalid arguments and check a Personal map with 677 entities. With the desktop stopped, they retry all 44 queueable write types and confirm 53 live tools report that the desktop is offline. After each restart the tests read back receipts and verify the resulting changes. It uses temporary TLS credentials, a local Worker, D1, KV, a Durable Object, a staged attachment and a disposable workspace. It never connects a real ChatGPT account.
 
-The Rust catalog test checks the full generated schemas, annotations and desktop allowlist. After intentionally changing the Rust MCP catalog, regenerate it with `TAURIS_EXPORT_MCP=1 cargo test --locked --manifest-path src-tauri/Cargo.toml --no-default-features desktop_cloud_and_store`. Review the changes to `cloud/src/desktop-tools.json` and cover any new operations in both transports.
+The Rust catalog test checks the full generated schemas, annotations and desktop allowlist. After intentionally changing the Rust MCP catalog, regenerate it with `TAURIS_EXPORT_MCP=1 cargo test --locked --manifest-path src-tauri/Cargo.toml --no-default-features desktop_cloud_and_store`. Review the changes to `cloud/src/desktop-tools.json` and update the independent audit and exercise each new action on its supported transports. Keep the v4 snapshot frozen for previous grants.
 
 [Cloudflare D1](https://developers.cloudflare.com/d1/get-started/) · [KV](https://developers.cloudflare.com/kv/get-started/) · [Worker secrets](https://developers.cloudflare.com/workers/configuration/secrets/) · [Workers limits](https://developers.cloudflare.com/workers/platform/limits/) · [ChatGPT connections](https://developers.openai.com/plugins/deploy/connect-chatgpt)

@@ -319,3 +319,207 @@ pub(super) fn read_attachment(dir: &Path, db: &Connection, args: &Value) -> Resu
         json!({"data":STANDARD.encode(bytes),"size":size,"offset":next,"next_offset":(next<size).then_some(next)}),
     )
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use uuid::Uuid;
+
+    struct Fixture {
+        store: Store,
+        _dir: tempfile::TempDir,
+        epoch: String,
+        catalog: mcp::Bridge,
+    }
+    impl Fixture {
+        fn open() -> Result<Self> {
+            let dir = tempfile::tempdir()?;
+            let store = Store::open(dir.path())?;
+            store.call("set_preferences", json!({"cloud_sync":true}), "user")?;
+            let epoch = store.call("get_bootstrap", json!({}), "user")?["workspace_epoch"]
+                .as_str()
+                .unwrap()
+                .to_owned();
+            store.cloud.lock().unwrap().workspace = true;
+            Ok(Self {
+                store,
+                epoch,
+                catalog: mcp::Bridge::workspace(),
+                _dir: dir,
+            })
+        }
+        fn cloud(&self, name: &str, mut a: Value) -> Result<Value> {
+            if !READ.contains(&name) || LIVE_WRITES.contains(&name) {
+                a["operation_id"] = json!(Uuid::new_v4().to_string());
+            }
+            let (mut args, _) = self
+                .catalog
+                .prepare(name, a)
+                .map_err(|e| anyhow::anyhow!(e.to_string()))?;
+            if let Some(id) = args["operation_id"].as_str() {
+                args["operation_id"] = json!(format!("cloud:{id}"));
+            }
+            self.store
+                .call_scoped(name, args, "assistant", Some(&self.epoch))
+        }
+        fn pending(&self) -> Result<Value> {
+            self.store.call("list_cloud_reviews", json!({}), "user")
+        }
+        fn decide(&self, accept: bool, sequence: &Value) -> Result<Value> {
+            let pending = self.pending()?;
+            assert_eq!(pending.as_array().unwrap().len(), 1);
+            let choice = json!({"review_id":pending[0]["review_id"],"approve":accept,"preview_sequence":sequence,"workspace_epoch":self.epoch});
+            assert!(self
+                .store
+                .call_scoped(
+                    "decide_cloud_review",
+                    choice.clone(),
+                    "assistant",
+                    Some(&self.epoch)
+                )
+                .is_err());
+            let result = self
+                .store
+                .call("decide_cloud_review", choice.clone(), "user")?;
+            assert!(self
+                .store
+                .call("decide_cloud_review", choice, "user")
+                .is_err());
+            assert_eq!(self.pending()?, json!([]));
+            Ok(result)
+        }
+    }
+
+    #[test]
+    fn approvals_save_exact_changes_and_undo_only_on_local_confirmation() -> Result<()> {
+        let f = Fixture::open()?;
+        assert!(f
+            .store
+            .call_scoped(
+                "set_preferences",
+                json!({"assistant":true,"operation_id":"cloud:invalid"}),
+                "assistant",
+                Some(&f.epoch)
+            )
+            .is_err());
+        assert!(!f.store.assistant_enabled());
+        let doc = f.cloud(
+            "create_document",
+            json!({"title":"Draft","project_id":"personal"}),
+        )?;
+        let key = json!({"document_id":doc["id"]});
+        let rev = f.cloud("get_document", key.clone())?["revision"].clone();
+        let edit=f.cloud("save_document",json!({"document_id":doc["id"],"revision":rev,"mode":"append","text":"Cloud paragraph"}))?;
+        let args = json!({"document_id":doc["id"],"id":edit["id"],"accept":true});
+        f.cloud("review_suggestion", args.clone())?;
+        f.decide(false, &Value::Null)?;
+        assert_eq!(f.cloud("get_document", key.clone())?["revision"], rev);
+        f.cloud("review_suggestion", args.clone())?;
+        f.decide(true, &Value::Null)?;
+        assert!(f
+            .cloud("read_document", key)?
+            .to_string()
+            .contains("Cloud paragraph"));
+        assert!(f.cloud("review_suggestion", args).is_err());
+        let sheet = f.cloud(
+            "create_sheet",
+            json!({"title":"Example","project_id":"personal","cells":{"A1":{"raw":"5"}}}),
+        )?;
+        let edit = f.cloud(
+            "save_sheet",
+            json!({"id":sheet["id"],"revision":sheet["revision"],"changes":{"A1":"8"}}),
+        )?;
+        f.cloud("review_sheet_suggestion",json!({"id":sheet["id"],"suggestion_id":edit["id"],"revision":sheet["revision"],"accept":true}))?;
+        f.decide(true, &Value::Null)?;
+        assert_eq!(
+            f.cloud("get_sheet", json!({"id":sheet["id"]}))?["cells"]["A1"]["raw"],
+            "8"
+        );
+        let deadline = f.cloud(
+            "create_deadline",
+            json!({"title":"Reminder","due_local":"2099-03-03"}),
+        )?;
+        let id = deadline["id"].clone();
+        let done = f.cloud(
+            "update_deadline",
+            json!({"id":id,"revision":deadline["revision"],"status":"completed"}),
+        )?;
+        f.cloud(
+            "undo_deadline",
+            json!({"id":id,"revision":done["revision"]}),
+        )?;
+        assert_eq!(
+            f.cloud("get_deadline", json!({"id":id}))?["status"],
+            "completed"
+        );
+        f.decide(true, &Value::Null)?;
+        assert_eq!(f.cloud("get_deadline", json!({"id":id}))?["status"], "open");
+        let entity = f.cloud("create_entity", json!({"name":"Disposable","kind":"topic"}))?;
+        let trash = f.cloud(
+            "trash_entity",
+            json!({"id":entity["id"],"revision":entity["revision"]}),
+        )?;
+        f.cloud(
+            "purge_entity",
+            json!({"id":entity["id"],"revision":trash["revision"]}),
+        )?;
+        assert_eq!(
+            f.cloud("list_trashed_entities", json!({}))?[0]["id"],
+            entity["id"]
+        );
+        f.decide(true, &Value::Null)?;
+        assert_eq!(f.cloud("list_trashed_entities", json!({}))?, json!([]));
+        Ok(())
+    }
+
+    #[test]
+    fn owner_rechecks_sequence_and_restores_one_item_or_whole_workspace() -> Result<()> {
+        for action in ["restore_item", "restore_point", "restore_backup"] {
+            let f = Fixture::open()?;
+            let draft = f.cloud(
+                "create_document",
+                json!({"title":"Original","project_id":"personal"}),
+            )?;
+            let key = json!({"document_id":draft["id"]});
+            let backup = f.cloud("create_backup", json!({}))?;
+            f.cloud("protect_now", json!({}))?;
+            let history = f.cloud("list_recovery_points", json!({"limit":2}))?;
+            let (preview, target) = if action == "restore_backup" {
+                ("verify_backup", json!({"name":backup["name"]}))
+            } else {
+                (
+                    "preview_point",
+                    json!({"branch":history["branch"],"sequence":history["items"][0]["sequence"]}),
+                )
+            };
+            let doc = f.cloud("get_document", key.clone())?;
+            let edit=f.cloud("save_document",json!({"document_id":draft["id"],"revision":doc["revision"],"mode":"append","text":"New text"}))?;
+            f.cloud(
+                "review_suggestion",
+                json!({"document_id":draft["id"],"id":edit["id"],"accept":true}),
+            )?;
+            f.decide(true, &Value::Null)?;
+            let mut request = target.clone();
+            if action == "restore_item" {
+                request["id"] = draft["id"].clone();
+                request["kind"] = json!("document");
+            }
+            request["expected_sequence"] =
+                f.cloud(preview, target.clone())?["expected_sequence"].clone();
+            f.cloud(action, request)?;
+            let stale = f.cloud(preview, target.clone())?;
+            f.cloud("set_preferences", json!({"theme":"dark"}))?;
+            assert!(f.decide(true, &stale["expected_sequence"]).is_err());
+            assert!(f
+                .cloud("read_document", key.clone())?
+                .to_string()
+                .contains("New text"));
+            let fresh = f.cloud(preview, target)?;
+            f.decide(true, &fresh["expected_sequence"])?;
+            let restored = f.store.call("read_document", key, "user")?;
+            assert!(!restored.to_string().contains("New text"));
+            assert_eq!(f.store.cloud_enabled(), action == "restore_item");
+        }
+        Ok(())
+    }
+}
