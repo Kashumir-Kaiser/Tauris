@@ -3,6 +3,7 @@ param([switch]$CodeOnly)
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 Set-StrictMode -Version Latest
+. (Join-Path $PSScriptRoot 'cloud-hash.ps1')
 
 function Test-TaurisNode([string]$Path) {
     if (!$Path -or !(Test-Path -LiteralPath $Path -PathType Leaf)) { return $false }
@@ -34,7 +35,7 @@ function Get-TaurisNode([string]$Cache) {
         [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
         $zip = Join-Path $stage 'node.zip'
         Invoke-WebRequest -UseBasicParsing -Uri "https://nodejs.org/dist/$version/$name.zip" -OutFile $zip
-        if ((Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash -ne $sha256) {
+        if ((Get-TaurisSHA256 $zip) -ne $sha256) {
             throw 'The Node.js download failed verification. Check your connection and try again.'
         }
         Add-Type -AssemblyName System.IO.Compression.FileSystem

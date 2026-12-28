@@ -10,7 +10,7 @@ EXE = "Tauris-Setup-x64.exe"
 FILES = (
     "Setup Tauris Cloud.cmd", "Get Tauris Code.cmd", "LICENSE", "package.json",
     "scripts/cloud-bootstrap.ps1", "scripts/cloud-connect.ps1", "scripts/cloud-desktop.ps1",
-    "scripts/cloud-state.ps1", "scripts/setup-cloud.mjs", "scripts/cloud-installer.json",
+    "scripts/cloud-hash.ps1", "scripts/cloud-state.ps1", "scripts/setup-cloud.mjs", "scripts/cloud-installer.json",
     "cloud/package.json", "cloud/package-lock.json", "cloud/wrangler.example.jsonc",
     "cloud/src/desktop-tools.json", "cloud/src/auth.ts", "cloud/src/catalog.ts",
     "cloud/src/index.ts", "cloud/src/mcp.ts", "cloud/src/relay.ts", "cloud/src/sync.ts",

@@ -188,6 +188,7 @@ test(
       'cloud/src/desktop-tools.json',
       'scripts/cloud-state.ps1',
       'scripts/cloud-bootstrap.ps1',
+      'scripts/cloud-hash.ps1',
       'scripts/cloud-desktop.ps1'
     ]) {
       copyFileSync(file, join(dir, file))
@@ -386,11 +387,12 @@ test(
     Add-Type -AssemblyName System.IO.Compression.FileSystem
     [IO.Compression.ZipFile]::CreateFromDirectory($bundle,$archivePath)
     $info = @{version='1.2.3'; run='123'; artifact='234';
-      archiveSha256=(Get-FileHash $archivePath).Hash.ToLowerInvariant()
-      exeSha256=(Get-FileHash $file).Hash.ToLowerInvariant()}
+      archiveSha256=(Get-TaurisSHA256 $archivePath)
+      exeSha256='6f06dd0e26608013eff30bb1e951cda7de3fdd9e78e907470e0dd5c0ed25e273'}
     $info | ConvertTo-Json | Set-Content (Join-Path $fixture 'cloud-installer.json')
     # Load the functions from a disposable copy, so the manifest lives in a test folder.
     $script = Join-Path $fixture 'cloud-desktop.ps1'
+    Copy-Item .\scripts\cloud-hash.ps1 $fixture
     Copy-Item .\scripts\cloud-desktop.ps1 $script
     . $script -Phase Prepare
     function Invoke-WebRequest([switch]$UseBasicParsing,$Uri,$TimeoutSec,$OutFile) {

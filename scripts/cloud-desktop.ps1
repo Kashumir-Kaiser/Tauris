@@ -4,6 +4,7 @@
 param([Parameter(Mandatory)][ValidateSet('Prepare','Pair')][string]$Phase)
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
+. (Join-Path $PSScriptRoot 'cloud-hash.ps1')
 $root = Split-Path -Parent $PSScriptRoot
 $exe = Join-Path $env:LOCALAPPDATA 'Tauris\tauris.exe'
 $state = Join-Path $env:LOCALAPPDATA 'TaurisCloud'
@@ -33,7 +34,7 @@ function Get-Desktop {
 
 function Assert-Hash([string]$Path, [string]$Expected) {
     if ($Expected -cnotmatch '^[0-9a-f]{64}$' -or
-        (Get-FileHash -Algorithm SHA256 -LiteralPath $Path).Hash -ne $Expected) {
+        (Get-TaurisSHA256 $Path) -ne $Expected) {
         throw 'Tauris installer checksum mismatch. No installer was run. Download a fresh Windows bundle.'
     }
 }
