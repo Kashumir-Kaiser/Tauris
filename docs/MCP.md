@@ -72,7 +72,7 @@ On Windows, use the full path to the `.exe`. A local Codex registration applies 
 
 ## Work on a highlight
 
-After upgrading, reopen Tauris and refresh the plugin’s tool list. Restart any manually managed adapter. Tauris exposes 41 tools. Turn on **Settings → MCP access** only when you intend to share context. The connection can search across projects, including saved files. Focus tells ChatGPT where to start. It still has access to other projects. The plugin does not send your workspace automatically.
+After upgrading, reopen Tauris and refresh the plugin’s tool list. Restart any manually managed adapter. The local adapter exposes 42 tools. Turn on **Settings → MCP access** only when you intend to share context. The connection can search across projects, including saved files. Focus tells ChatGPT where to start. It still has access to other projects. The plugin does not send your workspace automatically.
 
 1. Open a flagged passage or cell range in Tauris. Add supporting links and select **Focus for ChatGPT**. In chat, ask “Read my focused issue, check the formula against the lecture and reply with the page number. Propose a correction if needed.”
 2. ChatGPT can read the selection, earlier and current context, replies, links and limited evidence previews. It can request the next pages, specific slide pictures, the relevant range or the linked draft. Returned text and images can enter the chat.
@@ -114,6 +114,7 @@ If tool discovery works but the first read fails, verify Tauris is running, acce
 | `get_source_passage`, `list_source_notes` | Read one page, paragraph, selection or timed cue and find the research notes attached to its source. |
 | `search_entities`, `get_entity_context`, `list_entity_tags`, `suggest_entities` | Look up research entities, related items, tags and possible mentions without changing the workspace. |
 | `create_entity`, `tag_entity` | Add a ticker, sector, macro indicator, counterparty or topic. Associate an existing item with an entity. |
+| `bulk_create_entities` | [Import 1–100 entities](cloud.md#import-entities-in-batches) with optional linked notes in a single transaction. |
 | `get_operation_status`, `get_recovery_status` | Check saved receipts and local recovery progress. Restoring a workspace or an individual item requires the local app. |
 | `import_source` | Save an explicitly requested ChatGPT attachment to a project. It never accepts a local path. |
 

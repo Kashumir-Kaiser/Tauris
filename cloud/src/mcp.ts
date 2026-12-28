@@ -9,7 +9,7 @@ import {
 import { catalog, parse, queued } from './catalog'
 import { relay } from './relay'
 import { z } from 'zod'
-import { digest, priority, status } from './sync'
+import { digest, entityTerm, indexedEntity, priority, status } from './sync'
 
 const operation_id = z
   .uuid()
@@ -164,7 +164,8 @@ async function queue(db: D1Database, action: string, input: Args, full: boolean)
     JSON.stringify(args),
     new Date().toISOString(),
     full ? 1 : 0,
-    typeof args.group_id === 'string' ? args.group_id : null
+    typeof args.group_id === 'string' ? args.group_id : null,
+    entityIndex(action, args)
   ]
   // The original desktop only knows deadline-backed documents. Extended
   // proposals can also target unscheduled local drafts, which aren't in D1.
@@ -196,8 +197,8 @@ async function queue(db: D1Database, action: string, input: Args, full: boolean)
   const [, result] = await db.batch<Record<string, unknown>>([
     db
       .prepare(
-        `INSERT INTO operations(operation_id,action,fingerprint,args,queued_at,extended,group_id)
-       SELECT ?,?,?,?,?,?,? WHERE ${condition}
+        `INSERT INTO operations(operation_id,action,fingerprint,args,queued_at,extended,group_id,entity_index)
+       SELECT ?,?,?,?,?,?,?,? WHERE ${condition}
        AND (SELECT count(*) FROM operations WHERE status='pending') < 500
        ON CONFLICT(operation_id) DO NOTHING`
       )
@@ -214,6 +215,7 @@ async function queue(db: D1Database, action: string, input: Args, full: boolean)
   const { fingerprint: _, ...receipt } = row
   const field = queued.get(action)
   if (field) receipt[field] = row.status === 'pending' ? pendingPrefix + args.operation_id : row.result_id
+  if (action === 'bulk_create_entities') receipt.count = (args.entities as Args[]).length
   return receipt
 }
 
@@ -253,15 +255,34 @@ function routes(db: D1Database, full: boolean) {
     'List deadlines by local due date, including queued creations and completions. Report sync_status=pending as awaiting desktop sync. Only synced deadlines can be modified.',
     z.strictObject({
       ...page,
-      limit: z.int().min(1).max(100).optional(),
+      limit: full
+        ? z
+            .int()
+            .transform((n) => Math.max(1, Math.min(100, n)))
+            .optional()
+        : z.int().min(1).max(100).optional(),
       query: z.string().optional(),
       status: z.union([status, z.literal('all')]).optional(),
-      project: title.optional(),
+      project: full ? z.string().trim().optional() : title.optional(),
       from: date.optional(),
       to: date.optional()
     }),
     true,
-    async ({ limit = 25, offset = 0, status, project, from, to, query }) => {
+    async ({
+      limit = full ? 20 : 25,
+      offset = 0,
+      status = full ? 'open' : 'all',
+      project,
+      from,
+      to,
+      query
+    }) => {
+      // Desktop uses Unicode-aware trigram search for terms of 3+ characters.
+      // D1 lower() only folds ASCII. Filter Unicode terms before pagination.
+      if (full) query = query?.trim()
+      const unicode =
+        full && query && /[^\x00-\x7f]/.test(query) && [...query].length >= 3 ? query.toLowerCase() : null
+
       const rows = await db
         .prepare(
           `${schedule}
@@ -273,17 +294,22 @@ function routes(db: D1Database, full: boolean) {
         )
         .bind(
           status === 'all' ? null : (status ?? null),
-          project ?? null,
+          project || null,
           from ?? null,
           to ?? null,
-          limit + 1,
-          offset,
-          query ?? null
+          unicode ? -1 : limit + 1,
+          unicode ? 0 : offset,
+          unicode ? null : (query ?? null)
         )
         .all<ScheduleRow>()
+      const matches = unicode
+        ? rows.results
+            .filter((row) => JSON.parse(row.metadata).title.toLowerCase().includes(unicode))
+            .slice(offset)
+        : rows.results
       return {
-        items: rows.results.slice(0, limit).map(deadline),
-        next_offset: rows.results.length > limit ? offset + limit : null
+        items: matches.slice(0, limit).map(deadline),
+        next_offset: matches.length > limit ? offset + limit : null
       }
     }
   )
@@ -352,13 +378,66 @@ const label = z
   .string()
   .trim()
   .min(1)
-  .max(120)
+  .refine((s) => [...s].length <= 120)
   .regex(/^[^{}\p{Cc}]+$/u)
 const ticker = z
   .string()
   .trim()
   .max(32)
   .regex(/^[A-Za-z0-9](?:[.\w-]*[A-Za-z0-9])?$/)
+// Keep operation payloads intact for delivery and idempotency. The searchable
+// projection includes only the same public fields as the desktop snapshot.
+function entityIndex(action: string, args: Args) {
+  const rows =
+    action === 'create_entity' ? [args] : action === 'bulk_create_entities' ? (args.entities as Args[]) : null
+  if (!rows) return null
+  return JSON.stringify(
+    rows.map((row) => {
+      const name = (row.name as string).trim()
+      const symbol = (row.symbol as string | undefined)?.trim().toUpperCase() || null
+      const exchange = (row.exchange as string | undefined)?.trim().toUpperCase() || null
+      const entry = indexedEntity({ kind: row.kind, name, symbol, exchange, aliases: [] as string[] })
+      const keys = new Set(entry._keys)
+      for (const alias of (row.aliases as string[] | undefined) ?? []) {
+        const key = entityTerm(alias)
+        if (keys.has(key)) continue
+        keys.add(key)
+        entry.aliases.push(alias.trim())
+        entry._keys.push(key)
+      }
+      return entry
+    })
+  )
+}
+
+const shortText = z.string().refine((s) => [...s].length <= 2000)
+const noteFields = z.object({
+  title: z
+    .string()
+    .trim()
+    .min(1)
+    .refine((s) => [...s].length <= 500),
+  summary: z.string().trim().min(1),
+  tags: z
+    .array(z.string().refine((s) => [...s].length <= 100))
+    .max(50)
+    .nullish(),
+  url: shortText.refine((s) => !s || /^https?:\/\/[^\s\p{Cc}]*$/iu.test(s)).nullish(),
+  author: shortText.nullish(),
+  published: shortText.nullish(),
+  locator: shortText.nullish()
+})
+function validateEntity(row: Args) {
+  row.name = label.parse(row.name)
+  z.array(label).max(50).nullish().parse(row.aliases)
+  const exchange = (row.exchange as string | undefined)?.trim()
+  const symbol = (row.symbol as string | undefined)?.trim()
+  if (row.kind === 'ticker') {
+    ticker.parse(symbol)
+    if (exchange) ticker.parse(exchange)
+  } else if (symbol || exchange) throw new UserError('Only tickers have symbols or exchanges.')
+  if (row.note) noteFields.parse(row.note)
+}
 function checkWrite(name: string, args: Args) {
   args.operation_id = operation_id.parse(args.operation_id)
   if (args.group_id !== undefined) z.string().trim().min(1).max(128).parse(args.group_id)
@@ -368,20 +447,26 @@ function checkWrite(name: string, args: Args) {
       .min(1)
       .max(name === 'save_research_note' ? 500 : 256)
       .parse(args.title)
-  if (name === 'create_entity') {
-    args.name = label.parse(args.name)
-    z.array(label).max(50).optional().parse(args.aliases)
-    if (args.kind === 'ticker') {
-      ticker.parse(args.symbol)
-      ticker.optional().parse(args.exchange)
-    } else if (args.symbol || args.exchange) throw new UserError('Only tickers have symbols or exchanges.')
+  if (name === 'create_entity') validateEntity(args)
+  if (name === 'bulk_create_entities') {
+    const rows = args.entities as Args[]
+    if (rows.length < 1 || rows.length > 100) throw new UserError('Import 1 to 100 entities.')
+    for (const [index, row] of rows.entries()) {
+      try {
+        validateEntity(row)
+      } catch {
+        throw new UserError(
+          `Invalid entity or note in row ${index + 1}. Check the name, aliases, ticker and note fields.`
+        )
+      }
+    }
   }
   if (name === 'create_deadline' || name === 'update_deadline') {
     due.optional().parse(args.due_local)
     zone.optional().parse(args.timezone)
     commands.create_deadline.shape.reminders.parse(args.reminders)
     if (name === 'update_deadline') {
-      z.uuid().parse(args.id)
+      args.id = z.uuid().toLowerCase().parse(args.id)
       z.int().positive().parse(args.revision)
       z.literal('completed').optional().parse(args.status)
     }
@@ -400,34 +485,71 @@ function checkWrite(name: string, args: Args) {
 }
 
 async function entities(db: D1Database, args: Args) {
-  const { limit, offset, kind, query } = z
-    .object({
-      limit: z.int().min(1).max(100).default(20),
-      offset: z.int().nonnegative().default(0),
-      kind: z.string().optional(),
-      query: z.string().optional()
-    })
-    .parse(args)
+  const limit = Math.min(99, Math.max(1, Number(args.limit ?? 20)))
+  const offset = Number(args.offset ?? 0)
+  const text = String(args.query ?? '')
+    .replace(/^\p{White_Space}+/u, '')
+    .trimEnd()
+    .replace(/^[@${]+/, '')
+  let end = text.length
+  while (text[end - 1] === '}') end--
+  const query = entityTerm(text.slice(0, end))
+  if (new TextEncoder().encode(query).length > 2000) throw new UserError('Shorten the search.')
   if (!(await db.prepare('SELECT singleton FROM entity_snapshot').first())) return
+  // Use the same exact-before-prefix ranking as the native alias lookup.
+  // A v3 snapshot or pending singleton may predate the precomputed keys.
   const rows = await db
     .prepare(
       `WITH catalog AS (
-      SELECT id, metadata, 'synced' AS sync_status FROM entities
-      UNION ALL SELECT 'pending:' || operation_id, args, 'pending'
-      FROM operations WHERE action='create_entity' AND status='pending'
-    ) SELECT * FROM catalog WHERE (?1 IS NULL OR metadata->>'kind'=?1)
-      AND (?2 IS NULL OR instr(lower(metadata->>'name'),lower(?2))>0
-      OR instr(lower(metadata->>'symbol'),lower(?2))>0
-      OR instr(lower((metadata->>'exchange') || ':' || (metadata->>'symbol')),lower(?2))>0
-      OR EXISTS (SELECT 1 FROM json_each(metadata,'$.aliases') WHERE instr(lower(value),lower(?2))>0))
-      ORDER BY metadata->>'name' COLLATE NOCASE,id LIMIT ?3 OFFSET ?4`
+      SELECT id, metadata, NULL AS operation_id, NULL AS batch_index, metadata->>'updated_at' AS updated
+        FROM entities
+      UNION ALL
+      SELECT CASE WHEN o.action='create_entity' THEN 'pending:' || o.operation_id END,
+        e.value,o.operation_id,CASE WHEN o.action='bulk_create_entities' THEN e.key END,o.queued_at
+        FROM operations o, json_each(coalesce(o.entity_index,json_array(json(o.args)))) e
+        WHERE o.status='pending' AND o.action IN ('create_entity','bulk_create_entities')
+    ), matches AS (
+      SELECT *, CASE WHEN ?2='' THEN 0 ELSE (
+        SELECT max(lower(value)=?2) FROM json_each(coalesce(metadata->'_keys',
+        json_insert(coalesce(metadata->'aliases','[]'),'$[#]',metadata->>'name',
+          '$[#]',metadata->>'symbol','$[#]',(metadata->>'exchange') || ':' || (metadata->>'symbol'))))
+        WHERE instr(lower(value),?2)=1
+      ) END AS exact FROM catalog WHERE (?1 IS NULL OR metadata->>'kind'=?1)
     )
-    .bind(kind ?? null, query?.trim() || null, limit + 1, offset)
-    .all<{ id: string; metadata: string; sync_status: string }>()
+    SELECT id,metadata,operation_id,batch_index FROM matches WHERE exact IS NOT NULL
+      ORDER BY exact DESC, CASE WHEN ?2='' THEN updated END DESC,
+        CASE WHEN ?2<>'' THEN metadata->>'name' END COLLATE NOCASE,id,operation_id,batch_index
+      LIMIT ?3 OFFSET ?4`
+    )
+    .bind(args.kind ?? null, query, limit + 1, offset)
+    .all<{ id: string | null; metadata: string; operation_id: string | null; batch_index: number | null }>()
   return {
-    items: rows.results.slice(0, limit).map(({ id, metadata, sync_status }) => {
-      const { name, kind, symbol, exchange, aliases, revision } = JSON.parse(metadata)
-      return { id, kind, name, symbol, exchange, aliases: aliases ?? [], revision, sync_status }
+    items: rows.results.slice(0, limit).map(({ id, metadata, operation_id, batch_index }) => {
+      const {
+        name,
+        kind,
+        symbol = null,
+        exchange = null,
+        aliases,
+        revision,
+        updated_at,
+        inferred
+      } = JSON.parse(metadata)
+      const token = symbol ? '$' + (exchange ? exchange + ':' : '') + symbol : '@{' + name + '}'
+      return {
+        ...(id ? { id } : { batch_index }),
+        ...(operation_id ? { operation_id, sync_status: 'pending' } : { sync_status: 'synced' }),
+        kind,
+        name,
+        title: name,
+        token,
+        symbol,
+        exchange,
+        aliases: aliases ?? [],
+        revision,
+        updated_at,
+        inferred
+      }
     }),
     next_offset: rows.results.length > limit ? offset + limit : null
   }
@@ -463,24 +585,45 @@ async function execute(
     const snapshot = await entities(db, args)
     if (snapshot) return snapshot
   }
-  if (!live && name === 'get_operation_status') {
+  if (name === 'get_operation_status') {
     if (!!args.operation_id === !!args.group_id) throw new UserError('Specify one operation_id or group_id.')
+    if (args.origin && !args.operation_id) throw new UserError('Use origin only with operation_id.')
+  }
+  if (!live && name === 'get_operation_status' && args.origin !== 'local') {
+    const id = String(args.operation_id ?? '')
+      .replace(/^cloud:/, '')
+      .toLowerCase()
+    const key = args.operation_id ? 'operation_id' : 'group_id'
+    const value = args.operation_id ? id : args.group_id
     const offset = Number(args.offset ?? 0)
     const { results } = await db
       .prepare(
         `SELECT ${fields},group_id FROM operations
-      WHERE ${args.operation_id ? 'operation_id' : 'group_id'}=? ORDER BY seq LIMIT 51 OFFSET ?`
+      WHERE ${key}=? ORDER BY seq LIMIT 51 OFFSET ?`
       )
-      .bind(args.operation_id ?? args.group_id, offset)
+      .bind(value, offset)
       .all()
-    if (results.length)
+    // An exhausted cloud page is still a cloud result while offline.
+    if (
+      results.length ||
+      (offset && (await db.prepare(`SELECT 1 FROM operations WHERE ${key}=? LIMIT 1`).bind(value).first()))
+    )
       return { items: results.slice(0, 50), next_offset: results.length > 50 ? offset + 50 : null }
   }
   if (!tool.annotations?.readOnlyHint && name !== 'import_source') throw new UserError('Unknown operation.')
-  const res = await relay(namespace, workspace).fetch('https://relay/call', {
-    method: 'POST',
-    body: JSON.stringify({ id: crypto.randomUUID(), action: name, args })
-  })
+  const uncertainImport =
+    'The desktop import may still finish. Check get_operation_status with live=true and retry only with the same operation_id.'
+  let res
+  try {
+    res = await relay(namespace, workspace).fetch('https://relay/call', {
+      method: 'POST',
+      body: JSON.stringify({ id: crypto.randomUUID(), action: name, args })
+    })
+  } catch (err) {
+    if (name === 'import_source') throw new UserError(uncertainImport)
+    throw err
+  }
+  if (name === 'import_source' && res.status === 504) throw new UserError(uncertainImport)
   if (!res.ok)
     throw new UserError(
       res.status === 429
@@ -499,7 +642,8 @@ export async function mcp(request: Request, db: D1Database, namespace?: DurableO
   const transport = new WebStandardStreamableHTTPServerTransport({
     sessionIdGenerator: undefined,
     enableJsonResponse: true,
-    maxRequestBodySize: 65536
+    // The desktop accepts a maximum of 2 MiB for a poll of ten writes.
+    maxRequestBodySize: namespace ? 192 * 1024 : 65536
   })
   const server = new Server(
     { name: 'tauris-cloud', version: '2.0.0' },

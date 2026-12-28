@@ -239,6 +239,177 @@ mod tests {
     }
 
     #[test]
+    fn live_receipt_uses_bare_uuid_until_cloud_write_then_origin_disambiguates() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let store = Store::open(dir.path())?;
+        store.call(
+            "set_preferences",
+            json!({"cloud_sync":true,"assistant":true}),
+            "user",
+        )?;
+        let (_, epoch) = identity(&store)?;
+        let op = uuid::Uuid::new_v4().to_string();
+        let input = json!({"operation_id":op,"kind":"topic","name":"Local topic"});
+        let local = store.call("create_entity", input, "assistant")?;
+        store.call("set_preferences", json!({"assistant":false}), "user")?;
+        let read = |args| request("get_operation_status", args).execute(&store, &epoch);
+        let by_id = |origin| read(json!({"operation_id":op,"origin":origin}));
+        assert_eq!(by_id(None)?["operations"][0]["result"], local);
+        assert_eq!(by_id(Some("cloud"))?["operations"], json!([]));
+        let remote = Operation {
+            action: "create_entity".into(),
+            args: json!({"operation_id":op,"kind":"topic","name":"Remote topic"}),
+        }
+        .apply_tool(&store, &epoch)?;
+        assert_eq!(by_id(None)?["operations"][0]["result"], remote);
+        assert_eq!(by_id(Some("cloud"))?["operations"][0]["result"], remote);
+        assert_eq!(by_id(Some("local"))?["operations"][0]["result"], local);
+        assert_eq!(
+            read(json!({"operation_id":format!("cloud:{op}")}))?["operations"][0]["result"],
+            remote
+        );
+        assert!(read(json!({"group_id":"x","origin":"local"})).is_err());
+        assert!(read(json!({"operation_id":op,"origin":"other"})).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn bulk_import_saves_linked_notes_and_replays_a_single_receipt() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let store = Store::open(dir.path())?;
+        store.call("set_preferences", json!({"cloud_sync":true}), "user")?;
+        let (_, epoch) = identity(&store)?;
+        let read = |name, args| request(name, args).execute(&store, &epoch);
+        let op = uuid::Uuid::new_v4().to_string();
+        let input = json!({"operation_id":op,"group_id":"research","entities":[
+            {"kind":"sector","name":"Industrials","project_id":"personal","note":{
+                "title":"Suppliers","summary":"Follow $WIDG","tags":["watch"],
+                "url":"https://example.org/filing","author":"Analyst","published":"2026-01-01",
+                "locator":"Section 1","quote":"Sales grew"}},
+            {"kind":"ticker","name":"Widgets","symbol":"WIDG","exchange":"NYSE",
+             "aliases":["Widget Company"],"note":{"title":"Forecast","summary":"Private research"}},
+            {"kind":"macro_indicator","name":"CPI"},
+            {"kind":"counterparty","name":"Broker"},
+            {"kind":"topic","name":"Future orders"}
+        ]});
+        let save = |args| {
+            Operation {
+                action: "bulk_create_entities".into(),
+                args,
+            }
+            .apply_tool(&store, &epoch)
+        };
+        let saved = save(input.clone())?;
+        assert_eq!(saved["count"], 5);
+        assert_eq!(saved["items"].as_array().unwrap().len(), 5);
+        assert_eq!(saved["items"][1]["name"], "Widgets");
+        assert!(saved["items"][2].get("note_id").is_none());
+        assert!(!saved.to_string().contains("Private research"));
+        assert_eq!(save(input.clone())?, saved);
+        let mut different = input;
+        different["entities"][0]["name"] = json!("Other");
+        assert!(save(different).is_err());
+        assert_eq!(
+            read("get_operation_status", json!({"operation_id":op}))?["operations"][0]["result"],
+            saved
+        );
+        let group = read("get_operation_status", json!({"group_id":"research"}))?;
+        assert_eq!(group["operations"].as_array().unwrap().len(), 1);
+        assert_eq!(group["operations"][0]["action"], "bulk_create_entities");
+        let rows = read("search_entities", json!({}))?;
+        assert_eq!(rows["items"].as_array().unwrap().len(), 5);
+        assert_eq!(
+            read("search_entities", json!({"query":"Widget Company"}))?["items"][0]["id"],
+            saved["items"][1]["id"]
+        );
+        for i in 0..2 {
+            let item = &saved["items"][i];
+            let tags = read(
+                "list_entity_tags",
+                json!({"kind":"note","id":item["note_id"]}),
+            )?;
+            assert!(tags["items"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|tag| tag["id"] == item["id"] && tag["manual"] == true));
+            let context = read(
+                "get_entity_context",
+                json!({"id":item["id"],"kind":"note","project_id":"personal"}),
+            )?;
+            assert!(context["items"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|note| note["id"] == item["note_id"]));
+        }
+        let note = &read("search_research", json!({"query":"Suppliers"}))?["items"][0];
+        assert_eq!(note["tags"], json!(["watch"]));
+        assert_eq!(note["quote"], "Sales grew");
+        assert_eq!(note["summary"], "Follow $WIDG");
+        assert_eq!(note["url"], "https://example.org/filing");
+        assert!(!store.assistant_enabled());
+        Ok(())
+    }
+
+    #[test]
+    fn bulk_failure_rolls_back_prior_rows_notes_and_receipts_and_allows_corrected_retry(
+    ) -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let store = Store::open(dir.path())?;
+        store.call("set_preferences", json!({"assistant":true}), "user")?;
+        let run = |entities| {
+            store.call(
+                "bulk_create_entities",
+                json!({"operation_id":"batch","entities":entities}),
+                "assistant",
+            )
+        };
+        let good =
+            json!({"kind":"topic","name":"First","note":{"title":"Watch","summary":"Important"}});
+        for invalid in [
+            json!({"kind":"topic","name":" FIRST "}),
+            json!({"kind":"ticker","name":"No symbol"}),
+            json!({"kind":"sector","name":"Second","project_id":"absent"}),
+            json!({"kind":"topic","name":"Second","note":{"title":"Two","summary":"  "}}),
+            json!({"kind":"topic","name":"Second","note":{"title":"Two","summary":"Valid","url":"file:///bad"}}),
+            json!({"kind":"topic","name":"Second","note":{"title":"Two","summary":"Valid","body":"Blocked"}}),
+            json!({"kind":"topic","name":"Second","note":{"title":"Two","summary":"Valid","entity_ids":[]}}),
+        ] {
+            assert!(run(json!([good, invalid])).is_err(), "{invalid}");
+            for action in ["search_entities", "search_research"] {
+                assert_eq!(store.call(action, json!({}), "assistant")?, json!([]));
+            }
+            assert_eq!(
+                store.call(
+                    "get_operation_status",
+                    json!({"operation_id":"batch"}),
+                    "assistant"
+                )?["operations"],
+                json!([])
+            );
+        }
+        let mut rows: Vec<Value> = (0..101)
+            .map(|i| json!({"kind":"topic","name":format!("Row {i}")}))
+            .collect();
+        assert!(run(json!([])).is_err());
+        assert!(run(json!(rows)).is_err());
+        rows.pop();
+        let saved = run(json!(rows))?;
+        assert_eq!(saved["count"], 100);
+        assert_eq!(run(json!(rows))?, saved);
+        assert_eq!(
+            store
+                .call("search_entities", json!({"limit":100}), "assistant")?
+                .as_array()
+                .unwrap()
+                .len(),
+            100
+        );
+        Ok(())
+    }
+
+    #[test]
     fn offline_parent_refs_then_live_receipt_and_pagination() -> Result<()> {
         let dir = tempfile::tempdir()?;
         let store = Store::open(dir.path())?;

@@ -11,7 +11,7 @@ const root = new URL('../', import.meta.url)
 const cloud = new URL('cloud/', root)
 const template = new URL('wrangler.example.jsonc', cloud)
 const profile = 'tauris-cloud'
-const workerVersion = 4
+const workerVersion = 5
 const hex = (n) => randomBytes(n).toString('hex')
 const accountID = /^[0-9a-f]{32}$/
 const databaseID = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/
@@ -199,7 +199,7 @@ export async function provision(state, { api, save, publish, ready, pair }) {
   state.awaitingPair = true
   save(state)
   console.log('Checking authenticated MCP at ' + origin + '/mcp')
-  await ready(origin)
+  await ready(origin, state.token)
   await pair({ url: origin, token: state.token })
   const details = await issueCode(state, api)
   delete state.awaitingPair
@@ -305,6 +305,43 @@ async function probeWorker(origin, request) {
   return null
 }
 
+// Check the expanded catalog on the deployed Worker before writing a pairing.
+// A 401 alone also succeeds on an old seven-tool deployment.
+export async function verifyCatalog(origin, token, request = fetch, delay = sleep) {
+  const desktop = JSON.parse(readFileSync(new URL('src/desktop-tools.json', cloud), 'utf8'))
+  const expected = [...desktop.map((t) => t.name), 'list_operations'].sort()
+  check(/^https:\/\/[a-z0-9-]+\.[a-z0-9-]+\.workers\.dev$/.test(origin), 'Unexpected Worker URL.')
+  for (let i = 0; i < 12; i++) {
+    try {
+      const reply = await request(origin + '/sync/catalog', {
+        method: 'POST',
+        headers: { Authorization: 'Bearer ' + token },
+        redirect: 'error',
+        signal: AbortSignal.timeout(8000)
+      })
+      if (reply.ok) {
+        const { tools } = await reply.json()
+        if (
+          Array.isArray(tools) &&
+          tools.length === expected.length &&
+          tools.sort().every((name, i) => name === expected[i])
+        ) {
+          console.log('Verified all ' + expected.length + ' Worker tools, including bulk_create_entities.')
+          return
+        }
+      }
+    } catch {
+      // During rollout workers.dev can still route requests to the previous Worker.
+    }
+    if (i < 11) await delay(2500)
+  }
+  throw new Error(
+    'The deployed Worker could not confirm all ' +
+      expected.length +
+      ' tools. The installation is saved. Rerun Setup Tauris Cloud.cmd to retry.'
+  )
+}
+
 export async function waitForWorker(origin, request = fetch, delay = sleep, report = console.log) {
   const started = Date.now()
   let last
@@ -387,8 +424,9 @@ export function showCode(
   write('')
   if (existing && !recovery) {
     write('In ChatGPT Plugins, open your existing Tauris Cloud connection.')
-    write('Disconnect and connect it again to authorize the additional tools.')
-    write('Keep the same URL. Only add a server if you never added Tauris Cloud.')
+    write('Select Refresh. If bulk_create_entities is listed, start a new chat. You are done.')
+    write('Only if the old seven tools remain, disconnect and reconnect the same server')
+    write('to authorize workspace access. Keep the same URL and use the code above.')
   } else if (!recovery) {
     write('In ChatGPT Plugins, add a custom MCP server with the URL above and OAuth.')
     write('Use automatic registration. Leave client credentials blank.')
@@ -396,11 +434,11 @@ export function showCode(
     write('This replaces the old code. If the page has been open for 10 minutes,')
     write('start Connect again in ChatGPT to open a fresh authorization page.')
   }
-  write('Check the hostname above. Paste the code into the Tauris setup code box.')
+  write('If prompted, check the hostname and paste the code into the Tauris setup code box.')
   write('Click Allow access. Never send this code in chat or screenshots.')
   if (existing && !recovery) {
-    write('Select Refresh on the connection. Check for create_entity and')
-    write('save_research_note in the tool list. Start a new chat.')
+    write('After reconnecting, select Refresh. Check for create_entity, save_research_note')
+    write('and bulk_create_entities in the tool list. Start a new chat.')
   }
   if (!recovery) {
     try {
@@ -552,7 +590,10 @@ async function main() {
     api: makeApi(account, token),
     save: stateFile,
     publish,
-    ready: waitForWorker,
+    ready: async (origin, secret) => {
+      await waitForWorker(origin)
+      await verifyCatalog(origin, secret)
+    },
     pair: (details) => desktop('Pair', details)
   })
   console.log('Tauris Cloud is ready. Your code is in THIS window.')

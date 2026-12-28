@@ -1029,6 +1029,186 @@ mod tests {
     }
 
     #[test]
+    fn every_redirect_rechecks_host_and_limits_and_masks_signed_urls() -> Result<()> {
+        let start = Url::parse("https://chatgpt.com/files/1?token=SECRET")?;
+        let redirect = |location: &str| {
+            axum::http::Response::builder()
+                .status(302)
+                .header("Location", location)
+                .body("")
+                .unwrap()
+                .into()
+        };
+        for location in [
+            "//evil.example/doc?token=SECRET",
+            "https://127.0.0.1/SECRET",
+            "http://chatgpt.com/SECRET",
+            "https://chatgpt.com:8080/private",
+            "https://files.oaiusercontent.com.example.org/SECRET",
+            "https://user:SECRET@openai.com/file",
+            "file:///etc/passwd",
+            "https://[malformed?token=SECRET",
+            "",
+        ] {
+            let mut requests = 0;
+            let error = fetch_with(start.clone(), |_, _, _| {
+                requests += 1;
+                Ok(redirect(location))
+            })
+            .unwrap_err();
+            assert!(!format!("{error:#}").contains("SECRET"));
+            assert_eq!(requests, 1, "{location}");
+        }
+        let mut requests = 0;
+        let error = fetch_with(start.clone(), |_, _, _| {
+            requests += 1;
+            Ok(redirect("/loop?token=SECRET"))
+        })
+        .unwrap_err();
+        assert_eq!(error.to_string(), DOWNLOAD_ERROR);
+        assert_eq!(requests, 4);
+        for status in [204, 206, 300, 302, 304, 400, 401, 404, 500] {
+            let error = fetch_with(start.clone(), |_, _, _| {
+                Ok(axum::http::Response::builder()
+                    .status(status)
+                    .body("SECRET")?
+                    .into())
+            })
+            .unwrap_err();
+            assert_eq!(error.to_string(), DOWNLOAD_ERROR);
+        }
+        let mut hops = Vec::new();
+        let response = fetch_with(start, |url, host, _| {
+            hops.push((host.to_string(), url.path().to_string()));
+            Ok(match hops.len() {
+                1 => redirect("../download"),
+                2 => redirect("https://files.oaiusercontent.com/files/2?token=SECRET"),
+                3 => redirect("/final"),
+                _ => axum::http::Response::builder()
+                    .status(200)
+                    .body("OK")?
+                    .into(),
+            })
+        })?;
+        assert_eq!(response.text()?, "OK");
+        assert_eq!(
+            hops,
+            [
+                ("chatgpt.com".into(), "/files/1".into()),
+                ("chatgpt.com".into(), "/download".into()),
+                ("files.oaiusercontent.com".into(), "/files/2".into()),
+                ("files.oaiusercontent.com".into(), "/final".into()),
+            ]
+        );
+        Ok(())
+    }
+
+    // Use the desktop TLS dependencies to serve a signed-URL fixture on
+    // loopback. Only the test transport substitutes an address and trust root.
+    #[cfg(feature = "phone")]
+    #[test]
+    fn cloud_download_over_tls_redirects_saves_exact_bytes_and_replays_offline() -> Result<()> {
+        use std::{net::TcpListener, sync::Arc};
+        use tokio_rustls::rustls::{self, pki_types::PrivatePkcs8KeyDer};
+        let dir = tempfile::tempdir()?;
+        let store = Store::open(dir.path())?;
+        store.call("set_preferences", json!({"cloud_sync":true}), "user")?;
+        let epoch = crate::setting(&*store.read_lock()?, "workspace_epoch")?;
+        let epoch = epoch.as_str().unwrap();
+        let args = json!({"operation_id":format!("cloud:{}",Uuid::new_v4()),"project_id":"personal",
+            "file":{"download_url":"https://chatgpt.com/file?token=SECRET","file_id":"id","file_name":"schedule.txt"}});
+        let call = |fields: Value| {
+            assert!(!fields.to_string().contains("SECRET"));
+            crate::bridge::assistant_call(&store, "import_source", &fields, Some(epoch))
+        };
+        let listener = TcpListener::bind(("127.0.0.1", 0))?;
+        let addr = listener.local_addr()?;
+        let hosts = ["chatgpt.com", "files.oaiusercontent.com"];
+        let cert = rcgen::generate_simple_self_signed(hosts.map(String::from).to_vec())?;
+        let root = reqwest::Certificate::from_der(cert.cert.der())?;
+        #[expect(
+            deprecated,
+            reason = "Use the same ring provider as the local phone server"
+        )]
+        let provider = rustls::crypto::ring::default_provider();
+        let config = Arc::new(
+            rustls::ServerConfig::builder_with_provider(provider.into())
+                .with_safe_default_protocol_versions()?
+                .with_no_client_auth()
+                .with_single_cert(
+                    vec![cert.cert.der().clone()],
+                    PrivatePkcs8KeyDer::from(cert.signing_key.serialize_der()).into(),
+                )?,
+        );
+        let client = reqwest::blocking::Client::builder()
+            .no_proxy()
+            .https_only(true)
+            .redirect(reqwest::redirect::Policy::none())
+            .tls_certs_only([root])
+            .resolve(hosts[0], addr)
+            .resolve(hosts[1], addr)
+            .timeout(Duration::from_secs(5))
+            .build()?;
+        const CONTENT: &str = "Local file\nPrivate schedule\n";
+        let server = std::thread::spawn(move || -> Result<()> {
+            for (index, host) in [hosts[0], hosts[0], hosts[0], hosts[1]]
+                .into_iter()
+                .enumerate()
+            {
+                let (stream, _) = listener.accept()?;
+                stream.set_read_timeout(Some(Duration::from_secs(5)))?;
+                let mut tls = rustls::StreamOwned::new(
+                    rustls::ServerConnection::new(config.clone())?,
+                    stream,
+                );
+                let mut request = [0_u8; 4096];
+                let n = tls.read(&mut request)?;
+                let request = std::str::from_utf8(&request[..n])?;
+                assert!(request.contains(host));
+                assert!(request.contains("token=SECRET"));
+                if index == 0 {
+                    write!(
+                        tls,
+                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        MAX_BYTES + 1
+                    )?;
+                } else if index == 1 {
+                    tls.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 1000\r\nConnection: close\r\n\r\ntruncated")?;
+                } else if index == 2 {
+                    tls.write_all(b"HTTP/1.1 307 Temporary Redirect\r\nLocation: https://files.oaiusercontent.com/download?token=SECRET2\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")?;
+                } else {
+                    write!(tls,"HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{CONTENT}", CONTENT.len())?;
+                }
+                tls.flush()?;
+            }
+            Ok(())
+        });
+        let download = |url| fetch_with(url, |url, _, _| Ok(client.get(url.clone()).send()?));
+        for expected in ["This source exceeds 256 MiB", DOWNLOAD_ERROR] {
+            let error = import_with(dir.path(), args.clone(), call, download).unwrap_err();
+            assert_eq!(error.to_string(), expected);
+            assert_eq!(fs::read_dir(dir.path().join("source-imports"))?.count(), 0);
+            assert_eq!(store.call("list_sources", json!({}), "user")?, json!([]));
+        }
+        let item = import_with(dir.path(), args.clone(), call, download)?;
+        server.join().unwrap()?;
+        let chunk = store.call("read_source_chunk", json!({"id":item["id"]}), "user")?;
+        assert_eq!(
+            STANDARD.decode(chunk["data"].as_str().unwrap())?,
+            CONTENT.as_bytes()
+        );
+        assert_eq!(
+            import_with(dir.path(), args, call, |_| -> Result<&[u8]> {
+                panic!("Unexpected replay download")
+            })?,
+            item
+        );
+        assert_eq!(fs::read_dir(dir.path().join("source-imports"))?.count(), 0);
+        assert!(!store.assistant_enabled());
+        Ok(())
+    }
+
+    #[test]
     fn signed_urls_never_enter_receipts_and_retries_skip_network() -> Result<()> {
         let dir = tempfile::tempdir()?;
         let store = Store::open(dir.path())?;

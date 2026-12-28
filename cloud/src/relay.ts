@@ -79,13 +79,17 @@ export class WorkspaceRelay {
           // one picked up the job, drop it rather than queueing a file read.
           timer = setTimeout(() => {
             if (this.waiting.has(job.id)) resolve(null)
-            else timer = setTimeout(() => resolve(null), job.action === 'import_source' ? 42000 : 12000)
+            // The desktop allows 180 seconds for an attachment download.
+            // Leave time to commit the source and return the receipt.
+            else timer = setTimeout(() => resolve(null), job.action === 'import_source' ? 210000 : 12000)
           }, 1600)
         })
         this.dispatch()
         try {
           const data = await response
-          return data ? Response.json(data) : new Response(null, { status: 504 })
+          return data
+            ? Response.json(data)
+            : new Response(null, { status: this.waiting.has(job.id) ? 503 : 504 })
         } finally {
           clearTimeout(timer!)
           this.calls.delete(job.id)

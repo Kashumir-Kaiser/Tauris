@@ -6,6 +6,7 @@ import desktop from './desktop-tools.json'
 // types. The Rust test compares their complete serialized catalog to this file.
 export const queued = new Map([
   ['create_entity', 'entity_id'],
+  ['bulk_create_entities', ''],
   ['tag_entity', ''],
   ['link_items', ''],
   ['create_issue', 'issue_id'],
@@ -21,13 +22,13 @@ export const queued = new Map([
 
 const offline: Record<string, string> = {
   list_deadlines:
-    'List synced and pending deadlines. Use query for title search. Only synced revisions can be changed.',
+    'List synced and pending deadlines. Defaults to 20 open deadlines. Use status=all to include completed and archived deadlines. Use query for title search.',
   get_deadline:
     'Read synced schedule metadata by UUID or pending: ID. For the complete saved record request live=true with Tauris running.',
   search_entities:
-    'Search synced and queued names, aliases and symbols. Use a returned pending: ID in entity_ids to link a new research note before sync.',
+    'Search synced and queued names, aliases and symbols by prefix, including @{name} and $exchange:symbol. Only single creations have pending: IDs. Wait for bulk sync before linking those rows.',
   get_operation_status:
-    'Check cloud receipts by operation_id or group_id, or a local receipt when connected. Specify exactly one ID.'
+    'Check a cloud receipt by operation_id or group_id. Use live=true for saved results. With operation_id, origin=local requests the original local receipt even if a cloud write used the same UUID.'
 }
 export const catalog = structuredClone(desktop as unknown as Tool[]).map((tool) => {
   const { name, inputSchema } = tool
@@ -44,10 +45,16 @@ export const catalog = structuredClone(desktop as unknown as Tool[]).map((tool) 
     inputSchema.required = inputSchema.required?.filter((k) => k !== omit)
     tool.description += ' Queued until desktop sync. Check list_operations for application or conflict.'
     if (name === 'save_research_note') tool.description += ' For a standalone note use project_id personal.'
+    if (name === 'bulk_create_entities')
+      tool.description +=
+        ' Requires an updated desktop. Use get_operation_status with live=true after sync for permanent IDs. Keep the whole request under 192 KiB.'
   } else if (offline[name]) {
     tool.description = offline[name]
   } else {
     tool.description += ' Requires Tauris running with cloud sync enabled.'
+    if (name === 'import_source')
+      tool.description +=
+        ' If the client times out, the import may still finish. Check get_operation_status with live=true and retry only with the same operation_id.'
   }
   if (!tool.annotations?.readOnlyHint) {
     inputSchema.properties!.operation_id = {

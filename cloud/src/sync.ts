@@ -36,6 +36,8 @@ const poll = z.strictObject({
         symbol: z.string().nullable(),
         exchange: z.string().nullable(),
         aliases: z.array(z.string()),
+        inferred: z.boolean().optional(),
+        updated_at: z.iso.datetime({ offset: true }).optional(),
         revision: z.int().positive()
       })
     )
@@ -52,6 +54,25 @@ const poll = z.strictObject({
     .max(10)
 })
 
+// SQLite lower() only folds ASCII. Mirror the desktop's entity_aliases keys
+// once at sync/queue time, including unqualified and qualified tickers.
+export function entityTerm(text: string) {
+  return text
+    .replace(/\p{White_Space}+/gu, ' ')
+    .trim()
+    .toLowerCase()
+}
+export function indexedEntity<
+  T extends { name: string; aliases: string[]; symbol: string | null; exchange: string | null }
+>(row: T) {
+  const keys = [row.name, ...row.aliases]
+  if (row.symbol) {
+    keys.push(row.symbol)
+    if (row.exchange) keys.push(row.exchange + ':' + row.symbol)
+  }
+  return { ...row, _keys: keys.map(entityTerm) }
+}
+
 export async function digest(value: string) {
   return crypto.subtle.digest('SHA-256', new TextEncoder().encode(value))
 }
@@ -67,6 +88,7 @@ export async function sync(request: Request, { DB, SYNC_SECRET }: Bindings) {
     return new Response(null, { status: 401 })
   }
   const full = request.headers.get('X-Tauris-Tools') === '1'
+  const bulk = full && request.headers.get('X-Tauris-Bulk') === '1'
   const max = full ? limit + 1024 * 1024 : limit
   if (Number(request.headers.get('content-length')) > max) return new Response(null, { status: 413 })
   const bytes = await request.arrayBuffer()
@@ -95,18 +117,34 @@ export async function sync(request: Request, { DB, SYNC_SECRET }: Bindings) {
     if (rows === undefined) continue
     if (rows && new Set(rows.map((d) => d.id)).size !== rows.length)
       return new Response(null, { status: 400 })
-    const snapshot = JSON.stringify(rows ?? [])
+    // Normalizing aliases can expand a nearly full 1 MiB entity snapshot
+    // past one D1 parameter. Keep all chunks in the same atomic batch.
+    const records = table === 'entities' ? (entities ?? []).map(indexedEntity) : deadlines!
     statements.push(
       DB.prepare(
         `DELETE FROM ${table} WHERE ${owns}
-        AND id NOT IN (SELECT value->>'id' FROM json_each(?2))`
-      ).bind(workspace_id, snapshot),
-      DB.prepare(
-        `INSERT INTO ${table} SELECT value->>'id',value FROM json_each(?2)
-        WHERE ${owns} ON CONFLICT(id) DO UPDATE SET metadata=excluded.metadata
-        WHERE ${table}.metadata<>excluded.metadata`
-      ).bind(workspace_id, snapshot)
+        AND id NOT IN (SELECT value FROM json_each(?2))`
+      ).bind(workspace_id, JSON.stringify(records.map((record) => record.id)))
     )
+    const chunks = [records]
+    while (chunks.length) {
+      const chunk = chunks.pop()!
+      if (!chunk.length) continue
+      const snapshot = JSON.stringify(chunk)
+      if (new TextEncoder().encode(snapshot).length > limit) {
+        if (chunk.length === 1) return new Response(null, { status: 413 })
+        const mid = Math.floor(chunk.length / 2)
+        chunks.push(chunk.slice(0, mid), chunk.slice(mid))
+        continue
+      }
+      statements.push(
+        DB.prepare(
+          `INSERT INTO ${table} SELECT value->>'id',value FROM json_each(?2)
+          WHERE ${owns} ON CONFLICT(id) DO UPDATE SET metadata=excluded.metadata
+          WHERE ${table}.metadata<>excluded.metadata`
+        ).bind(workspace_id, snapshot)
+      )
+    }
   }
   if (entities !== undefined) {
     statements.push(
@@ -118,7 +156,7 @@ export async function sync(request: Request, { DB, SYNC_SECRET }: Bindings) {
           )
     )
   }
-  const compatible = full ? '1' : 'extended=0'
+  const compatible = bulk ? '1' : full ? "action <> 'bulk_create_entities'" : 'extended=0'
   for (const receipt of receipts) {
     statements.push(
       DB.prepare(
@@ -145,6 +183,6 @@ export async function sync(request: Request, { DB, SYNC_SECRET }: Bindings) {
         args: JSON.parse(String(row.args))
       }))
     },
-    { headers: { 'X-Tauris-Tools': '1' } }
+    { headers: { 'X-Tauris-Tools': '1', ...(bulk ? { 'X-Tauris-Bulk': '1' } : {}) } }
   )
 }

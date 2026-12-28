@@ -1,5 +1,6 @@
 """Run an isolated JSON-RPC round trip using the built Tauris host and MCP binaries."""
 import base64
+import hashlib
 import http.client
 import json
 import os
@@ -10,9 +11,14 @@ import subprocess
 import tempfile
 import threading
 import time
+import uuid
 
 BIN = Path(os.environ.get("TAURIS_TEST_BIN", Path(__file__).resolve().parents[1] / "src-tauri" / "target" / "debug"))
 SUFFIX = ".exe" if os.name == "nt" else ""
+
+
+# One-pixel PNG exercises real binary content without a browser, path or file URL.
+PNG = base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=")
 
 
 def ui(port, action, *, fails=False, **args):
@@ -37,6 +43,7 @@ class Client:
         self.out = proc.stdin
         self.replies = Queue()
         self.serial = 0
+        self.invoked = {}
 
         def drain():
             for line in proc.stdout:
@@ -64,10 +71,206 @@ class Client:
     def call(self, tool, fails=False, **args):
         result = self.send("tools/call", {"name": tool, "arguments": args})
         if fails:
-            assert "error" in result or result["result"].get("isError"), result
-            return
+            assert "error" in result or result["result"].get("isError"), (tool, result)
+            return result
         assert "error" not in result and not result["result"].get("isError"), result
-        return result["result"]["structuredContent"]
+        self.invoked.setdefault(tool, args)
+        data = result["result"]["structuredContent"]
+        if tool == "read_source_image":
+            check_png(result["result"]["content"], data)
+        return data
+
+
+def source_fixture(local, project, name, data):
+    upload = ui(local, "begin_source_upload", name=name, size=len(data))["upload_id"]
+    ui(local, "append_source_chunk", upload_id=upload, offset=0, data=base64.b64encode(data).decode())
+    return ui(local, "finish_source_upload", upload_id=upload, project_id=project)["id"]
+
+
+def import_staged(call, workspace, project, *, cloud):
+    # Exercise the real recovery path after a completed local download. Use the
+    # same staging key as sources.rs so neither call needs an external request.
+    operation = str(uuid.uuid4())
+    file_id = "file-smoke"
+    key_id = ("cloud:" if cloud else "") + operation
+    key = hashlib.sha256(f"{project}\0{key_id}\0{file_id}\0".encode()).hexdigest()
+    staging = workspace / "source-imports" / key
+    staging.mkdir(parents=True)
+    body = b"Local attachment supplied for testing."
+    digest = hashlib.sha256(body).hexdigest()
+    (staging / digest).write_bytes(body)
+    args = dict(project_id=project, operation_id=operation,
+                file=dict(file_id=file_id, file_name="Imported.txt", mime_type="text/plain",
+                          download_url="https://files.oaiusercontent.com/fixture?token=FAKE_ONLY"))
+    saved = call("import_source", **args)
+    assert saved["name"] == "Imported.txt" and saved["attachment_id"] == digest
+    assert "FAKE_ONLY" not in json.dumps(saved)
+    args["file"]["download_url"] += "_RENEWED"
+    assert call("import_source", **args) == saved
+    assert saved["id"] in {row["id"] for row in call("list_sources", project_id=project)["items"]}
+
+
+def check_png(content, data):
+    image = next(item for item in content if item["type"] == "image")
+    assert image["mimeType"] == "image/png" and base64.b64decode(image["data"]) == PNG
+    assert data["ready"] and "data" not in data
+
+
+def check_validation(call, invoked, tools, *, cloud):
+    # Replay one successful invocation of *each* advertised tool with a
+    # forbidden argument. A stale revision or unavailable PC is not a pass.
+    names = {tool["name"] for tool in tools}
+    assert invoked.keys() == names, names ^ invoked.keys()
+    for tool in tools:
+        name = tool["name"]
+        args = invoked[name]
+        invalid = [{**args, "unexpected_property": "fixture"}]
+        for required in tool["inputSchema"].get("required", []):
+            assert required in args, (name, required)
+            invalid.append({k: v for k, v in args.items() if k != required})
+        for payload in invalid:
+            rejected = call(name, fails=True, **payload)
+            if cloud:
+                assert "Invalid tool input" in rejected["result"]["content"][0]["text"], (name, rejected)
+            else:
+                assert rejected["error"]["code"] == -32602, (name, rejected)
+
+
+def bulk_rows(project):
+    return [
+        dict(kind="ticker", name="Example Steel", symbol="hpg", exchange="hose",
+             aliases=["Example Steel Corporation"], project_id=project,
+             note=dict(title="Margin outlook", summary="Steel margins rose.", tags=["finance"],
+                       url="https://example.org/margins", author="Analyst", published="2025-04-30",
+                       locator="Page 4", quote="Higher margin.")),
+        dict(kind="topic", name="Cash reserve", aliases=["Emergency Fund"], project_id=project),
+        dict(kind="counterparty", name="Sample Buyer",
+             note=dict(title="Buyer market", summary="Part of @{Steel industry}.")),
+        dict(kind="macro_indicator", name="Mock GDP"),
+        dict(kind="sector", name="Steel industry"),
+    ]
+
+
+def invalid_bulk(call, project):
+    first = bulk_rows(project)[0]
+    for rows in [
+        [],
+        [dict(kind="topic", name=f"Overflow {i}") for i in range(101)],
+        [dict(kind="ticker", name="Missing symbol")],
+        [dict(kind="topic", name="Wrong symbol", symbol="XYZ")],
+        [dict(kind="topic", name="No note summary", note=dict(title="Missing"))],
+        # A local note validation error occurs after inserting entities and
+        # saving the first note. Its rollback must remove all of them.
+        [duplicate_bulk()[0], dict(kind="topic", name="Bad source",
+                                   note=dict(title="Invalid", summary="Broken URL", url="file:///denied"))],
+        [{**first, "note": {**first["note"], "body": "unsupported"}}],
+        [{**first, "unexpected": "unsupported"}],
+    ]:
+        call("bulk_create_entities", operation_id=str(uuid.uuid4()), entities=rows, fails=True)
+    assert not call("search_entities", query="Overflow")["items"]
+    assert not call("search_entities", query="Bad source")["items"]
+    assert not call("search_entities", query="Rollback topic")["items"]
+
+
+def duplicate_bulk():
+    # The first row would save both an entity and a note. A collision on the
+    # second (same exchange and symbol as Example Steel) must undo both.
+    return [dict(kind="topic", name="Rollback topic",
+                 note=dict(title="Rollback note", summary="No partial writes")),
+            dict(kind="ticker", name="Duplicate", symbol="HPG", exchange="HOSE")]
+
+
+def check_entity_search(call, *, pending=None, **options):
+    matches = []
+    for query in ["$HOSE:HPG", "  @{Cash   RESERVE}  ", "@{emergency   FUND}"]:
+        page = call("search_entities", query=query, **options)
+        assert len(page["items"]) == 1, (query, page)
+        row = page["items"][0]
+        assert row["name"] == ("Example Steel" if query.startswith("$") else "Cash reserve"), row
+        if pending:
+            assert row["sync_status"] == "pending" and row["operation_id"] == pending, row
+            assert row.get("id") is None and row["batch_index"] == (0 if query.startswith("$") else 1), row
+        matches.append(row)
+    return matches
+
+
+def check_bulk(call, project, result):
+    rows = bulk_rows(project)
+    items = result["items"]
+    assert result["count"] == len(items) == len(rows)
+    assert [item["name"] for item in items] == [row["name"] for row in rows]
+    assert len({item["id"] for item in items}) == len(rows)
+    for row, item in zip(rows, items):
+        assert bool(item.get("note_id")) == ("note" in row), item
+    stock, topic, alias = check_entity_search(call)
+    assert topic["id"] == alias["id"] == items[1]["id"]
+    assert stock["id"] == items[0]["id"]
+    note_id = items[0]["note_id"]
+    notes = call("search_research", project_id=project, query="Margin outlook")["items"]
+    assert len(notes) == 1 and notes[0]["id"] == note_id, notes
+    for field, value in rows[0]["note"].items():
+        assert notes[0][field] == value, (field, notes)
+    assert call("list_entity_tags", kind="note", id=note_id)["items"][0]["id"] == stock["id"]
+    context = call("get_entity_context", id=stock["id"], project_id=project)
+    assert note_id in {item["id"] for item in context["items"]}
+    # Minimal note on a row without project_id lands in Personal. A mention
+    # of a later row must resolve to that entity without creating a duplicate.
+    buyer = call("search_research", project_id="personal", query="Buyer market")["items"]
+    assert len(buyer) == 1 and buyer[0]["id"] == items[2]["note_id"], buyer
+    targets = call("list_entity_tags", kind="note", id=buyer[0]["id"])["items"]
+    assert {target["id"] for target in targets} == {items[2]["id"], items[4]["id"]}, targets
+
+
+def check_rollback(call):
+    assert not call("search_entities", query="Rollback topic")["items"]
+    assert not call("search_research", query="Rollback note")["items"]
+
+
+def bulk_import(call, project):
+    invalid_bulk(call, project)
+    check_rollback(call)
+    group, op = str(uuid.uuid4()), str(uuid.uuid4())
+    args = dict(operation_id=op, group_id=group, entities=bulk_rows(project))
+    result = call("bulk_create_entities", **args)
+    assert call("bulk_create_entities", **args) == result
+    receipts = call("get_operation_status", operation_id=op)["operations"]
+    assert len(receipts) == 1 and receipts[0]["result"] == result
+    grouped = call("get_operation_status", group_id=group)["operations"]
+    assert [row["operation_id"] for row in grouped] == [op]
+    assert "Steel margins rose" not in json.dumps(grouped)
+    call("bulk_create_entities", fails=True, **{**args, "entities": args["entities"][:1]})
+    check_bulk(call, project, result)
+    call("bulk_create_entities", fails=True, operation_id=str(uuid.uuid4()), entities=duplicate_bulk())
+    check_rollback(call)
+
+    saved = call("bulk_create_entities", operation_id=str(uuid.uuid4()), entities=boundary_rows())
+    check_boundary(call, saved)
+
+
+def boundary_rows():
+    return [dict(kind="topic", name=f"Boundary {i:03d}") for i in range(100)]
+
+
+def check_boundary(call, saved):
+    # Exact upper bound, including the last record and pagination lookahead.
+    assert saved["count"] == len(saved["items"]) == 100
+    first = call("search_entities", query="Boundary", limit=99)
+    assert len(first["items"]) == first["next_offset"] == 99
+    assert [r["id"] for r in first["items"]] == [r["id"] for r in saved["items"][:99]]
+    last = call("search_entities", query="Boundary", offset=first["next_offset"])
+    assert last["next_offset"] is None and last["items"][0]["id"] == saved["items"][99]["id"]
+
+
+def check_deadline_defaults(call):
+    # Both transports should default to open items and a page size of 20.
+    assert all(row["status"] == "open" for row in call("list_deadlines")["items"])
+    for day in range(1, 22):
+        call("create_deadline", title=f"Page {day}", operation_id=str(uuid.uuid4()),
+             due_local=f"2099-12-{day:02d}", timezone="Asia/Ho_Chi_Minh")
+    page = call("list_deadlines", query="Page")
+    assert len(page["items"]) == page["next_offset"] == 20, page
+    last = call("list_deadlines", query="Page", offset=page["next_offset"])
+    assert last["next_offset"] is None and [d["title"] for d in last["items"]] == ["Page 21"], last
 
 
 def sheets(call, port, deadline):
@@ -142,14 +345,12 @@ def sheets(call, port, deadline):
     assert figure_attrs["formats"][1] == ["currency", "currency"]
 
 
-def projects(client, port):
+def projects(client, port, workspace):
     call = client.call
     project = ui(port, "save_project", name="Finance", color="#30846f")["id"]
     doc = ui(port, "create_document", title="Valuation", project_id=project)["id"]
     data = b"Annual sales total 125."
-    upload = ui(port, "begin_source_upload", name="Lecture.txt", size=len(data))["upload_id"]
-    ui(port, "append_source_chunk", upload_id=upload, offset=0, data=base64.b64encode(data).decode())
-    source = ui(port, "finish_source_upload", upload_id=upload, project_id=project)["id"]
+    source = source_fixture(port, project, "Lecture.txt", data)
     ui(port, "index_source", id=source, pages=[dict(page=1, text=data.decode(), locator="Page 1")], done=True)
     assert call("list_sources", project_id=project)["items"][0]["id"] == source
     assert call("search_sources", query="annual sales", project_id=project)["items"][0]["page"] == 1
@@ -193,6 +394,10 @@ def projects(client, port):
     edited = call("read_document",document_id=doc)["content"]["content"][0]["content"]
     assert "".join(n["text"] for n in edited) == "Sales are 125."
     assert call("get_issue_context",id=iid)["status"] != "resolved"
+    image = source_fixture(port, project, "Preview.png", PNG)
+    assert call("read_source_image", id=image, page=1, image=1)["ready"]
+    import_staged(call, workspace, project, cloud=False)
+    bulk_import(call, project)
 
 
 def anchored_transcript(call, port):
@@ -264,7 +469,7 @@ def anchored_transcript(call, port):
         assert evidence["source_anchor"]["status"] == status and evidence["quote"] == "Revenue", evidence
 
 
-def exercise(proc, port):
+def exercise(proc, port, workspace):
     client = Client(proc)
     hello = client.send("initialize", {
         "protocolVersion": "2025-11-25", "capabilities": {},
@@ -274,9 +479,9 @@ def exercise(proc, port):
     client.send("notifications/initialized", {}, notification=True)
     tools = client.send("tools/list", {})["result"]["tools"]
     advertised = {tool["name"] for tool in tools}
-    assert len(tools) == len(advertised) == 41
+    assert len(tools) == len(advertised) == 42
     writes = {tool["name"] for tool in tools if not tool["annotations"]["readOnlyHint"]}
-    assert writes == {"create_entity", "tag_entity", "create_deadline", "update_deadline", "save_research_note",
+    assert writes == {"bulk_create_entities", "create_entity", "tag_entity", "create_deadline", "update_deadline", "save_research_note",
                       "propose_document_edit", "schedule_work_session", "create_sheet",
                       "propose_sheet_edit", "create_issue", "reply_to_issue", "import_source", "link_items"}, tools
     for tool in tools:
@@ -349,16 +554,19 @@ def exercise(proc, port):
     page = call("list_deadlines", limit=1, offset=page["next_offset"])
     assert page["next_offset"] is None and page["items"][0]["id"] == second["id"]
     sheets(call, port, key)
-    projects(client, port)
+    projects(client, port, workspace)
     anchored_transcript(call, port)
     complete = call("update_deadline", operation_id="complete", id=second["id"],
                     revision=second["revision"], status="completed")
     call("update_deadline", fails=True, operation_id="reopen", id=second["id"],
          revision=complete["revision"], status="open")
     assert ui(port, "get_deadline", id=second["id"])["status"] == "completed"
+    check_deadline_defaults(call)
+    check_validation(call, client.invoked, tools, cloud=False)
     ui(port, "set_preferences", operation_id="disable", assistant=False)
     call("get_context", fails=True)
-    print(f"MCP smoke passed ({len(tools)} tools, projects, highlights, transcripts, evidence, entities, receipts, sheet values, proposals, replay, disconnect).")
+    print(f"MCP smoke passed ({len(tools)} tools with success and validation checks, "
+          "bulk import and rollback, image and staged attachment, receipts, replay, disconnect).")
 
 
 def main():
@@ -381,7 +589,7 @@ def main():
                 with subprocess.Popen([BIN / f"tauris-mcp{SUFFIX}"], env=env, stdin=subprocess.PIPE,
                                       stdout=subprocess.PIPE, text=True, encoding="utf-8") as proc:
                     try:
-                        exercise(proc, port)
+                        exercise(proc, port, Path(directory))
                     finally:
                         proc.stdin.close()
                         try:

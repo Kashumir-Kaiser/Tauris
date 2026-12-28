@@ -715,6 +715,42 @@ mod tests {
     }
 
     #[test]
+    fn extended_entity_metadata_requires_worker_ack_and_omits_notes() {
+        let (_dir, store) = setup();
+        let mut session = Session::new(true);
+        let bulk = op(
+            "bulk_create_entities",
+            json!({"entities":[
+                {"kind":"topic","name":"Data","note":{"title":"Secret title","summary":"Secret summary"}}
+            ]}),
+        );
+        poll(&store, &mut session, vec![bulk]);
+        let mut send = |extended| {
+            let mut body = Value::Null;
+            session
+                .exchange(&store, |bytes| {
+                    body = serde_json::from_slice(&bytes).unwrap();
+                    assert!(!body.to_string().contains("Secret"));
+                    Ok(Reply {
+                        extended,
+                        operations: vec![],
+                    })
+                })
+                .unwrap();
+            body
+        };
+        let legacy = send(true);
+        assert_eq!(legacy["entities"][0]["name"], "Data");
+        assert!(legacy["entities"][0].get("inferred").is_none());
+        assert!(legacy["entities"][0].get("updated_at").is_none());
+        let full = send(true);
+        assert_eq!(full["entities"][0]["inferred"], false);
+        assert!(full["entities"][0]["updated_at"].is_string());
+        assert!(send(false).get("entities").is_none());
+        assert_eq!(send(false)["entities"], legacy["entities"]);
+    }
+
+    #[test]
     fn upgraded_queue_is_typed_retryable_and_keeps_notes_and_cells_out_of_snapshots() {
         let (_dir, store) = setup();
         let mut session = Session::new(true);

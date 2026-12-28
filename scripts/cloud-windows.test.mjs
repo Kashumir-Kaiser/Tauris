@@ -111,7 +111,7 @@ test(
 async function mockExternalServices() {
   const { default: child } = await import('node:child_process')
   const { syncBuiltinESMExports } = await import('node:module')
-  const { writeFileSync } = await import('node:fs')
+  const { writeFileSync, readFileSync } = await import('node:fs')
   const { default: assert } = await import('node:assert/strict')
   const recovery = process.env.EXPECT_RECOVERY === 'yes'
   const realSpawn = child.spawnSync
@@ -139,6 +139,13 @@ async function mockExternalServices() {
   const result = (value) => Response.json({ success: true, result: value })
   globalThis.fetch = async (url, init) => {
     const { hostname, origin, pathname } = new URL(url)
+    if (hostname.endsWith('.workers.dev') && pathname === '/sync/catalog') {
+      assert.equal(init.redirect, 'error')
+      assert.equal(init.method, 'POST')
+      assert.match(init.headers.Authorization, /^Bearer [a-f0-9]{64}$/)
+      const tools = JSON.parse(readFileSync('cloud/src/desktop-tools.json', 'utf8')).map((t) => t.name)
+      return Response.json({ tools: [...tools, 'list_operations'] })
+    }
     if (hostname.endsWith('.workers.dev') && pathname === '/mcp') {
       return new Response(null, {
         status: 401,
@@ -173,11 +180,12 @@ test(
     const dir = mkdtempSync(join(tmpdir(), 'Tauris setup & test '))
     t.after(() => rmSync(dir, { recursive: true, force: true, maxRetries: 4 }))
     const env = { ...process.env, LOCALAPPDATA: dir }
-    for (const name of ['cloud', 'scripts']) mkdirSync(join(dir, name))
+    for (const name of ['cloud', 'cloud/src', 'scripts']) mkdirSync(join(dir, name))
     for (const file of [
       'Setup Tauris Cloud.cmd',
       'Get Tauris Code.cmd',
       'cloud/wrangler.example.jsonc',
+      'cloud/src/desktop-tools.json',
       'scripts/cloud-state.ps1',
       'scripts/cloud-bootstrap.ps1',
       'scripts/cloud-desktop.ps1'
@@ -287,7 +295,7 @@ test(
 )
 
 test(
-  'Windows pairing requires the new app and upgrades only matching v1/v2 DPAPI credentials',
+  'Windows pairing requires the new app and upgrades only matching v1/v2/v3 DPAPI credentials',
   {
     skip: process.platform !== 'win32'
   },
@@ -301,13 +309,13 @@ test(
     $folder = Join-Path $env:LOCALAPPDATA 'Tauris'
     [void][IO.Directory]::CreateDirectory($folder)
     $appPath = Join-Path $folder 'tauris.exe'
-    [IO.File]::WriteAllText($appPath, 'tauris-cloud-tools-v3')
+    [IO.File]::WriteAllText($appPath, 'tauris-cloud-bulk-v4')
     . .\scripts\cloud-desktop.ps1 -Phase Prepare
     Add-Type -AssemblyName System.Security
     $request = [Console]::In.ReadToEnd()
     $scope = [Security.Cryptography.DataProtectionScope]::CurrentUser
     [void][IO.Directory]::CreateDirectory($state)
-    foreach ($version in @($legacyProtocol, $independentProtocol, $protocol)) {
+    foreach ($version in @($legacyProtocol, $independentProtocol, $toolsProtocol, $protocol)) {
         [IO.File]::WriteAllText($appPath, $version)
         if ((Test-Compatible $appPath) -ne ($version -ceq $protocol)) { throw 'Wrong app eligibility' }
         $old = $request | ConvertFrom-Json
@@ -343,5 +351,68 @@ test(
     )
     assert.match(output, /Existing pairing retained/)
     assert.ok(!output.includes(token))
+  }
+)
+
+test('Cloud setup never builds on the user PC and pins both downloads', () => {
+  const helper = readFileSync('scripts/cloud-desktop.ps1', 'utf8')
+  assert.doesNotMatch(helper, /Install-Compilers|cargo\.exe|rustup|winget|build-windows/i)
+  const pin = JSON.parse(readFileSync('scripts/cloud-installer.json', 'utf8'))
+  assert.equal(pin.version, JSON.parse(readFileSync('package.json', 'utf8')).version)
+  for (const digest of [pin.exeSha256, pin.archiveSha256]) assert.match(digest, /^[0-9a-f]{64}$/)
+  for (const id of [pin.run, pin.artifact]) assert.match(id, /^\d+$/)
+})
+
+test(
+  'Windows stages the bundled installer and rejects a corrupt EXE or archive before execution',
+  { skip: process.platform !== 'win32' },
+  (t) => {
+    const output = powershell(
+      t,
+      String.raw`
+    $ErrorActionPreference = 'Stop'
+    $folder = Join-Path $env:LOCALAPPDATA 'Tauris'
+    [void][IO.Directory]::CreateDirectory($folder)
+    [IO.File]::WriteAllText((Join-Path $folder 'tauris.exe'), 'tauris-cloud-bulk-v4')
+    . .\scripts\cloud-desktop.ps1 -Phase Prepare
+    $root = $env:LOCALAPPDATA
+    $stage = Join-Path $root 'stage'
+    $bundle = Join-Path $root 'release'
+    $fixture = Join-Path $root 'fixture'
+    foreach ($dir in $stage,$bundle,$fixture) { [void][IO.Directory]::CreateDirectory($dir) }
+    $file = Join-Path $bundle 'Tauris-Setup-x64.exe'
+    [IO.File]::WriteAllText($file,'test-payload')
+    $archivePath = Join-Path $root 'fixture.zip'
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+    [IO.Compression.ZipFile]::CreateFromDirectory($bundle,$archivePath)
+    $info = @{version='1.2.3'; run='123'; artifact='234';
+      archiveSha256=(Get-FileHash $archivePath).Hash.ToLowerInvariant()
+      exeSha256=(Get-FileHash $file).Hash.ToLowerInvariant()}
+    $info | ConvertTo-Json | Set-Content (Join-Path $fixture 'cloud-installer.json')
+    # Load the functions from a disposable copy, so the manifest lives in a test folder.
+    $script = Join-Path $fixture 'cloud-desktop.ps1'
+    Copy-Item .\scripts\cloud-desktop.ps1 $script
+    . $script -Phase Prepare
+    function Invoke-WebRequest([switch]$UseBasicParsing,$Uri,$TimeoutSec,$OutFile) {
+        if (Test-Path $file) { throw 'Unexpected network request' }
+        Copy-Item -LiteralPath $archivePath -Destination $OutFile
+    }
+    foreach ($variant in 'bundled','download') {
+        $staged = Get-Installer '1.2.3' $stage
+        if ([IO.File]::ReadAllText($staged) -ne 'test-payload') { throw 'Missing payload' }
+        Remove-Item $staged
+        if ($variant -eq 'bundled') { [IO.File]::WriteAllText($file,'wrong') }
+        else { [IO.File]::WriteAllText($archivePath,'wrong') }
+        try {
+            Get-Installer '1.2.3' $stage
+            throw 'Accepted a changed file'
+        } catch { if ($_.Exception.Message -notmatch 'checksum mismatch') { throw } }
+        Remove-Item $file -Force -ErrorAction SilentlyContinue
+        Get-ChildItem -LiteralPath $stage | Remove-Item
+    }
+    Write-Host 'Both checksum checks passed'
+    `
+    )
+    assert.match(output, /Both checksum checks passed/)
   }
 )

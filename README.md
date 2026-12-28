@@ -12,11 +12,11 @@ To upgrade, [back up your workspace](docs/windows.md#protect-your-work) and quit
 
 ## Connect ChatGPT once
 
-**Use Tauris Cloud with the PC on or off.** [Download the project ZIP](https://github.com/Kashumir-Kaiser/Tauris/archive/refs/heads/main.zip), extract it, quit Tauris from the tray and double-click **Setup Tauris Cloud.cmd**. Sign in to Cloudflare if prompted. In ChatGPT Plugins, use the displayed HTTPS URL, OAuth and the one-time setup code. [Windows setup and troubleshooting](docs/cloud.md#windows-quick-setup)
+**Use Tauris Cloud with the PC on or off.** Use the precompiled **Tauris-Cloud-Windows-x64.zip** bundle or [download the project ZIP](https://github.com/Kashumir-Kaiser/Tauris/archive/refs/heads/main.zip), extract it, quit Tauris from the tray and double-click **Setup Tauris Cloud.cmd**. Sign in to Cloudflare if prompted. In ChatGPT Plugins, use the displayed HTTPS URL, OAuth and the one-time setup code. [Windows setup and troubleshooting](docs/cloud.md#windows-quick-setup)
 
-**Already using Tauris Cloud?** [Update the existing connection](docs/cloud.md#upgrade-an-existing-connection) with the standalone Windows updater. Keep the same Worker URL, D1 database and plugin. Older authorizations retain their seven tools until you reconnect.
+**Already using Tauris Cloud?** [Update the existing connection](docs/cloud.md#upgrade-an-existing-connection) with the bundled setup or the standalone Windows updater. Neither compiles Tauris on your PC. Keep the same Worker URL, D1 database and plugin. Older authorizations retain their seven tools until you reconnect.
 
-**@Tauris Cloud** exposes all 41 desktop MCP tools and `list_operations`. With the PC off, you can search synced deadlines and entities, check receipts and queue 12 kinds of changes, including linked research notes. Tauris applies queued work when it reconnects. With Tauris running, you can also read local documents, sheets and sources through the same plugin. Requested content travels to ChatGPT through Cloudflare. Files and Windows alerts stay on the PC.
+**@Tauris Cloud** exposes all 42 desktop MCP tools and `list_operations`. With the PC off, you can search synced deadlines and entities, check receipts and queue 13 kinds of changes, including [bulk imports of up to 100 entities with linked research notes](docs/cloud.md#import-entities-in-batches). Tauris applies queued work when it reconnects. With Tauris running, you can also read local documents, sheets and sources through the same plugin. Requested content travels to ChatGPT through Cloudflare. Files and Windows alerts stay on the PC.
 
 Setup turns off the [optional local adapter](docs/MCP.md#windows-setup). Neither a tunnel nor an open terminal is required.
 

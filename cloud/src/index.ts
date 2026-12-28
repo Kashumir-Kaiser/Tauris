@@ -1,6 +1,6 @@
 import { withOAuth, type AuthEnv } from './auth'
 import { mcp } from './mcp'
-import { sync } from './sync'
+import { desktopAuthorized, sync } from './sync'
 import { live } from './relay'
 export { WorkspaceRelay } from './relay'
 
@@ -16,6 +16,27 @@ const oauth = withOAuth<Bindings>({
     return mcp(request, env.DB, full ? env.RELAY : undefined)
   }
 })
+
+// A fixed, read-only deployment probe. Never forward request bytes or the
+// sync token to MCP. ChatGPT still needs its own OAuth grant for every tool.
+async function checkInstallation(request: Request, env: Bindings) {
+  if (request.method !== 'POST') return new Response(null, { status: 405 })
+  if (!(await desktopAuthorized(request, env.SYNC_SECRET))) return new Response(null, { status: 401 })
+  if ((request.body && request.headers.get('content-length') !== '0') || !env.RELAY)
+    return new Response(null, { status: 400 })
+  await env.DB.prepare('SELECT entity_index FROM operations LIMIT 0').all()
+  const result = await mcp(
+    new Request(new URL('/mcp', request.url), {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream' },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list', params: {} })
+    }),
+    env.DB,
+    env.RELAY
+  )
+  const rpc = await result.json<{ result: { tools: { name: string }[] } }>()
+  return Response.json({ tools: rpc.result.tools.map((t) => t.name) })
+}
 
 export default {
   async fetch(request, env, ctx) {
@@ -41,11 +62,13 @@ export default {
         }
       }
       const result =
-        url.pathname === '/sync'
-          ? await sync(request, env)
-          : url.pathname === '/live'
-            ? await live(request, env)
-            : await oauth.fetch(request, env, ctx)
+        url.pathname === '/sync/catalog'
+          ? await checkInstallation(request, env)
+          : url.pathname === '/sync'
+            ? await sync(request, env)
+            : url.pathname === '/live'
+              ? await live(request, env)
+              : await oauth.fetch(request, env, ctx)
       const response = new Response(result.body, result)
       response.headers.set('Cache-Control', 'no-store')
       response.headers.set('X-Content-Type-Options', 'nosniff')

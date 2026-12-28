@@ -11,6 +11,7 @@ import {
   recoverCode,
   showCode,
   signIn,
+  verifyCatalog,
   waitForWorker
 } from './setup-cloud.mjs'
 
@@ -101,7 +102,8 @@ function fixture() {
     save: (s) => {
       data.saved = structuredClone(s)
     },
-    ready: async (origin) => {
+    ready: async (origin, token) => {
+      assert.equal(token, state.token)
       data.ready = origin
     },
     pair: async (details) => {
@@ -145,12 +147,12 @@ test('fresh setup provisions once and reuses the encrypted state without rotatin
   assert.deepEqual(data.calls, [{ SYNC_SECRET: state.token, OWNER_SECRET: state.owner }, null])
 })
 
-test('v3 upgrades in place even after an interrupted pairing, with no new URL, D1 or secrets', async () => {
+test('v4 upgrades in place even after an interrupted pairing, with no new URL, D1 or secrets', async () => {
   const { data, hooks, state } = fixture()
   const first = await provision(state, hooks)
-  const previous = { ...data.saved, workerVersion: 3, awaitingPair: true }
+  const previous = { ...data.saved, workerVersion: 4, awaitingPair: true }
   const next = await provision(previous, hooks)
-  assert.equal(data.saved.workerVersion, 4)
+  assert.equal(data.saved.workerVersion, 5)
   assert.equal(data.saved.awaitingPair, undefined)
   assert.equal(next.url, first.url)
   assert.equal(data.writes, 2)
@@ -422,7 +424,7 @@ test('the code appears before any browser or clipboard action, even when those f
   }
 })
 
-test('upgrades reconnect the existing plugin and point to the two newly available tools', () => {
+test('upgrades refresh the existing plugin first and only reconnect old grants', () => {
   const lines = []
   showCode(
     { url: origin + '/mcp', code: 'mock-code', existing: true },
@@ -434,7 +436,44 @@ test('upgrades reconnect the existing plugin and point to the two newly availabl
   )
   assert.match(
     lines.join(' '),
-    /existing Tauris Cloud.*Disconnect.*Allow access.*Refresh.*create_entity.*save_research_note/
+    /existing Tauris Cloud.*Refresh.*bulk_create_entities.*seven tools.*disconnect.*Allow access.*Refresh.*create_entity.*save_research_note/
   )
   assert.doesNotMatch(lines.join(' '), /add a custom MCP server/)
+})
+
+test('ready requires the exact catalog, retries stale deployments and never follows redirects', async () => {
+  const origin = 'https://tauris-a.example.workers.dev'
+  const expected = JSON.parse(readFileSync('cloud/src/desktop-tools.json', 'utf8')).map((t) => t.name)
+  expected.push('list_operations')
+  assert.equal(expected.length, 43)
+  const responses = [
+    new Response(null, { status: 404 }),
+    Response.json({ tools: expected.slice(0, 7) }),
+    Response.json({ tools: expected.toReversed() })
+  ]
+  const secret = 'fake-sync-token'
+  const request = async (url, options) => {
+    assert.equal(url, origin + '/sync/catalog')
+    assert.equal(options.redirect, 'error')
+    assert.equal(options.headers.Authorization, 'Bearer ' + secret)
+    assert.equal(options.method, 'POST')
+    assert.equal(options.body, undefined)
+    return responses.shift()
+  }
+  await verifyCatalog(origin, secret, request, async () => {})
+  assert.equal(responses.length, 0)
+  const bad = expected.map((n) => (n === 'bulk_create_entities' ? 'create_entity' : n))
+  await assert.rejects(
+    verifyCatalog(
+      origin,
+      secret,
+      async () => Response.json({ tools: bad }),
+      async () => {}
+    ),
+    /confirm all 43 tools/
+  )
+  await assert.rejects(
+    verifyCatalog('https://example.org', secret, assert.fail, async () => {}),
+    /Unexpected Worker/
+  )
 })

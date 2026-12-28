@@ -10,7 +10,8 @@ $state = Join-Path $env:LOCALAPPDATA 'TaurisCloud'
 $pairing = Join-Path $state 'desktop.bin'
 $binding = Join-Path $env:LOCALAPPDATA 'TaurisData\cloud-binding.json'
 $report = Join-Path $state 'desktop-status.json'
-$protocol = 'tauris-cloud-tools-v3'
+$protocol = 'tauris-cloud-bulk-v4'
+$toolsProtocol = 'tauris-cloud-tools-v3'
 $independentProtocol = 'tauris-cloud-independent-v2'
 $legacyProtocol = 'tauris-cloud-desktop-dpapi-v1'
 
@@ -30,42 +31,49 @@ function Get-Desktop {
     return $apps[0]
 }
 
-function Install-Compilers {
-    # Let the user and the vendor handle OS prompts and license agreements.
-    # Keep any selected toolchain and PATH changes local to this build.
-    $homeDir = if ($env:CARGO_HOME) { $env:CARGO_HOME } else { Join-Path $env:USERPROFILE '.cargo' }
-    $env:PATH = (Join-Path $homeDir 'bin') + ';' + $env:PATH
-    if (!(Get-Command rustc.exe -ErrorAction SilentlyContinue)) {
-        Write-Host 'The app build needs Rust. Complete any Rust installer prompts.'
-        if (!(Get-Command winget.exe -ErrorAction SilentlyContinue)) {
-            throw 'Install stable x64 MSVC Rust from https://rustup.rs/ and reopen setup.'
+function Assert-Hash([string]$Path, [string]$Expected) {
+    if ($Expected -cnotmatch '^[0-9a-f]{64}$' -or
+        (Get-FileHash -Algorithm SHA256 -LiteralPath $Path).Hash -ne $Expected) {
+        throw 'Tauris installer checksum mismatch. No installer was run. Download a fresh Windows bundle.'
+    }
+}
+
+function Get-Installer([string]$Version, [string]$Stage) {
+    $manifest = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'cloud-installer.json') -Raw | ConvertFrom-Json
+    if ($manifest.version -cne $Version -or $manifest.run -cnotmatch '^\d+$' -or $manifest.artifact -cnotmatch '^\d+$') {
+        throw 'No verified Windows installer for this version. Download the matching Tauris Cloud Windows bundle.'
+    }
+    $name = 'Tauris-Setup-x64.exe'
+    $bundled = Join-Path $root "release\$name"
+    $path = Join-Path $Stage $name
+    if (Test-Path -LiteralPath $bundled -PathType Leaf) {
+        Copy-Item -LiteralPath $bundled -Destination $path
+    } else {
+        # Only the source ZIP / standalone updater needs to fetch the public
+        # Actions archive. Trust neither the mirror nor a checksum inside it.
+        $run = $manifest.run
+        $artifact = $manifest.artifact
+        $zip = Join-Path $Stage 'installer.zip'
+        $url = "https://nightly.link/Kashumir-Kaiser/Tauris/actions/runs/$run/Tauris-Setup-x64.zip"
+        $ProgressPreference = 'SilentlyContinue'
+        Write-Host 'Downloading the precompiled Windows installer from GitHub Actions via nightly.link...'
+        [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+        try {
+            Invoke-WebRequest -UseBasicParsing -Uri $url -TimeoutSec 900 -OutFile $zip
+        } catch {
+            throw "Download the Windows bundle or install the prebuilt EXE from https://github.com/Kashumir-Kaiser/Tauris/actions/runs/$run/artifacts/$artifact and rerun setup."
         }
-        & winget.exe install --source winget --id Rustlang.Rustup --exact --interactive
-        if ($LASTEXITCODE -ne 0 -or !(Get-Command rustc.exe -ErrorAction SilentlyContinue)) {
-            throw 'Rust installation did not finish. Install stable x64 MSVC Rust and reopen setup.'
-        }
+        Assert-Hash $zip $manifest.archiveSha256
+        Add-Type -AssemblyName System.IO.Compression.FileSystem
+        $archive = [IO.Compression.ZipFile]::OpenRead($zip)
+        try {
+            $entry = $archive.GetEntry($name)
+            if (!$entry) { throw 'Installer missing from the Windows archive.' }
+            [IO.Compression.ZipFileExtensions]::ExtractToFile($entry, $path)
+        } finally { $archive.Dispose() }
     }
-    if (Get-Command rustup.exe -ErrorAction SilentlyContinue) {
-        $toolchain = 'stable-x86_64-pc-windows-msvc'
-        if (!(& rustup.exe toolchain list | Select-String -SimpleMatch $toolchain)) {
-            & rustup.exe toolchain install $toolchain --profile minimal --no-self-update
-            if ($LASTEXITCODE -ne 0) { throw 'Could not install the stable x64 Rust toolchain.' }
-        }
-        $env:RUSTUP_TOOLCHAIN = $toolchain
-    }
-    $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
-    if (Test-Path -LiteralPath $vswhere) {
-        $found = & $vswhere -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
-        if ($found) { return }
-    }
-    if (!(Get-Command winget.exe -ErrorAction SilentlyContinue)) {
-        throw 'Install Visual Studio Build Tools with Desktop development with C++ and a Windows SDK, then reopen setup.'
-    }
-    Write-Host 'The app build needs Microsoft C++ Build Tools. Review and complete the installer.'
-    & winget.exe install --source winget --id Microsoft.VisualStudio.2022.BuildTools --exact --interactive --override '--wait --add Microsoft.VisualStudio.Workload.VCTools --includeRecommended'
-    if ($LASTEXITCODE -ne 0) {
-        throw 'Finish installing Desktop development with C++ and a Windows SDK, then reopen setup.'
-    }
+    Assert-Hash $path $manifest.exeSha256
+    return $path
 }
 
 function Prepare-Desktop {
@@ -82,24 +90,17 @@ function Prepare-Desktop {
             throw 'An unrecognized or newer app occupies the Tauris installation directory. Nothing was replaced.'
         }
     }
-    $installer = Join-Path $root 'release\Tauris-Setup-x64.exe'
-    $build = Join-Path $root 'src-tauri\target\x86_64-pc-windows-msvc\release'
-    $original = Join-Path $build "bundle\nsis\Tauris_${version}_x64-setup.exe"
-    # Reuse only a matching local NSIS build with the new pairing capability.
-    if (!(Test-Path -LiteralPath $installer -PathType Leaf) -or
-        !(Test-Path -LiteralPath $original -PathType Leaf) -or
-        !(Test-Compatible (Join-Path $build 'tauris.exe')) -or
-        (Get-FileHash -LiteralPath $installer).Hash -ne (Get-FileHash -LiteralPath $original).Hash) {
-        Install-Compilers
-        & node.exe (Join-Path $PSScriptRoot 'build-windows.mjs')
-        if ($LASTEXITCODE -ne 0) { throw 'The Windows build failed. Check the first build error above.' }
-    }
-    if (Get-Desktop) { throw 'Quit Tauris before installing the updated app.' }
-    Write-Host 'Installing Tauris for this Windows account...'
-    $setup = Start-Process -FilePath $installer -ArgumentList '/S' -PassThru
-    if (!$setup.WaitForExit(300000) -or $setup.ExitCode -ne 0 -or !(Test-Compatible $exe)) {
-        throw 'Could not verify the new Tauris installation. Check the installer and rerun setup.'
-    }
+    $stage = Join-Path $state ([Guid]::NewGuid().ToString('N'))
+    [IO.Directory]::CreateDirectory($stage) | Out-Null
+    try {
+        $installer = Get-Installer $version $stage
+        if (Get-Desktop) { throw 'Quit Tauris before installing the updated app.' }
+        Write-Host 'Installing the verified, precompiled Tauris app for this Windows account...'
+        $setup = Start-Process -FilePath $installer -ArgumentList '/S' -PassThru
+        if (!$setup.WaitForExit(300000) -or $setup.ExitCode -ne 0 -or !(Test-Compatible $exe)) {
+            throw 'Could not verify the new Tauris installation. Check the installer and rerun setup.'
+        }
+    } finally { Remove-Item -LiteralPath $stage -Recurse -Force -ErrorAction SilentlyContinue }
 }
 
 function Save-Pairing([bool]$Running = $false) {
@@ -115,7 +116,7 @@ function Save-Pairing([bool]$Running = $false) {
         try {
             $bytes = [Security.Cryptography.ProtectedData]::Unprotect([IO.File]::ReadAllBytes($pairing), $null, $scope)
             $saved = [Text.Encoding]::UTF8.GetString($bytes) | ConvertFrom-Json
-            if ($saved.protocol -cnotin @($legacyProtocol, $independentProtocol, $protocol) -or $saved.url -cne $request.url -or $saved.token -cne $request.token) {
+            if ($saved.protocol -cnotin @($legacyProtocol, $independentProtocol, $toolsProtocol, $protocol) -or $saved.url -cne $request.url -or $saved.token -cne $request.token) {
                 throw 'Different pairing'
             }
         } catch { throw 'The existing encrypted desktop pairing differs. It was left unchanged.' }
