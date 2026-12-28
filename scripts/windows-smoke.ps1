@@ -142,8 +142,8 @@ try {
         if (!(Test-Path -LiteralPath (Join-Path $install $name) -PathType Leaf)) { throw "Missing installed file $name" }
     }
     # Match exactly what the Cloud upgrade launcher checks on the user's PC.
-    if (![Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes($exe)).Contains('tauris-cloud-bulk-v4')) {
-        throw 'Installed executable is missing the bulk import protocol.'
+    if (![Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes($exe)).Contains('tauris-cloud-workspace-v5')) {
+        throw 'Installed executable is missing the workspace protocol.'
     }
     $shell = New-Object -ComObject WScript.Shell
     foreach ($link in $desktop, $start) {

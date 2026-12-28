@@ -772,7 +772,10 @@ fn save_note(db: &Connection, args: &Value, actor: &str) -> Result<Value> {
     let timestamp = now();
     let id = document_id(args)?;
     let mut note = if let Some(note_id) = args["id"].as_str() {
-        ensure!(actor == "user", "Only you can edit existing notes");
+        ensure!(
+            matches!(actor, "user" | "workspace"),
+            "Only you can edit existing notes"
+        );
         let rev = requested_revision(args)?;
         let current = db
             .prepare_cached(
@@ -808,7 +811,11 @@ fn save_note(db: &Connection, args: &Value, actor: &str) -> Result<Value> {
             "created_at":timestamp,"created_by":actor,"revision":0,"tags":[],"attachment":null})
     };
     note["title"] = json!(title);
-    note["actor"] = json!(actor);
+    note["actor"] = json!(if actor == "workspace" {
+        "assistant"
+    } else {
+        actor
+    });
     note["revision"] = json!(requested_revision(&note)? + 1);
     note["evidence_id"] = json!(uid());
     note["updated_at"] = json!(timestamp);
@@ -1551,7 +1558,9 @@ pub fn handle(db: &Connection, action: &str, args: &Value, actor: &str) -> Resul
         );
     }
     match action {
-        "create_document" if actor == "user" => return create_document(db, args),
+        "create_document" if matches!(actor, "user" | "workspace") => {
+            return create_document(db, args)
+        }
         "save_research_note" => return save_note(db, args, actor),
         "list_source_notes" => {
             required(args, "source_id")?;

@@ -88,15 +88,19 @@ fn run(store: &Store, config: &Config, client: &Client, wake: SyncSender<()>) {
 }
 
 fn poll(client: &Client, config: &Config, body: Vec<u8>) -> Result<Option<Request>> {
-    let response = client
+    let request = client
         .post(config.endpoint.clone())
         .timeout(Duration::from_secs(35))
         .bearer_auth(&config.token)
         .header("Content-Type", "application/json")
         .header("X-Tauris-Tools", "1")
-        .header("X-Tauris-Bulk", "1")
-        .body(body)
-        .send()?;
+        .header("X-Tauris-Bulk", "1");
+    let request = if config.workspace {
+        request.header("X-Tauris-Workspace", "1")
+    } else {
+        request
+    };
+    let response = request.body(body).send()?;
     if response.status().as_u16() == 204 {
         return Ok(None);
     }
@@ -115,10 +119,15 @@ impl Request {
     fn execute(self, store: &Store, epoch: &str) -> Result<Value> {
         let name = self.action.as_str();
         ensure!(
-            READ.contains(&name) || name == "import_source",
+            READ.contains(&name)
+                || name == "import_source"
+                || workspace::LIVE_WRITES.contains(&name),
             "Not a live tool"
         );
         let (mut args, page) = catalog().prepare(name, self.args)?;
+        if workspace::LIVE_WRITES.contains(&name) {
+            namespace(&mut args)?;
+        }
         let value = if name == "import_source" {
             namespace(&mut args)?;
             sources::import_cloud_source(store, args, epoch)?

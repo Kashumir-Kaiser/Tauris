@@ -14,6 +14,7 @@ mod recovery;
 mod schedule;
 mod sheets;
 pub mod sources;
+mod workspace;
 mod writing;
 
 use anyhow::{bail, ensure, Context, Result};
@@ -115,6 +116,11 @@ const READ: &[&str] = &[
     "list_backups",
     "read_file",
     "get_changes",
+    "list_recovery_points",
+    "preview_point",
+    "verify_backup",
+    "recovery_storage",
+    "list_cloud_reviews",
 ];
 const ASSISTANT: &[&str] = &[
     "get_recovery_status",
@@ -347,26 +353,49 @@ impl Store {
             ensure!(actor == "user", "Recovery mode. MCP is off.");
             return self.emergency(action, &args, reason);
         }
+        let workspace = actor == "assistant"
+            && cloud_epoch.is_some()
+            && workspace::EXTRA.contains(&action)
+            && self.cloud.lock().unwrap().workspace;
+        if action == "decide_cloud_review" && actor == "user" {
+            return self.decide_review(&args);
+        }
+        if workspace
+            && matches!(
+                action,
+                "create_backup"
+                    | "protect_now"
+                    | "list_recovery_points"
+                    | "preview_point"
+                    | "verify_backup"
+                    | "recovery_storage"
+            )
+        {
+            return self.cloud_history(action, args, cloud_epoch.context("Missing cloud pairing")?);
+        }
         // Recovery takes the archive gate before any connection lock.
-        if matches!(
-            action,
-            "create_backup"
-                | "restore_backup"
-                | "verify_backup"
-                | "preview_point"
-                | "restore_point"
-                | "restore_item"
-                | "list_recovery_points"
-                | "protect_now"
-                | "recovery_storage"
-        ) {
+        if !workspace
+            && matches!(
+                action,
+                "create_backup"
+                    | "restore_backup"
+                    | "verify_backup"
+                    | "preview_point"
+                    | "restore_point"
+                    | "restore_item"
+                    | "list_recovery_points"
+                    | "protect_now"
+                    | "recovery_storage"
+            )
+        {
             ensure!(
                 actor == "user",
                 "Only the workspace owner can manage backups"
             );
             return self.manage_history(action, &args);
         }
-        let write = !READ.contains(&action);
+        let write =
+            !READ.contains(&action) || (workspace && workspace::LIVE_WRITES.contains(&action));
         let db = if write {
             self.lock()?
         } else {
@@ -384,11 +413,13 @@ impl Store {
                 );
             }
             ensure!(
-                ASSISTANT.contains(&action),
+                ASSISTANT.contains(&action) || workspace,
                 "Tool not available to the assistant"
             );
             ensure!(
-                action != "create_deadline" || args["document_id"].is_null(),
+                action != "create_deadline"
+                    || args["document_id"].is_null()
+                    || (cloud_epoch.is_some() && self.cloud.lock().unwrap().workspace),
                 "Schedule an existing draft in Tauris"
             );
             ensure!(
@@ -411,7 +442,7 @@ impl Store {
                 "Workspace changed"
             );
         }
-        if action == "save_file" {
+        if action == "save_file" && !workspace {
             return files::export(&self.dir, &args);
         }
         let tx = db.unchecked_transaction()?;
@@ -450,7 +481,34 @@ impl Store {
         };
         let now = Utc::now().to_rfc3339();
         let changes_before = tx.total_changes();
-        let result = match action {
+        let needs_review = workspace && workspace::approval(action);
+        let applied = match action {
+            "save_document" if workspace => "propose_document_edit",
+            "save_sheet" if workspace => "propose_sheet_edit",
+            "update_research_note" if workspace => "save_research_note",
+            _ => action,
+        };
+        let scoped_actor = if workspace { "workspace" } else { actor };
+        let result = match applied {
+            _ if needs_review => workspace::request_review(&tx, action, &args)?,
+            "list_cloud_reviews" if actor == "user" => workspace::pending(&tx, None)?,
+            "get_settings" if workspace => {
+                json!({"theme":setting(&tx,"theme")?,"assistant":self.assistant_enabled(),"cloud_sync":self.cloud_enabled()})
+            }
+            "save_file" if workspace => {
+                workspace::check_filename(&args)?;
+                files::export(&self.dir, &args)?;
+                json!({"name":args["name"],"exported":true})
+            }
+            "export_source" if workspace => {
+                sources::handle(&self.dir, &tx, action, &args, "workspace")?;
+                json!({"id":args["id"],"exported":true})
+            }
+            "load_file" if workspace => {
+                workspace::check_filename(&args)?;
+                files::attach(&self.dir, &tx, &args)?
+            }
+            "read_file" if workspace => workspace::read_attachment(&self.dir, &tx, &args)?,
             "get_operation_status" => {
                 recovery::operations(&tx, &args, actor, cloud_epoch.is_some())?
             }
@@ -471,11 +529,15 @@ impl Store {
             | "update_entity"
             | "tag_entity"
             | "untag_entity"
-            | "reindex_entities" => entities::handle(&tx, action, &args, actor)?,
+            | "reindex_entities" => entities::handle(&tx, action, &args, scoped_actor)?,
             "get_today" => schedule::today(&tx, &args, args["dots_only"] == true)?,
             "get_bootstrap" => {
                 let mut data = json!({"workspace_id":setting(&tx,"workspace_id")?,"workspace_epoch":setting(&tx,"workspace_epoch")?,"theme":setting(&tx,"theme")?,
                     "focus":projects::focus(&tx)?,"today":null});
+                if workspace {
+                    data.as_object_mut().unwrap().remove("workspace_epoch");
+                    data.as_object_mut().unwrap().remove("workspace_id");
+                }
                 data["projects"] = schedule::project_list(&tx, args["counts"] == true)?;
                 if !args["today"].is_null() {
                     data["today"] = schedule::today(&tx, &args, false)?;
@@ -494,6 +556,11 @@ impl Store {
                 })
             }
             "set_preferences" => {
+                ensure!(
+                    !workspace
+                        || (args.get("assistant").is_none() && args.get("cloud_sync").is_none()),
+                    "Access switches require the desktop"
+                );
                 if let Some(theme) = args["theme"].as_str() {
                     ensure!(
                         ["light", "dark", "system"].contains(&theme),
@@ -567,7 +634,16 @@ impl Store {
             | "cache_sheet_values"
             | "propose_sheet_edit"
             | "list_sheet_suggestions"
-            | "review_sheet_suggestion" => sheets::handle(&tx, action, &args, actor)?,
+            | "review_sheet_suggestion" => sheets::handle(
+                &tx,
+                applied,
+                &args,
+                if applied == "propose_sheet_edit" {
+                    actor
+                } else {
+                    scoped_actor
+                },
+            )?,
             "undo_deadline" => schedule::undo(
                 &tx,
                 text(&args, "id")?,
@@ -588,12 +664,16 @@ impl Store {
             | "list_items"
             | "link_items"
             | "unlink_items"
+            | "bulk_add_project_items"
+            | "bulk_link_items"
             | "add_project_item"
             | "remove_project_item"
             | "save_position"
             | "set_focus" => projects::handle(&tx, action, &args, actor)?,
             "create_issue" | "update_issue" | "delete_issue" | "list_issues"
-            | "get_issue_context" | "reply_to_issue" => issues::handle(&tx, action, &args, actor)?,
+            | "get_issue_context" | "reply_to_issue" => {
+                issues::handle(&tx, action, &args, scoped_actor)?
+            }
             "get_source_passage"
             | "list_sources"
             | "read_source"
@@ -608,7 +688,7 @@ impl Store {
             | "cancel_source_upload"
             | "finish_source_upload"
             | "import_source"
-            | "save_source_image" => sources::handle(&self.dir, &tx, action, &args, actor)?,
+            | "save_source_image" => sources::handle(&self.dir, &tx, action, &args, scoped_actor)?,
             "create_document"
             | "get_document"
             | "save_document"
@@ -622,7 +702,16 @@ impl Store {
             | "list_revisions"
             | "list_suggestions"
             | "get_evidence"
-            | "get_research_trail" => writing::handle(&tx, action, &args, actor)?,
+            | "get_research_trail" => writing::handle(
+                &tx,
+                applied,
+                &args,
+                if applied == "propose_document_edit" {
+                    actor
+                } else {
+                    scoped_actor
+                },
+            )?,
             "load_file" => files::attach(&self.dir, &tx, &args)?,
             "read_file" => files::read(&self.dir, &args)?,
             "list_backups" => files::list(&self.dir)?,
@@ -641,7 +730,9 @@ impl Store {
                     projects::add(&tx, project_id, k, text(&result, "id")?)?;
                 }
             }
-            entities::after_write(&tx, action, &args, &result, actor)?;
+            if !needs_review {
+                entities::after_write(&tx, applied, &args, &result, actor)?;
+            }
             // Cache refreshes and idempotent assistant retries must not
             // invalidate the UI or recursively start another recalculation.
             let notify = !matches!(
@@ -651,10 +742,8 @@ impl Store {
                     | "append_source_chunk"
                     | "cancel_source_upload"
                     | "save_source_image"
-                    | "save_position"
-            ) && (action != "index_source"
-                || args["done"] == true
-                || args["error"].is_string())
+            ) && (action != "save_position" || actor == "assistant")
+                && (action != "index_source" || args["done"] == true || args["error"].is_string())
                 && !(receipt.is_some()
                     && matches!(
                         action,
@@ -666,7 +755,8 @@ impl Store {
                             | "reply_to_issue"
                     )
                     && tx.total_changes() == changes_before);
-            let sheet = match action {
+            let sheet = match applied {
+                _ if needs_review => None,
                 "create_sheet" => result["id"].as_str(),
                 _ if action.ends_with("_issue") && result["kind"] == "sheet" => {
                     result["file_id"].as_str()
@@ -715,7 +805,7 @@ impl Store {
                 }
             }
             if notify {
-                let mut event = json!({"actor":actor,"action":action,"deadline_id":deadline});
+                let mut event = json!({"actor":actor,"action":if needs_review{"cloud_review_requested"}else{applied},"deadline_id":deadline});
                 event["id"] = result["id"].clone();
                 event["project_id"] = args["project_id"].clone();
                 if let Some(id) = sheet {

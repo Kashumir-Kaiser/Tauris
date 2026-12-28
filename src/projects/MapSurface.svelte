@@ -121,7 +121,8 @@
   }
   $effect(() => {
     if (!geometry || busy || !width || !height) return
-    const stamp = reset + '|' + width + '|' + height
+    // Include new memberships even when a batch arrives while the map is open.
+    const stamp = reset + '|' + width + '|' + height + '|' + geometry.points.size
     if (stamp !== previousReset) {
       previousReset = stamp
       fit()

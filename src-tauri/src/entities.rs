@@ -589,31 +589,39 @@ fn bulk_create(db: &Connection, a: &Value) -> Result<Value> {
 
 pub fn handle(db: &Connection, action: &str, a: &Value, actor: &str) -> Result<Value> {
     match action {
-        "create_entity" if actor == "user" => refine_or_create(db, a),
+        "create_entity" if matches!(actor, "user" | "workspace") => refine_or_create(db, a),
         "create_entity" => save(db, a, Save::Assistant),
         "bulk_create_entities" if actor == "assistant" => bulk_create(db, a),
-        "update_entity" if actor == "user" => save(db, a, Save::Update),
-        "list_trashed_entities" if actor == "user" => Ok(Value::Array(find(db, a, true)?)),
-        "entity_deletion_info" if actor == "user" => deletion_info(db, text(a, "id")?),
-        "unavailable_entity_ids" if actor == "user" => unavailable(db, &a["ids"]),
-        "trash_entity" | "restore_entity" | "purge_entity" if actor == "user" => {
+        "update_entity" if matches!(actor, "user" | "workspace") => save(db, a, Save::Update),
+        "list_trashed_entities" if matches!(actor, "user" | "workspace") => {
+            Ok(Value::Array(find(db, a, true)?))
+        }
+        "entity_deletion_info" if matches!(actor, "user" | "workspace") => {
+            deletion_info(db, text(a, "id")?)
+        }
+        "unavailable_entity_ids" if matches!(actor, "user" | "workspace") => {
+            unavailable(db, &a["ids"])
+        }
+        "trash_entity" | "restore_entity" | "purge_entity"
+            if matches!(actor, "user" | "workspace") =>
+        {
             change_trash(db, action, a)
         }
         "search_entities" => Ok(Value::Array(find(db, a, false)?)),
         "get_entity_context" => context(db, a),
         "suggest_entities" => suggest(db, text(a, "text")?),
         "list_entity_tags" => tags(db, text(a, "kind")?, text(a, "id")?),
-        "list_entity_tags_batch" if actor == "user" => note_tags(db, a),
+        "list_entity_tags_batch" if matches!(actor, "user" | "workspace") => note_tags(db, a),
         "tag_entity" | "untag_entity" => {
             ensure!(
-                action == "tag_entity" || actor == "user",
+                action == "tag_entity" || matches!(actor, "user" | "workspace"),
                 "Remove tags in Tauris"
             );
             let (kind, id) = (text(a, "kind")?, text(a, "id")?);
             tag(db, kind, id, text(a, "entity_id")?, action == "tag_entity")?;
             tags(db, kind, id)
         }
-        "reindex_entities" if actor == "user" => {
+        "reindex_entities" if matches!(actor, "user" | "workspace") => {
             start_backfill(db)?;
             Ok(json!({"queued":true}))
         }

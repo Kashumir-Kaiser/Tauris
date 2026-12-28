@@ -24,6 +24,7 @@ const RESTORED: &str =
 pub(super) struct Status {
     pub(super) configured: bool,
     tools: bool,
+    pub(super) workspace: bool,
     last_sync: Option<i64>,
     error: Option<&'static str>,
     live_error: Option<&'static str>,
@@ -37,6 +38,7 @@ pub(super) fn status(store: &Store) -> Value {
 
 #[derive(Clone)]
 struct Config {
+    workspace: bool,
     tools: bool,
     endpoint: Url,
     token: String,
@@ -61,6 +63,7 @@ impl Config {
         Some(Self {
             endpoint,
             token,
+            workspace: false,
             tools: false,
         })
     }
@@ -74,6 +77,9 @@ impl Config {
             request = request
                 .header("X-Tauris-Tools", "1")
                 .header("X-Tauris-Bulk", "1");
+        }
+        if self.workspace {
+            request = request.header("X-Tauris-Workspace", "1");
         }
         let reply = request.body(body).send().map_err(|_| NETWORK_ERROR)?;
         match reply.status().as_u16() {
@@ -147,12 +153,15 @@ pub(super) fn start(store: Arc<Store>) -> bool {
             return false;
         };
         config.tools = env::var("TAURIS_CLOUD_TOOLS").as_deref() == Ok("1");
+        config.workspace =
+            config.tools && env::var("TAURIS_CLOUD_WORKSPACE_TOOLS").as_deref() == Ok("1");
         (config, None)
     };
     {
         let mut status = store.cloud.lock().unwrap();
         status.configured = true;
         status.tools = config.tools;
+        status.workspace = config.workspace;
     }
     let enroll = report.is_some() && env::var("TAURIS_CLOUD_ENROLL").as_deref() == Ok("1");
     let Ok(start_at_login) = prepare_access(&store, enroll) else {
@@ -514,7 +523,7 @@ fn valid_id(value: &Value) -> bool {
 
 fn catalog() -> &'static mcp::Bridge {
     static CATALOG: std::sync::OnceLock<mcp::Bridge> = std::sync::OnceLock::new();
-    CATALOG.get_or_init(mcp::Bridge::new)
+    CATALOG.get_or_init(mcp::Bridge::workspace)
 }
 
 fn namespace(args: &mut Value) -> Result<()> {
@@ -528,7 +537,9 @@ impl Operation {
     fn apply_tool(mut self, store: &Store, epoch: &str) -> Result<Value> {
         let name = self.action.as_str();
         ensure!(
-            !READ.contains(&name) && name != "import_source",
+            !READ.contains(&name)
+                && name != "import_source"
+                && !workspace::LIVE_WRITES.contains(&name),
             "Not a queued tool"
         );
         // Preserve defaults on older, still-pending commands during upgrade.
@@ -642,6 +653,8 @@ pub(super) fn check_target(db: &Connection, action: &str, args: &mut Value) -> R
         "file_id",
         "issue_id",
         "source_id",
+        "project_id",
+        "suggestion_id",
     ] {
         if let Some(value) = args.get_mut(field) {
             resolve(db, value)?;
@@ -652,9 +665,15 @@ pub(super) fn check_target(db: &Connection, action: &str, args: &mut Value) -> R
             resolve(db, id)?;
         }
     }
-    if let Some(links) = args.get_mut("links").and_then(Value::as_array_mut) {
-        for link in links {
-            resolve(db, &mut link["id"])?;
+    for key in ["links", "items", "entities"] {
+        if let Some(items) = args.get_mut(key).and_then(Value::as_array_mut) {
+            for item in items {
+                for field in ["id", "from_id", "to_id", "project_id"] {
+                    if let Some(value) = item.get_mut(field) {
+                        resolve(db, value)?;
+                    }
+                }
+            }
         }
     }
     let id = match action {

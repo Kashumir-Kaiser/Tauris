@@ -29,6 +29,7 @@
   import { startSources, triggerSources, renderSourceImage } from './sources/tasks'
   import Dashboard from './Dashboard.svelte'
   import Dialog from './Dialog.svelte'
+  import CloudReviews from './CloudReviews.svelte'
   import { entityVersion } from './entities/changes'
 
   type Page =
@@ -80,6 +81,7 @@
   let theme = $state<Theme>()
   let themeSaving = $state(false)
   let themeRequest = 0
+  let reviewRefresh = $state(0)
   let version = $state(0),
     error = $state(''),
     loaded = $state(false)
@@ -619,7 +621,14 @@
     // The initial stream connection overlaps the bootstrap request. Reconnects
     // after mounting still refresh the active workspace.
     if (event.action === 'refresh' && !loaded) return
-    if (!native && (event.action === 'set_preferences' || (event.action === 'refresh' && loaded))) {
+    if (loaded && (event.action === 'cloud_review_requested' || event.action === 'refresh')) {
+      reviewRefresh++
+      if (event.action === 'cloud_review_requested') return
+    }
+    if (
+      (event.action === 'set_preferences' && (!native || event.actor === 'assistant')) ||
+      (!native && event.action === 'refresh')
+    ) {
       await loadTheme()
     }
     if (event.action === 'backup_changed') {
@@ -671,6 +680,12 @@
       if (event.actor === 'assistant')
         notify(event.action === 'reply_to_issue' ? 'ChatGPT replied to an issue' : 'ChatGPT added an issue')
       if (attention) await loadProjects()
+      return
+    }
+    if (['bulk_add_project_items', 'bulk_link_items', 'save_position'].includes(event.action)) {
+      // One invalidation per committed map batch, including remote placements.
+      version++
+      if (page === 'Projects' && event.action === 'bulk_add_project_items') await loadProjects()
       return
     }
     if (
@@ -887,6 +902,21 @@
             <Plus size={16} />New{' '}<span class="long-label">deadline</span>
           </button>
         </header>
+      {/if}
+      {#if loaded && !stale}
+        <CloudReviews
+          refresh={reviewRefresh}
+          {flush}
+          applied={({ request }) => {
+            version++
+            if (
+              (editor && (request.document_id === deadline?.id || request.id === deadline?.id)) ||
+              (request.id === sheetId && sheetView)
+            )
+              reopened++
+            void loadProjects().catch(fail)
+          }}
+        />
       {/if}
       <div class={['pane', { writing: page === 'Editor' || page === 'Sheet' }]} bind:this={panel}>
         {#if error}

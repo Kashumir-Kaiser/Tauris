@@ -1,6 +1,8 @@
 //! One typed, closed tool catalog for stdio and the outbound cloud transport.
 //! Neither exposes arbitrary store actions. Only the app opens the database.
 
+pub(crate) mod project;
+mod workspace;
 use rmcp::{
     model::{
         CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock, Implementation,
@@ -110,6 +112,29 @@ enum Reminder {
 #[derive(Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct CreateDeadline {
+    entity_ids: Option<Vec<String>>,
+    /// Optional shared ID to check the receipts for a sequence of related writes.
+    group_id: Option<String>,
+    operation_id: String,
+    title: String,
+    /// YYYY-MM-DD or YYYY-MM-DDTHH:MM in the specified local timezone
+    due_local: String,
+    /// IANA zone such as Europe/London. Defaults to the local zone.
+    timezone: Option<String>,
+    /// Existing or new project name
+    project: Option<String>,
+    description: Option<String>,
+    priority: Option<Priority>,
+    word_target: Option<u32>,
+    /// Omit for automatic reminders. Use [] to disable.
+    reminders: Option<Vec<Reminder>>,
+}
+
+#[derive(Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct WorkspaceCreateDeadline {
+    /// Schedule a standalone draft using its exact saved title, project name and word_target. Omit to create a new document.
+    document_id: Option<String>,
     entity_ids: Option<Vec<String>>,
     /// Optional shared ID to check the receipts for a sequence of related writes.
     group_id: Option<String>,
@@ -346,6 +371,17 @@ enum ItemKind {
 #[derive(Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct ProjectQuery {
+    project_id: String,
+    query: Option<String>,
+    kind: Option<ItemKind>,
+    limit: Option<u16>,
+    offset: Option<u32>,
+}
+
+#[derive(Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct WorkspaceProjectQuery {
+    link_offset: Option<u32>,
     project_id: String,
     query: Option<String>,
     kind: Option<ItemKind>,
@@ -786,6 +822,21 @@ impl Bridge {
         ])
     }
 
+    pub(crate) fn workspace() -> Self {
+        let mut bridge = Self::new();
+        for entry in &mut bridge.0 {
+            match &*entry.tool.name {
+                "get_connections" => *entry = endpoint::<project::ConnectionQuery>("get_connections", Access::Read, "Read and page through references and backlinks. Follow next_offset to get every link."),
+                "create_deadline" => *entry = endpoint::<WorkspaceCreateDeadline>("create_deadline", Access::Create,"Create a deadline, or schedule a standalone document by ID with unchanged title, project name and word target."),
+                "read_project" => *entry = endpoint::<WorkspaceProjectQuery>("read_project",Access::Read,"Page project items with next_offset. For each page follow next_link_offset as link_offset until all relationships are returned."),
+                _=>{}
+            }
+        }
+        bridge.0.extend(project::tools());
+        bridge.0.extend(workspace::tools());
+        bridge
+    }
+
     fn find(&self, name: &str) -> Option<&Endpoint> {
         self.0.iter().find(|e| e.tool.name == name)
     }
@@ -819,7 +870,7 @@ impl Bridge {
         {
             return Err(ErrorData::invalid_params("Import 1 to 100 entities", None));
         }
-        if name == "propose_sheet_edit"
+        if matches!(name, "propose_sheet_edit" | "save_sheet")
             && !args["changes"]
                 .as_object()
                 .is_some_and(|cells| (1..=500).contains(&cells.len()))
@@ -840,9 +891,17 @@ impl Bridge {
                 | "search_sources"
                 | "search_entities"
                 | "list_source_notes"
+                | "list_items"
+                | "list_notes"
+                | "list_revisions"
+                | "list_trashed_entities"
         ) {
             // The entity query itself caps its batch at 100 including lookahead.
-            let max = if name == "search_entities" { 99 } else { 100 };
+            let max = if matches!(name, "search_entities" | "list_trashed_entities") {
+                99
+            } else {
+                100
+            };
             let size = args["limit"].as_u64().unwrap_or(20).clamp(1, max);
             args["limit"] = json!(size + 1);
             Some((size as usize, args["offset"].as_u64().unwrap_or(0) + size))
@@ -949,7 +1008,7 @@ mod tests {
 
     #[test]
     fn desktop_cloud_and_store_have_identical_tool_catalogs() {
-        let bridge = Bridge::new();
+        let bridge = Bridge::workspace();
         let tools: Vec<_> = bridge.0.iter().map(|e| &e.tool).collect();
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../cloud/src/desktop-tools.json");
@@ -962,12 +1021,18 @@ mod tests {
         }
         let published: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
         assert_eq!(published, json!(tools), "Regenerate with TAURIS_EXPORT_MCP=1 cargo test --no-default-features desktop_cloud_and_store");
-        assert_eq!(tools.len(), crate::ASSISTANT.len());
-        for name in crate::ASSISTANT {
+        let names: std::collections::HashSet<_> =
+            tools.iter().map(|tool| tool.name.as_ref()).collect();
+        assert_eq!(tools.len(), names.len());
+        assert_eq!(
+            tools.len(),
+            crate::ASSISTANT.len() + crate::workspace::EXTRA.len()
+        );
+        for name in crate::ASSISTANT.iter().chain(crate::workspace::EXTRA) {
             let tool = &bridge.find(name).unwrap().tool;
             assert_eq!(
                 tool.annotations.as_ref().unwrap().read_only_hint,
-                Some(crate::READ.contains(name))
+                Some(crate::READ.contains(name) && !crate::workspace::LIVE_WRITES.contains(name))
             );
         }
     }

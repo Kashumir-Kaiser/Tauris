@@ -29,6 +29,20 @@
   } = $props()
   let label = $state(untrack(() => item.label || '')),
     group = $state(untrack(() => item.group || ''))
+  // A remote layout change can arrive while this inspector stays open.
+  // Preserve any unsaved input and update only the untouched fields.
+  let previousLabel = untrack(() => label),
+    previousGroup = untrack(() => group)
+  $effect(() => {
+    const nextLabel = item.label || ''
+    const nextGroup = item.group || ''
+    untrack(() => {
+      if (label === previousLabel) label = nextLabel
+      if (group === previousGroup) group = nextGroup
+      previousLabel = nextLabel
+      previousGroup = nextGroup
+    })
+  })
   let saving = $state(false),
     limit = $state(30)
   const projectId = $derived(data.project.id)

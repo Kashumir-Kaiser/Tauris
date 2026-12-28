@@ -958,7 +958,7 @@ fn create(db: &Connection, args: &Value, actor: &str) -> Result<Value> {
 
 fn change(db: &Connection, action: &str, args: &Value, actor: &str) -> Result<Value> {
     ensure!(
-        actor == "user" || action == "reply_to_issue",
+        matches!(actor, "user" | "workspace") || action == "reply_to_issue",
         "Only you can edit or delete an issue."
     );
     let id = text(args, "id")?;
