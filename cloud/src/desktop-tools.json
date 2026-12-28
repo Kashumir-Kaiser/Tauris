@@ -18,6 +18,15 @@
     "name": "get_operation_status",
     "description": "Look up a saved write receipt before retrying. Specify exactly one operation_id or group_id. A missing receipt does not prove that a write failed.",
     "inputSchema": {
+      "$defs": {
+        "ReceiptOrigin": {
+          "enum": [
+            "local",
+            "cloud"
+          ],
+          "type": "string"
+        }
+      },
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "additionalProperties": false,
       "properties": {
@@ -40,6 +49,17 @@
             "string",
             "null"
           ]
+        },
+        "origin": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ReceiptOrigin"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Only with operation_id. Select the original local receipt or the cloud receipt when IDs coincide."
         }
       },
       "type": "object"
@@ -271,6 +291,167 @@
         "operation_id",
         "kind",
         "name"
+      ],
+      "type": "object"
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false
+    }
+  },
+  {
+    "name": "bulk_create_entities",
+    "description": "Import 1 to 100 new entities together, each with an optional linked research note. Search first. A conflict or invalid row rejects the entire batch. Retry with the same operation_id and input.",
+    "inputSchema": {
+      "$defs": {
+        "BulkEntity": {
+          "additionalProperties": false,
+          "properties": {
+            "aliases": {
+              "items": {
+                "type": "string"
+              },
+              "type": [
+                "array",
+                "null"
+              ]
+            },
+            "exchange": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "kind": {
+              "$ref": "#/$defs/EntityKind"
+            },
+            "name": {
+              "type": "string"
+            },
+            "note": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/BulkNote"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Create a research note tagged with this entity, in its project or Personal."
+            },
+            "project_id": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "symbol": {
+              "description": "Required for tickers.",
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "kind",
+            "name"
+          ],
+          "type": "object"
+        },
+        "BulkNote": {
+          "additionalProperties": false,
+          "properties": {
+            "author": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "locator": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "published": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "quote": {
+              "description": "Exact excerpt only. Keep interpretations in summary.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "summary": {
+              "type": "string"
+            },
+            "tags": {
+              "items": {
+                "type": "string"
+              },
+              "type": [
+                "array",
+                "null"
+              ]
+            },
+            "title": {
+              "type": "string"
+            },
+            "url": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "title",
+            "summary"
+          ],
+          "type": "object"
+        },
+        "EntityKind": {
+          "enum": [
+            "ticker",
+            "sector",
+            "macro_indicator",
+            "counterparty",
+            "topic"
+          ],
+          "type": "string"
+        }
+      },
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "properties": {
+        "entities": {
+          "items": {
+            "$ref": "#/$defs/BulkEntity"
+          },
+          "maxItems": 100,
+          "minItems": 1,
+          "type": "array"
+        },
+        "group_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "operation_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "operation_id",
+        "entities"
       ],
       "type": "object"
     },

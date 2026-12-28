@@ -552,10 +552,46 @@ fn note_tags(db: &Connection, args: &Value) -> Result<Value> {
     Ok(serde_json::to_value(grouped)?)
 }
 
+// The caller holds one write transaction and records one receipt for the
+// whole batch. Create all entities before indexing any note so references
+// to a later row resolve to that row instead of creating inferred entities.
+fn bulk_create(db: &Connection, a: &Value) -> Result<Value> {
+    let rows = a["entities"].as_array().context("Missing entities")?;
+    ensure!((1..=100).contains(&rows.len()), "Import 1 to 100 entities");
+    let mut items = Vec::with_capacity(rows.len());
+    for (index, row) in rows.iter().enumerate() {
+        // Enforce the nested field allowlist even when called outside MCP.
+        serde_json::from_value::<crate::mcp::BulkEntity>(row.clone())?;
+        let entity = save(db, row, Save::Assistant)
+            .with_context(|| format!("Cannot import entity {}", index + 1))?;
+        items.push(json!({"id":entity["id"],"name":entity["name"]}));
+    }
+    for (index, (row, item)) in rows.iter().zip(&mut items).enumerate() {
+        let mut note = row["note"].clone();
+        if note.is_null() {
+            continue;
+        }
+        note.as_object_mut()
+            .context("Expected a note")?
+            .retain(|_, value| !value.is_null());
+        text(&note, "summary")?;
+        let project = row["project_id"].as_str().unwrap_or("personal");
+        note["project_id"] = json!(project);
+        note["entity_ids"] = json!([item["id"]]);
+        let saved = crate::writing::handle(db, "save_research_note", &note, "assistant")
+            .with_context(|| format!("Cannot import note for entity {}", index + 1))?;
+        projects::add(db, project, "note", text(&saved, "id")?)?;
+        after_write(db, "save_research_note", &note, &saved, "assistant")?;
+        item["note_id"] = saved["id"].clone();
+    }
+    Ok(json!({"count":items.len(),"items":items}))
+}
+
 pub fn handle(db: &Connection, action: &str, a: &Value, actor: &str) -> Result<Value> {
     match action {
         "create_entity" if actor == "user" => refine_or_create(db, a),
         "create_entity" => save(db, a, Save::Assistant),
+        "bulk_create_entities" if actor == "assistant" => bulk_create(db, a),
         "update_entity" if actor == "user" => save(db, a, Save::Update),
         "list_trashed_entities" if actor == "user" => Ok(Value::Array(find(db, a, true)?)),
         "entity_deletion_info" if actor == "user" => deletion_info(db, text(a, "id")?),

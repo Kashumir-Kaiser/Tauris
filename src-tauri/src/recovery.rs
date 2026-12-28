@@ -63,7 +63,8 @@ pub fn log_operation(db: &Connection, id: &str, action: &str, group: Option<&Val
 
 // Return a bounded summary for groups. An individual retry can retrieve its
 // exact receipt without re-running any work or resending an attachment.
-pub fn operations(db: &Connection, args: &Value, actor: &str) -> Result<Value> {
+pub fn operations(db: &Connection, args: &Value, actor: &str, cloud: bool) -> Result<Value> {
+    let cloud_key;
     let group = args["group_id"].as_str();
     let recent = actor == "user" && args["recent"] == true;
     let offset = args["offset"].as_i64().unwrap_or(0).max(0);
@@ -81,10 +82,35 @@ pub fn operations(db: &Connection, args: &Value, actor: &str) -> Result<Value> {
             "LEFT JOIN operation_groups g ON g.id=r.id WHERE ?1 IS NULL ORDER BY r.rowid DESC",
             None,
         ),
-        None => (
-            "LEFT JOIN operation_groups g ON g.id=r.id WHERE r.id=?1",
-            Some(text(args, "operation_id")?),
-        ),
+        None => {
+            let id = text(args, "operation_id")?;
+            // Before Cloud, local MCP clients could use plain UUIDs too.
+            // Resolve collisions under this same read transaction.
+            let origin = args["origin"].as_str();
+            let key = if origin == Some("cloud") {
+                cloud_key = format!(
+                    "cloud:{}",
+                    uuid::Uuid::parse_str(id.strip_prefix("cloud:").unwrap_or(id))?
+                );
+                &cloud_key
+            } else if cloud && origin.is_none() && uuid::Uuid::parse_str(id).is_ok() {
+                cloud_key = format!("cloud:{}", uuid::Uuid::parse_str(id)?);
+                if db
+                    .prepare_cached("SELECT 1 FROM operation_receipts WHERE id=?")?
+                    .exists([&cloud_key])?
+                {
+                    &cloud_key
+                } else {
+                    id
+                }
+            } else {
+                id
+            };
+            (
+                "LEFT JOIN operation_groups g ON g.id=r.id WHERE r.id=?1",
+                Some(key),
+            )
+        }
     };
     let mut q=db.prepare_cached(&format!("SELECT r.id,g.group_id,g.action,g.branch,g.sequence,r.created_at,
         CASE WHEN ?3 THEN r.response ELSE json_object('id',json_extract(r.response,'$.id'),'revision',json_extract(r.response,'$.revision'),'title',substr(json_extract(r.response,'$.title'),1,160)) END

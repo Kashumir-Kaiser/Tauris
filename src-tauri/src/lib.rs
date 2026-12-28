@@ -124,6 +124,7 @@ const ASSISTANT: &[&str] = &[
     "list_entity_tags",
     "suggest_entities",
     "create_entity",
+    "bulk_create_entities",
     "tag_entity",
     "list_source_notes",
     "get_source_passage",
@@ -450,7 +451,9 @@ impl Store {
         let now = Utc::now().to_rfc3339();
         let changes_before = tx.total_changes();
         let result = match action {
-            "get_operation_status" => recovery::operations(&tx, &args, actor)?,
+            "get_operation_status" => {
+                recovery::operations(&tx, &args, actor, cloud_epoch.is_some())?
+            }
             "get_recovery_status" => self.protection(&tx, actor)?,
             "list_trashed_entities"
             | "entity_deletion_info"
@@ -464,6 +467,7 @@ impl Store {
             | "list_entity_tags_batch"
             | "suggest_entities"
             | "create_entity"
+            | "bulk_create_entities"
             | "update_entity"
             | "tag_entity"
             | "untag_entity"

@@ -711,9 +711,8 @@ fn public_address(ip: IpAddr) -> bool {
     }
 }
 
-fn fetch(mut url: Url, redirects: bool) -> Result<reqwest::blocking::Response> {
-    for _ in 0..=3 {
-        let host = trusted_host(&url)?;
+fn fetch(url: Url) -> Result<reqwest::blocking::Response> {
+    fetch_with(url, |url, host, timeout| {
         let addresses = (host, 443)
             .to_socket_addrs()
             .map_err(|_| anyhow::anyhow!(DOWNLOAD_ERROR))?
@@ -727,20 +726,34 @@ fn fetch(mut url: Url, redirects: bool) -> Result<reqwest::blocking::Response> {
             .no_proxy()
             .redirect(reqwest::redirect::Policy::none())
             .resolve_to_addrs(host, &addresses)
-            .timeout(Duration::from_secs(180))
+            .timeout(timeout)
             .connect_timeout(Duration::from_secs(10))
             .build()
             .map_err(|_| anyhow::anyhow!(DOWNLOAD_ERROR))?;
-        let reply = client
+        client
             .get(url.clone())
             .send()
-            .map_err(|_| anyhow::anyhow!(DOWNLOAD_ERROR))?;
-        if reply.status().is_redirection() {
-            ensure!(redirects, BAD_URL);
+            .map_err(|_| anyhow::anyhow!(DOWNLOAD_ERROR))
+    })
+}
+
+fn fetch_with(
+    mut url: Url,
+    mut get: impl FnMut(&Url, &str, Duration) -> Result<reqwest::blocking::Response>,
+) -> Result<reqwest::blocking::Response> {
+    let start = Instant::now();
+    for _ in 0..=3 {
+        let host = trusted_host(&url)?;
+        let timeout = Duration::from_secs(180)
+            .checked_sub(start.elapsed())
+            .context(DOWNLOAD_ERROR)?;
+        let reply = get(&url, host, timeout)?;
+        if matches!(reply.status().as_u16(), 301 | 302 | 303 | 307 | 308) {
             let location = reply
                 .headers()
                 .get(reqwest::header::LOCATION)
                 .and_then(|v| v.to_str().ok())
+                .filter(|v| !v.trim().is_empty())
                 .context(DOWNLOAD_ERROR)?;
             url = url
                 .join(location)
@@ -849,7 +862,7 @@ pub fn import_source(args: Value) -> Result<Value> {
         &crate::data_dir(),
         args,
         |input| crate::remote_call("import_source", input),
-        |url| fetch(url, true),
+        fetch,
     )
 }
 
@@ -858,7 +871,7 @@ pub(super) fn import_cloud_source(store: &crate::Store, args: Value, epoch: &str
         &store.dir,
         args,
         |input| crate::bridge::assistant_call(store, "import_source", &input, Some(epoch)),
-        |url| fetch(url, false),
+        fetch,
     )
 }
 

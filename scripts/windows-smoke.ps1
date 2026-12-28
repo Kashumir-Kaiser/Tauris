@@ -141,6 +141,10 @@ try {
     foreach ($name in 'tauris.exe', 'tauris-mcp.exe', 'tauris-web.exe', 'dist\index.html', 'tunnel\tunnel-client-runtime.exe', 'tunnel\NOTICE', 'tunnel\LICENSE', 'tunnel\licenses.txt') {
         if (!(Test-Path -LiteralPath (Join-Path $install $name) -PathType Leaf)) { throw "Missing installed file $name" }
     }
+    # Match exactly what the Cloud upgrade launcher checks on the user's PC.
+    if (![Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes($exe)).Contains('tauris-cloud-bulk-v4')) {
+        throw 'Installed executable is missing the bulk import protocol.'
+    }
     $shell = New-Object -ComObject WScript.Shell
     foreach ($link in $desktop, $start) {
         if (!(Test-Path -LiteralPath $link) -or $shell.CreateShortcut($link).TargetPath -ne $exe) {

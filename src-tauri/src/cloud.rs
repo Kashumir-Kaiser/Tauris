@@ -71,7 +71,9 @@ impl Config {
             .bearer_auth(&self.token)
             .header("Content-Type", "application/json");
         if self.tools {
-            request = request.header("X-Tauris-Tools", "1");
+            request = request
+                .header("X-Tauris-Tools", "1")
+                .header("X-Tauris-Bulk", "1");
         }
         let reply = request.body(body).send().map_err(|_| NETWORK_ERROR)?;
         match reply.status().as_u16() {
@@ -94,6 +96,11 @@ impl Config {
         {
             return Err(BAD_REPLY);
         }
+        let extended = self.tools
+            && reply
+                .headers()
+                .get("X-Tauris-Bulk")
+                .is_some_and(|v| v == "1");
         let mut bytes = Vec::new();
         reply
             .take((MAX_BYTES + 1) as u64)
@@ -102,7 +109,9 @@ impl Config {
         if bytes.len() > MAX_BYTES {
             return Err(BAD_REPLY);
         }
-        serde_json::from_slice(&bytes).map_err(|_| BAD_REPLY)
+        let mut parsed: Reply = serde_json::from_slice(&bytes).map_err(|_| BAD_REPLY)?;
+        parsed.extended = extended;
+        Ok(parsed)
     }
 }
 
@@ -304,6 +313,7 @@ fn bind(dir: &Path, id: &str, epoch: &str) -> Result<()> {
 #[derive(Default)]
 struct Session {
     tools: bool,
+    extended: bool,
     sent: Option<(i64, [u8; 32])>,
     receipts: Vec<Value>,
 }
@@ -311,6 +321,8 @@ struct Session {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Reply {
+    #[serde(skip)]
+    extended: bool,
     operations: Vec<Operation>,
 }
 
@@ -323,12 +335,19 @@ struct Operation {
 
 // Use null on overflow to evict stale remote rows and keep the schedule
 // running. Live search is still available against the entire catalog.
-fn entities(db: &Connection) -> Result<Value> {
-    let mut stmt = db.prepare_cached(
+fn entities(db: &Connection, extended: bool) -> Result<Value> {
+    // v3 Workers use a strict allowlist. Send the extra fields only once
+    // the Worker has explicitly advertised the upgraded protocol.
+    let fields = if extended {
+        ",'updated_at',updated_at,'inferred',json(CASE WHEN inferred THEN 'true' ELSE 'false' END)"
+    } else {
+        ""
+    };
+    let mut stmt = db.prepare_cached(&format!(
         "SELECT json_object('id',id,'kind',kind,'name',name,'symbol',symbol,
-        'exchange',exchange,'aliases',json(aliases),'revision',revision)
+        'exchange',exchange,'aliases',json(aliases),'revision',revision{fields})
         FROM active_entities ORDER BY id",
-    )?;
+    ))?;
     let mut rows = stmt.query([])?;
     let mut out = Vec::new();
     let mut bytes = 2;
@@ -406,7 +425,7 @@ impl Session {
                     let mut hash = Sha256::new();
                     serde_json::to_writer(&mut hash, &rows).map_err(|_| LOCAL_ERROR)?;
                     let catalog = if self.tools {
-                        let catalog = entities(&tx).map_err(|_| LOCAL_ERROR)?;
+                        let catalog = entities(&tx, self.extended).map_err(|_| LOCAL_ERROR)?;
                         serde_json::to_writer(&mut hash, &catalog).map_err(|_| LOCAL_ERROR)?;
                         Some(catalog)
                     } else {
@@ -450,7 +469,8 @@ impl Session {
         {
             return Err(BAD_REPLY);
         }
-        self.sent = Some(current);
+        self.sent = (self.extended == reply.extended).then_some(current);
+        self.extended = reply.extended;
         self.receipts.clear();
         for op in reply.operations {
             if !store.cloud_enabled() {
@@ -685,7 +705,10 @@ mod tests {
         session
             .exchange(store, |bytes| {
                 body = serde_json::from_slice(&bytes).unwrap();
-                Ok(Reply { operations })
+                Ok(Reply {
+                    extended: false,
+                    operations,
+                })
             })
             .unwrap();
         body
@@ -956,6 +979,7 @@ mod tests {
                 // Pausing sync during the round trip blocks writes.
                 user(&store, "set_preferences", json!({"cloud_sync":false}));
                 Ok(Reply {
+                    extended: false,
                     operations: vec![op("create_sheet", json!({"title":"Disabled"}))],
                 })
             })
@@ -981,7 +1005,10 @@ mod tests {
             .map(|_| op("create_sheet", json!({"title":"Blocked"})))
             .collect();
         assert_eq!(
-            session.exchange(&store, |_| Ok(Reply { operations })),
+            session.exchange(&store, |_| Ok(Reply {
+                extended: false,
+                operations
+            })),
             Err(BAD_REPLY)
         );
         assert_eq!(user(&store, "list_sheets", json!({})), json!([]));
@@ -1012,7 +1039,10 @@ mod tests {
             .unwrap();
         let operations = vec![op("create_sheet", json!({"title":"Waiting"}))];
         assert!(session
-            .exchange(&store, |_| Ok(Reply { operations }))
+            .exchange(&store, |_| Ok(Reply {
+                extended: false,
+                operations
+            }))
             .is_err());
         assert!(session.receipts.is_empty());
         assert_eq!(user(&store, "list_sheets", json!({})), json!([]));

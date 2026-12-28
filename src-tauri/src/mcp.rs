@@ -546,9 +546,17 @@ struct SourceNotes {
 #[derive(Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct Receipt {
+    /// Only with operation_id. Select the original local receipt or the cloud receipt when IDs coincide.
+    origin: Option<ReceiptOrigin>,
     offset: Option<u32>,
     operation_id: Option<String>,
     group_id: Option<String>,
+}
+#[derive(Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+enum ReceiptOrigin {
+    Local,
+    Cloud,
 }
 #[derive(Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
@@ -589,6 +597,40 @@ struct CreateEntity {
     symbol: Option<String>,
     exchange: Option<String>,
     aliases: Option<Vec<String>>,
+}
+#[derive(Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct BulkCreateEntities {
+    operation_id: String,
+    group_id: Option<String>,
+    #[schemars(length(min = 1, max = 100))]
+    entities: Vec<BulkEntity>,
+}
+#[derive(Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct BulkEntity {
+    kind: EntityKind,
+    name: String,
+    aliases: Option<Vec<String>>,
+    /// Required for tickers.
+    symbol: Option<String>,
+    exchange: Option<String>,
+    project_id: Option<String>,
+    /// Create a research note tagged with this entity, in its project or Personal.
+    note: Option<BulkNote>,
+}
+#[derive(Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct BulkNote {
+    title: String,
+    summary: String,
+    tags: Option<Vec<String>>,
+    url: Option<String>,
+    author: Option<String>,
+    published: Option<String>,
+    locator: Option<String>,
+    /// Exact excerpt only. Keep interpretations in summary.
+    quote: Option<String>,
 }
 #[derive(Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -669,6 +711,8 @@ impl Bridge {
                 "Page through the items connected to one entity, optionally filtered by project, kind and status."),
             endpoint::<CreateEntity>("create_entity",Create,
                 "Create a named research entity. Search first and confirm ambiguous tickers before creating."),
+            endpoint::<BulkCreateEntities>("bulk_create_entities",Create,
+                "Import 1 to 100 new entities together, each with an optional linked research note. Search first. A conflict or invalid row rejects the entire batch. Retry with the same operation_id and input."),
             endpoint::<TagEntity>("tag_entity",Create,
                 "Attach an existing research entity to one existing item."),
             endpoint::<Item>("list_entity_tags",Read,
@@ -758,6 +802,22 @@ impl Bridge {
                 "Specify either operation_id or group_id",
                 None,
             ));
+        }
+        if name == "get_operation_status"
+            && !args["origin"].is_null()
+            && args["operation_id"].is_null()
+        {
+            return Err(ErrorData::invalid_params(
+                "Specify origin only with operation_id",
+                None,
+            ));
+        }
+        if name == "bulk_create_entities"
+            && !args["entities"]
+                .as_array()
+                .is_some_and(|rows| (1..=100).contains(&rows.len()))
+        {
+            return Err(ErrorData::invalid_params("Import 1 to 100 entities", None));
         }
         if name == "propose_sheet_edit"
             && !args["changes"]

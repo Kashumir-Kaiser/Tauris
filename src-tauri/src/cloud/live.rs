@@ -94,6 +94,7 @@ fn poll(client: &Client, config: &Config, body: Vec<u8>) -> Result<Option<Reques
         .bearer_auth(&config.token)
         .header("Content-Type", "application/json")
         .header("X-Tauris-Tools", "1")
+        .header("X-Tauris-Bulk", "1")
         .body(body)
         .send()?;
     if response.status().as_u16() == 204 {
@@ -122,9 +123,6 @@ impl Request {
             namespace(&mut args)?;
             sources::import_cloud_source(store, args, epoch)?
         } else {
-            if name == "get_operation_status" && valid_id(&args["operation_id"]) {
-                namespace(&mut args)?;
-            }
             bridge::assistant_call(store, name, &args, Some(epoch))?
         };
         Ok(mcp::structured(value, page))

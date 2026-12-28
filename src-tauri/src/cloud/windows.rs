@@ -70,15 +70,17 @@ pub(super) fn load(store: &Store) -> Result<Option<(Config, PathBuf)>> {
     // Keep the setup compatibility marker contiguous in optimized builds.
     let legacy = std::hint::black_box("tauris-cloud-desktop-dpapi-v1");
     let independent = std::hint::black_box("tauris-cloud-independent-v2");
-    let current = std::hint::black_box("tauris-cloud-tools-v3");
+    let tools = std::hint::black_box("tauris-cloud-tools-v3");
+    let current = std::hint::black_box("tauris-cloud-bulk-v4");
     ensure!(
         pairing.protocol == legacy
             || pairing.protocol == independent
+            || pairing.protocol == tools
             || pairing.protocol == current,
         "Wrong setup version"
     );
     let mut config = Config::new(&pairing.url, pairing.token).context("Invalid pairing")?;
     // Installing a newer app alone must not expand an old pairing's access.
-    config.tools = pairing.protocol == current;
+    config.tools = pairing.protocol == tools || pairing.protocol == current;
     Ok(Some((config, dir.join("desktop-status.json"))))
 }
