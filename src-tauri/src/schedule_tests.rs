@@ -28,6 +28,31 @@ fn example(db: &Connection) -> Result<Value> {
 }
 
 #[test]
+fn only_the_owner_can_reopen_a_completed_deadline() -> Result<()> {
+    let db = setup()?;
+    let task = example(&db)?;
+    let id = &task["id"];
+    let update = |args: Value| handle(&db, "update_deadline", &args, "assistant");
+    let completed = update(json!({"id":id,"revision":1,"status":"completed"}))?;
+    for status in [
+        json!("open"),
+        json!("trashed"),
+        json!("archived"),
+        Value::Null,
+    ] {
+        assert!(update(json!({"id":id,"revision":2,"status":status})).is_err());
+    }
+    assert_eq!(get(&db, id.as_str().unwrap())?, completed);
+    let reopened = command(
+        &db,
+        "update_deadline",
+        json!({"id":id,"revision":2,"status":"open"}),
+    )?;
+    assert_eq!(reopened["status"], "open");
+    Ok(())
+}
+
+#[test]
 fn date_only_uses_local_morning_without_a_fake_due_instant() -> Result<()> {
     let db = setup()?;
     let item = command(

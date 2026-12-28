@@ -91,13 +91,15 @@ async function authorize(request: Request, env: AuthEnv, oauth: OAuthHelpers) {
   <h1>Connect Tauris to ChatGPT?</h1>
   <p>Continue only if you started this connection from your own ChatGPT account.</p>
   <p>Client name (unverified) <bdi>${escapeHtml(client.clientName)}</bdi>. The authorization code goes to <strong>chatgpt.com</strong>.</p>
-  <p>ChatGPT will be able to read synced deadlines and queue status, queue new deadlines and completions, create blank sheets, and propose text additions. Existing file contents stay on your computer.</p>
+  <p>ChatGPT can read synced deadlines, entity names, symbols and aliases, and check queued operations even while your PC is off. Changes you request, including research notes, links, sheet cells, issues and editing proposals, wait in Cloudflare D1 until Tauris acknowledges them.</p>
+  <p>While Tauris is running, ChatGPT can also request workspace data including document text, spreadsheet cells, research, source passages and images, and import ChatGPT attachments. Requested results pass through Cloudflare to ChatGPT. The relay does not save them. Your files stay on your PC.</p>
+  <p>Document and sheet proposals require review in Tauris. ChatGPT cannot delete or reopen deadlines.</p>
   <p>Requested permissions <code>${escapeHtml(auth.scope.join(' '))}</code>. Access can continue while your computer is offline.</p>
   <h2>Where is my setup code?</h2>
   <p>Copy the entire code starting with <code>tc-</code> from the same window that ran <strong>Setup Tauris Cloud.cmd</strong>. Paste it below and select <strong>Allow access</strong>. Never send the code in chat.</p>
   <p>If the code is missing or expired, double-click <strong>Get Tauris Code.cmd</strong> on the Windows PC you used for setup. Only the newest code works, once, for 20 minutes.</p>
   <p>This page expires after 10 minutes. If it has been open that long, reconnect from ChatGPT before entering your code.</p>
-  <form method="post" action="/authorize">
+  <form method="post" action="/authorize?tools=1">
     <input type="hidden" name="handle" value="${escapeHtml(handle)}">
     <label>Tauris setup code or owner secret <input type="password" autocomplete="off" name="secret" required></label>
     <button name="decision" value="allow">Allow access</button>
@@ -152,7 +154,7 @@ async function authorize(request: Request, env: AuthEnv, oauth: OAuthHelpers) {
     userId: 'owner',
     metadata: {},
     scope: approved.request.scope,
-    props: { ownerTag: await ownerTag(env) }
+    props: { ownerTag: await ownerTag(env), workspaceTools: url.searchParams.get('tools') === '1' ? 1 : 0 }
   })
   approved.headers.set('Location', redirectTo)
   return new Response(null, { status: 303, headers: approved.headers })

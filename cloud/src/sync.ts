@@ -27,6 +27,20 @@ const deadline = z.strictObject({
 const poll = z.strictObject({
   workspace_id: z.uuid(),
   deadlines: z.array(deadline).max(5000).optional(),
+  entities: z
+    .array(
+      z.strictObject({
+        id: z.uuid(),
+        kind: z.enum(['topic', 'sector', 'ticker', 'counterparty', 'macro_indicator']),
+        name: z.string(),
+        symbol: z.string().nullable(),
+        exchange: z.string().nullable(),
+        aliases: z.array(z.string()),
+        revision: z.int().positive()
+      })
+    )
+    .max(5000)
+    .nullish(),
   receipts: z
     .array(
       z.strictObject({
@@ -42,15 +56,21 @@ export async function digest(value: string) {
   return crypto.subtle.digest('SHA-256', new TextEncoder().encode(value))
 }
 
+export async function desktopAuthorized(request: Request, secret: string) {
+  const token = request.headers.get('authorization') ?? ''
+  return crypto.subtle.timingSafeEqual(await digest(token), await digest('Bearer ' + secret))
+}
+
 export async function sync(request: Request, { DB, SYNC_SECRET }: Bindings) {
   if (request.method !== 'POST') return new Response(null, { status: 405 })
-  const token = request.headers.get('authorization') ?? ''
-  if (!crypto.subtle.timingSafeEqual(await digest(token), await digest('Bearer ' + SYNC_SECRET))) {
+  if (!(await desktopAuthorized(request, SYNC_SECRET))) {
     return new Response(null, { status: 401 })
   }
-  if (Number(request.headers.get('content-length')) > limit) return new Response(null, { status: 413 })
+  const full = request.headers.get('X-Tauris-Tools') === '1'
+  const max = full ? limit + 1024 * 1024 : limit
+  if (Number(request.headers.get('content-length')) > max) return new Response(null, { status: 413 })
   const bytes = await request.arrayBuffer()
-  if (bytes.byteLength > limit) return new Response(null, { status: 413 })
+  if (bytes.byteLength > max) return new Response(null, { status: 413 })
   let parsed
   try {
     parsed = poll.safeParse(JSON.parse(new TextDecoder().decode(bytes)))
@@ -58,34 +78,52 @@ export async function sync(request: Request, { DB, SYNC_SECRET }: Bindings) {
     return new Response(null, { status: 400 })
   }
   if (!parsed.success) return new Response(null, { status: 400 })
-  const { workspace_id, deadlines, receipts } = parsed.data
+  const { workspace_id, deadlines, receipts, entities } = parsed.data
+  if (!full && entities !== undefined) return new Response(null, { status: 400 })
   const now = new Date().toISOString()
   const statements: D1PreparedStatement[] = []
   // Check ownership inside every statement in the same transaction. Two PCs
   // racing on first sync cannot read each other's queue or overwrite a snapshot.
   const owns = 'EXISTS (SELECT 1 FROM workspace WHERE workspace_id=?1)'
   if (deadlines) {
-    if (new Set(deadlines.map((d) => d.id)).size !== deadlines.length)
+    statements.push(DB.prepare('INSERT OR IGNORE INTO workspace VALUES (1,?,?)').bind(workspace_id, now))
+  }
+  for (const [table, rows] of [
+    ['deadlines', deadlines],
+    ['entities', entities]
+  ] as const) {
+    if (rows === undefined) continue
+    if (rows && new Set(rows.map((d) => d.id)).size !== rows.length)
       return new Response(null, { status: 400 })
-    const snapshot = JSON.stringify(deadlines)
+    const snapshot = JSON.stringify(rows ?? [])
     statements.push(
-      DB.prepare('INSERT OR IGNORE INTO workspace VALUES (1,?,?)').bind(workspace_id, now),
       DB.prepare(
-        `DELETE FROM deadlines WHERE ${owns}
+        `DELETE FROM ${table} WHERE ${owns}
         AND id NOT IN (SELECT value->>'id' FROM json_each(?2))`
       ).bind(workspace_id, snapshot),
       DB.prepare(
-        `INSERT INTO deadlines SELECT value->>'id',value FROM json_each(?2)
+        `INSERT INTO ${table} SELECT value->>'id',value FROM json_each(?2)
         WHERE ${owns} ON CONFLICT(id) DO UPDATE SET metadata=excluded.metadata
-        WHERE deadlines.metadata<>excluded.metadata`
+        WHERE ${table}.metadata<>excluded.metadata`
       ).bind(workspace_id, snapshot)
     )
   }
+  if (entities !== undefined) {
+    statements.push(
+      entities === null
+        ? DB.prepare(`DELETE FROM entity_snapshot WHERE ${owns}`).bind(workspace_id)
+        : DB.prepare(`INSERT OR REPLACE INTO entity_snapshot SELECT 1,?2 WHERE ${owns}`).bind(
+            workspace_id,
+            now
+          )
+    )
+  }
+  const compatible = full ? '1' : 'extended=0'
   for (const receipt of receipts) {
     statements.push(
       DB.prepare(
         `UPDATE operations SET status=?2, result_id=?3, finished_at=?4, args=NULL
-      WHERE operation_id=?5 AND status='pending' AND ${owns}`
+      WHERE operation_id=?5 AND status='pending' AND ${compatible} AND ${owns}`
       ).bind(workspace_id, receipt.status, receipt.id ?? null, now, receipt.operation_id)
     )
   }
@@ -95,15 +133,18 @@ export async function sync(request: Request, { DB, SYNC_SECRET }: Bindings) {
       workspace_id
     ),
     DB.prepare(
-      `SELECT action,args FROM operations WHERE status='pending' AND ${owns} ORDER BY seq LIMIT 10`
+      `SELECT action,args FROM operations WHERE status='pending' AND ${compatible} AND ${owns} ORDER BY seq LIMIT 10`
     ).bind(workspace_id)
   )
   const results = await DB.batch<{ action: string; args: string }>(statements)
   if (!results.at(-2)!.results.length) return new Response(null, { status: 409 })
-  return Response.json({
-    operations: results.at(-1)!.results.map((row) => ({
-      action: row.action,
-      args: JSON.parse(String(row.args))
-    }))
-  })
+  return Response.json(
+    {
+      operations: results.at(-1)!.results.map((row) => ({
+        action: row.action,
+        args: JSON.parse(String(row.args))
+      }))
+    },
+    { headers: { 'X-Tauris-Tools': '1' } }
+  )
 }

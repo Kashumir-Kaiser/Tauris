@@ -30,6 +30,7 @@ test('browser sign-in only when needed, account selection pins the original memb
     if (argv[1] === 'create') {
       assert.equal(argv[2], 'tauris-cloud')
       assert.ok(argv.includes('d1:write'))
+      assert.ok(argv.includes('workers_scripts:write'))
       assert.equal(signedIn, false)
       signedIn = true
       return
@@ -112,6 +113,8 @@ function fixture() {
       assert.equal(config.account_id, account)
       assert.equal(config.d1_databases[0].database_id, database)
       assert.equal(config.kv_namespaces[0].id, kv)
+      assert.deepEqual(config.durable_objects.bindings, [{ name: 'RELAY', class_name: 'WorkspaceRelay' }])
+      assert.ok(config.migrations.some((m) => m.new_sqlite_classes?.includes('WorkspaceRelay')))
       assert.equal(config.name, state.name)
       assert.ok(!JSON.stringify(config).includes(state.owner))
       assert.ok(!JSON.stringify(config).includes(state.token))
@@ -138,6 +141,18 @@ test('fresh setup provisions once and reuses the encrypted state without rotatin
   const second = await provision(data.saved, hooks)
   assert.equal(first.url, second.url)
   assert.notEqual(first.code, second.code)
+  assert.equal(data.writes, 2)
+  assert.deepEqual(data.calls, [{ SYNC_SECRET: state.token, OWNER_SECRET: state.owner }, null])
+})
+
+test('v3 upgrades in place even after an interrupted pairing, with no new URL, D1 or secrets', async () => {
+  const { data, hooks, state } = fixture()
+  const first = await provision(state, hooks)
+  const previous = { ...data.saved, workerVersion: 3, awaitingPair: true }
+  const next = await provision(previous, hooks)
+  assert.equal(data.saved.workerVersion, 4)
+  assert.equal(data.saved.awaitingPair, undefined)
+  assert.equal(next.url, first.url)
   assert.equal(data.writes, 2)
   assert.deepEqual(data.calls, [{ SYNC_SECRET: state.token, OWNER_SECRET: state.owner }, null])
 })
@@ -405,4 +420,21 @@ test('the code appears before any browser or clipboard action, even when those f
     assert.match(lines.join(' '), /Clipboard unavailable/)
     assert.equal(lines.filter((s) => s.includes(details.code)).length, 1)
   }
+})
+
+test('upgrades reconnect the existing plugin and point to the two newly available tools', () => {
+  const lines = []
+  showCode(
+    { url: origin + '/mcp', code: 'mock-code', existing: true },
+    false,
+    (s) => lines.push(s),
+    assert.fail,
+    false,
+    () => {}
+  )
+  assert.match(
+    lines.join(' '),
+    /existing Tauris Cloud.*Disconnect.*Allow access.*Refresh.*create_entity.*save_research_note/
+  )
+  assert.doesNotMatch(lines.join(' '), /add a custom MCP server/)
 })

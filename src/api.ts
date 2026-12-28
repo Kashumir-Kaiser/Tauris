@@ -70,6 +70,7 @@ export type Settings = {
   last_call: number
   cloud_status: {
     configured: boolean
+    tools: boolean
     enabled: boolean
     last_sync: number | null
     error: string | null

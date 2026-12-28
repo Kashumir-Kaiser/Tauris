@@ -6,6 +6,7 @@ mod entities;
 mod files;
 mod issues;
 mod journal;
+mod mcp;
 #[cfg(feature = "phone")]
 pub mod phone;
 mod projects;
@@ -28,6 +29,7 @@ use std::{
 use tokio::sync::broadcast;
 
 pub use bridge::{remote_call, start_bridge};
+pub use mcp::serve_mcp;
 
 pub fn data_dir() -> PathBuf {
     std::env::var_os("TAURIS_DATA_DIR")
@@ -370,8 +372,7 @@ impl Store {
             self.read_lock()?
         };
         if actor == "assistant" {
-            // Only cloud::Operation::apply can supply a cloud epoch, after
-            // checking its narrow list of actions, arguments and target IDs.
+            // Only the authenticated cloud transports can supply an epoch.
             // No caller-supplied JSON field grants a local client this access.
             if cloud_epoch.is_some() {
                 ensure!(self.cloud_enabled(), "Cloud sync is paused");
@@ -402,12 +403,12 @@ impl Store {
         }
         if write {
             recovery::check_epoch(&db, &args)?;
-            if let Some(epoch) = cloud_epoch {
-                ensure!(
-                    setting(&db, "workspace_epoch")? == epoch,
-                    "Workspace changed"
-                );
-            }
+        }
+        if let Some(epoch) = cloud_epoch {
+            ensure!(
+                setting(&db, "workspace_epoch")? == epoch,
+                "Workspace changed"
+            );
         }
         if action == "save_file" {
             return files::export(&self.dir, &args);
@@ -439,7 +440,7 @@ impl Store {
             None
         };
         if cloud_epoch.is_some() {
-            cloud::check_target(&tx, action, &args)?;
+            cloud::check_target(&tx, action, &mut args)?;
         }
         let group = if write {
             args.as_object_mut().and_then(|a| a.remove("group_id"))

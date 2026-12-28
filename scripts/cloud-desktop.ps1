@@ -10,7 +10,8 @@ $state = Join-Path $env:LOCALAPPDATA 'TaurisCloud'
 $pairing = Join-Path $state 'desktop.bin'
 $binding = Join-Path $env:LOCALAPPDATA 'TaurisData\cloud-binding.json'
 $report = Join-Path $state 'desktop-status.json'
-$protocol = 'tauris-cloud-independent-v2'
+$protocol = 'tauris-cloud-tools-v3'
+$independentProtocol = 'tauris-cloud-independent-v2'
 $legacyProtocol = 'tauris-cloud-desktop-dpapi-v1'
 
 function Test-Compatible([string]$Path) {
@@ -70,7 +71,7 @@ function Install-Compilers {
 function Prepare-Desktop {
     $app = Get-Desktop
     if (Test-Compatible $exe) {
-        Write-Host 'The installed Tauris supports independent cloud sync.'
+        Write-Host 'The installed Tauris supports the full set of cloud tools.'
         return
     }
     if ($app) { throw 'Quit the running copy of Tauris from the tray before upgrading.' }
@@ -101,7 +102,7 @@ function Prepare-Desktop {
     }
 }
 
-function Save-Pairing {
+function Save-Pairing([bool]$Running = $false) {
     try {
         $request = [Console]::In.ReadToEnd() | ConvertFrom-Json
         if ($request.url -cnotmatch '^https://[a-z0-9-]+\.[a-z0-9-]+\.workers\.dev$' -or
@@ -109,15 +110,17 @@ function Save-Pairing {
     } catch { throw 'Expected a workers.dev origin and desktop token from Tauris setup.' }
     Add-Type -AssemblyName System.Security
     $scope = [Security.Cryptography.DataProtectionScope]::CurrentUser
-    if (Test-Path -LiteralPath $pairing) {
+    $upgrade = Test-Path -LiteralPath $pairing
+    if ($upgrade) {
         try {
             $bytes = [Security.Cryptography.ProtectedData]::Unprotect([IO.File]::ReadAllBytes($pairing), $null, $scope)
             $saved = [Text.Encoding]::UTF8.GetString($bytes) | ConvertFrom-Json
-            if ($saved.protocol -cnotin @($legacyProtocol, $protocol) -or $saved.url -cne $request.url -or $saved.token -cne $request.token) {
+            if ($saved.protocol -cnotin @($legacyProtocol, $independentProtocol, $protocol) -or $saved.url -cne $request.url -or $saved.token -cne $request.token) {
                 throw 'Different pairing'
             }
         } catch { throw 'The existing encrypted desktop pairing differs. It was left unchanged.' }
-        return
+        if ($saved.protocol -ceq $protocol) { return }
+        if ($Running) { throw 'Quit Tauris from the system tray and rerun setup to upgrade the pairing.' }
     }
     $data = @{protocol=$protocol; url=$request.url; token=$request.token} | ConvertTo-Json -Compress
     $bytes = [Security.Cryptography.ProtectedData]::Protect([Text.Encoding]::UTF8.GetBytes($data), $null, $scope)
@@ -125,7 +128,14 @@ function Save-Pairing {
     $stage = Join-Path $state ([Guid]::NewGuid().ToString('N'))
     try {
         [IO.File]::WriteAllBytes($stage, $bytes)
-        [IO.File]::Move($stage, $pairing)
+        if ($upgrade) {
+            # Preserve the same origin and key. Only this setup can opt an old
+            # pairing into the new tool protocol, after matching both values.
+            [IO.File]::Replace($stage, $pairing, "$stage.bak")
+            [IO.File]::Delete("$stage.bak")
+        } else {
+            [IO.File]::Move($stage, $pairing)
+        }
     } finally {
         if (Test-Path -LiteralPath $stage) { Remove-Item -LiteralPath $stage }
     }
@@ -134,13 +144,13 @@ function Save-Pairing {
 function Start-PairedDesktop {
     if (!(Test-Compatible $exe)) { throw 'Install the updated Tauris before pairing.' }
     $app = Get-Desktop
-    Save-Pairing
+    Save-Pairing -Running ([bool]$app)
     if (!$app) {
         if (Test-Path -LiteralPath $report) { Remove-Item -LiteralPath $report }
         $env:TAURIS_CLOUD_ENROLL = '1'
         $app = Start-Process -FilePath $exe -WorkingDirectory (Split-Path -Parent $exe) -PassThru
     }
-    Write-Host 'Waiting for Tauris to sync the deadline schedule...'
+    Write-Host 'Waiting for Tauris to sync deadlines and entity metadata...'
     $timer = [Diagnostics.Stopwatch]::StartNew()
     while ($timer.Elapsed.TotalSeconds -lt 90 -and !$app.HasExited) {
         if (Test-Path -LiteralPath $report) {

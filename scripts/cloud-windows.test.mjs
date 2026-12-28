@@ -2,11 +2,109 @@
 // a disposable profile. The fixture never logs in, installs an app or deploys.
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { spawnSync } from 'node:child_process'
+import { spawn, spawnSync } from 'node:child_process'
+import { once } from 'node:events'
+import { createServer } from 'node:http'
 import { createHmac, randomBytes } from 'node:crypto'
-import { mkdtempSync, rmSync, mkdirSync, copyFileSync, readFileSync, writeFileSync } from 'node:fs'
+import {
+  mkdtempSync,
+  rmSync,
+  mkdirSync,
+  copyFileSync,
+  readFileSync,
+  readdirSync,
+  writeFileSync
+} from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+
+const updater = 'Update Tauris Cloud.cmd'
+const archive = 'https://codeload.github.com/Kashumir-Kaiser/Tauris/zip/refs/heads/main'
+
+test('standalone updater pins main and requires the saved user setup before downloading', () => {
+  const batch = readFileSync(updater, 'utf8')
+  assert.deepEqual(batch.match(/https?:\/\/[^']+/g), [archive])
+  assert.match(batch, /-MaximumRedirection 0 .* -Uri 'https:/)
+  assert.match(
+    batch,
+    /setup\.bin[\s\S]+Invoke-WebRequest[\s\S]+ExtractToDirectory[\s\S]+Setup Tauris Cloud\.cmd/
+  )
+  assert.ok(batch.length < 8191)
+})
+
+test(
+  'one-file updater downloads in isolation, returns the child exit code and preserves setup.bin',
+  { skip: process.platform !== 'win32' },
+  async (t) => {
+    const dir = mkdtempSync(join(tmpdir(), 'Tauris updater & test '))
+    t.after(() => rmSync(dir, { recursive: true, force: true, maxRetries: 4 }))
+    const cache = join(dir, 'TaurisCloud')
+    const source = join(dir, 'fixture', 'Tauris-main')
+    const env = { ...process.env, LOCALAPPDATA: dir }
+    mkdirSync(cache)
+    mkdirSync(source, { recursive: true })
+    writeFileSync(
+      join(source, 'Setup Tauris Cloud.cmd'),
+      '@echo Mock setup ran in the same console.\r\n@exit /b %MOCK_SETUP_EXIT%\r\n'
+    )
+    const zip = spawnSync(
+      'powershell.exe',
+      [
+        '-NoProfile',
+        '-NonInteractive',
+        '-Command',
+        "$ErrorActionPreference='Stop'; Add-Type -AssemblyName System.IO.Compression.FileSystem; " +
+          "[IO.Compression.ZipFile]::CreateFromDirectory((Join-Path $env:LOCALAPPDATA 'fixture'),(Join-Path $env:LOCALAPPDATA 'main.zip'))"
+      ],
+      { env, encoding: 'utf8' }
+    )
+    assert.equal(zip.status, 0, zip.stderr)
+    let payload = readFileSync(join(dir, 'main.zip'))
+    let requests = 0
+    const server = createServer((_request, response) => {
+      requests++
+      response.end(payload)
+    })
+    server.listen(0, '127.0.0.1')
+    await once(server, 'listening')
+    t.after(() => server.close())
+    // Only the disposable test copy uses the local fixture service.
+    const replacement = 'http://127.0.0.1:' + server.address().port + '/main.zip'
+    const script = readFileSync(updater, 'utf8').replace(archive, replacement)
+    assert.ok(script.includes(replacement) && !script.includes(archive))
+    writeFileSync(join(dir, updater), script)
+    writeFileSync(join(dir, 'launcher.cmd'), '@call "' + updater + '"\r\n')
+    async function run(code, expected) {
+      const child = spawn(process.env.ComSpec, ['/d', '/c', 'launcher.cmd'], {
+        cwd: dir,
+        env: { ...env, MOCK_SETUP_EXIT: String(code) },
+        timeout: 30000
+      })
+      let output = ''
+      for (const stream of [child.stdout, child.stderr])
+        stream.on('data', (data) => {
+          output += data
+        })
+      child.stdin.end('\r\n')
+      const [status] = await once(child, 'close')
+      assert.equal(status, expected, output)
+      return output
+    }
+    assert.match(await run(0, 1), /No saved setup.bin/)
+    assert.equal(requests, 0)
+    const saved = randomBytes(48)
+    writeFileSync(join(cache, 'setup.bin'), saved)
+    for (const code of [0, 7]) {
+      assert.match(await run(code, code), /Mock setup ran in the same console/)
+      assert.deepEqual(readdirSync(cache), ['setup.bin'])
+    }
+    payload = Buffer.from('damaged archive')
+    assert.doesNotMatch(await run(0, 1), /Mock setup ran/)
+    assert.equal(requests, 3)
+    assert.deepEqual(readdirSync(cache), ['setup.bin'])
+    assert.deepEqual(readFileSync(join(cache, 'setup.bin')), saved)
+  }
+)
 
 // Loaded only by the disposable launcher's copy of setup-cloud.mjs. Leave the
 // entry point, PS process plumbing, code generation and DPAPI calls intact.
@@ -189,7 +287,7 @@ test(
 )
 
 test(
-  'Windows pairing requires a cloud-only capable app and preserves a matching v1 DPAPI token',
+  'Windows pairing requires the new app and upgrades only matching v1/v2 DPAPI credentials',
   {
     skip: process.platform !== 'win32'
   },
@@ -203,22 +301,41 @@ test(
     $folder = Join-Path $env:LOCALAPPDATA 'Tauris'
     [void][IO.Directory]::CreateDirectory($folder)
     $appPath = Join-Path $folder 'tauris.exe'
-    [IO.File]::WriteAllText($appPath, 'tauris-cloud-independent-v2')
+    [IO.File]::WriteAllText($appPath, 'tauris-cloud-tools-v3')
     . .\scripts\cloud-desktop.ps1 -Phase Prepare
-    [IO.File]::WriteAllText($appPath, $legacyProtocol)
-    if (Test-Compatible $appPath) { throw 'v1 still enables local MCP' }
     Add-Type -AssemblyName System.Security
     $request = [Console]::In.ReadToEnd()
-    $old = $request | ConvertFrom-Json
-    $old | Add-Member -NotePropertyName protocol -NotePropertyValue $legacyProtocol
-    $raw = [Text.Encoding]::UTF8.GetBytes(($old | ConvertTo-Json -Compress))
-    $blob = [Security.Cryptography.ProtectedData]::Protect($raw, $null, [Security.Cryptography.DataProtectionScope]::CurrentUser)
+    $scope = [Security.Cryptography.DataProtectionScope]::CurrentUser
     [void][IO.Directory]::CreateDirectory($state)
-    [IO.File]::WriteAllBytes($pairing, $blob)
-    [Console]::SetIn([IO.StringReader]::new($request))
-    Save-Pairing
-    if ([Convert]::ToBase64String([IO.File]::ReadAllBytes($pairing)) -cne [Convert]::ToBase64String($blob)) {
-        throw 'Changed the existing pairing'
+    foreach ($version in @($legacyProtocol, $independentProtocol, $protocol)) {
+        [IO.File]::WriteAllText($appPath, $version)
+        if ((Test-Compatible $appPath) -ne ($version -ceq $protocol)) { throw 'Wrong app eligibility' }
+        $old = $request | ConvertFrom-Json
+        $old | Add-Member -NotePropertyName protocol -NotePropertyValue $version
+        $raw = [Text.Encoding]::UTF8.GetBytes(($old | ConvertTo-Json -Compress))
+        $blob = [Security.Cryptography.ProtectedData]::Protect($raw, $null, $scope)
+        [IO.File]::WriteAllBytes($pairing, $blob)
+        [Console]::SetIn([IO.StringReader]::new($request.Replace('test.example','other.example')))
+        try {
+            Save-Pairing
+            throw 'Accepted a different URL'
+        } catch {
+            if ($_.Exception.Message -notmatch 'pairing differs') { throw }
+        }
+        if ([Convert]::ToBase64String([IO.File]::ReadAllBytes($pairing)) -cne [Convert]::ToBase64String($blob)) {
+            throw 'Replaced credentials on mismatch'
+        }
+        [Console]::SetIn([IO.StringReader]::new($request))
+        Save-Pairing
+        $stored = [IO.File]::ReadAllBytes($pairing)
+        $plain = [Security.Cryptography.ProtectedData]::Unprotect($stored, $null, $scope)
+        $new = [Text.Encoding]::UTF8.GetString($plain) | ConvertFrom-Json
+        if ($new.url -cne $old.url -or $new.token -cne $old.token -or $new.protocol -cne $protocol) {
+            throw 'Upgrade lost pairing'
+        }
+        if ($version -ceq $protocol -and [Convert]::ToBase64String($stored) -cne [Convert]::ToBase64String($blob)) {
+            throw 'Rewrote a current pairing'
+        }
     }
     Write-Output 'Existing pairing retained'
   `,

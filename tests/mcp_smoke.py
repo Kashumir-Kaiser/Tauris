@@ -351,6 +351,11 @@ def exercise(proc, port):
     sheets(call, port, key)
     projects(client, port)
     anchored_transcript(call, port)
+    complete = call("update_deadline", operation_id="complete", id=second["id"],
+                    revision=second["revision"], status="completed")
+    call("update_deadline", fails=True, operation_id="reopen", id=second["id"],
+         revision=complete["revision"], status="open")
+    assert ui(port, "get_deadline", id=second["id"])["status"] == "completed"
     ui(port, "set_preferences", operation_id="disable", assistant=False)
     call("get_context", fails=True)
     print(f"MCP smoke passed ({len(tools)} tools, projects, highlights, transcripts, evidence, entities, receipts, sheet values, proposals, replay, disconnect).")

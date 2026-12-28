@@ -4,7 +4,7 @@
 
 ## Optional local access
 
-The following setup is only for local clients or live file access while the desktop is running. Enabling these controls is separate from cloud sync.
+Use this setup for the optional local adapter. Tauris Cloud provides the same tools, including live file access while Tauris is running, with local access switched off.
 
 The local app owns scheduling, writing and storage. A separate `tauris-mcp` executable speaks MCP over standard input and output. It forwards a limited set of commands to the running app using a per-launch credential on loopback. No inbound internet port is required.
 
@@ -68,7 +68,7 @@ codex mcp add tauris -- /absolute/path/to/tauris-mcp
 codex mcp list
 ```
 
-On Windows, use the full path to the `.exe`. A local Codex registration applies to that client. Connecting ChatGPT on the web requires the separate tunnel setup above.
+On Windows, use the full path to the `.exe`. A local Codex registration applies to that client. For ChatGPT on the web, use the [Cloud connection](cloud.md#windows-quick-setup) or the optional tunnel above.
 
 ## Work on a highlight
 
@@ -102,7 +102,7 @@ If tool discovery works but the first read fails, verify Tauris is running, acce
 | Operations | Behavior |
 | --- | --- |
 | `get_context`, `list_deadlines`, `get_deadline`, `list_work_sessions`, `list_reminders` | Read local context and the schedule. |
-| `create_deadline`, `update_deadline`, `schedule_work_session` | Create a workspace or change the schedule. Updates require the current deadline revision. |
+| `create_deadline`, `update_deadline`, `schedule_work_session` | Create a workspace, schedule a session, or edit and complete an open deadline at its current revision. Only the owner can reopen, archive or trash deadlines in Tauris. |
 | `read_document`, `propose_document_edit` | Read all or selected blocks. Suggest a change against the document revision. Only the person using Tauris can accept it. |
 | `list_sheets`, `read_sheet` | Find sheets by deadline. Read a saved range with formulas and any computed values available for the exact revision. |
 | `create_sheet`, `propose_sheet_edit` | Create a new sheet or propose changes for review. Only the person using Tauris can apply changes or delete a sheet. |

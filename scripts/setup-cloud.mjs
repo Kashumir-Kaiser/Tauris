@@ -11,7 +11,7 @@ const root = new URL('../', import.meta.url)
 const cloud = new URL('cloud/', root)
 const template = new URL('wrangler.example.jsonc', cloud)
 const profile = 'tauris-cloud'
-const workerVersion = 3
+const workerVersion = 4
 const hex = (n) => randomBytes(n).toString('hex')
 const accountID = /^[0-9a-f]{32}$/
 const databaseID = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/
@@ -372,7 +372,7 @@ function selectAccount(details) {
 // The original launcher is the only surface needed for pairing. Always print
 // before browser/clipboard actions so neither can prevent delivery of the code.
 export function showCode(
-  { url, code },
+  { url, code, existing = false },
   recovery,
   write = console.log,
   run = spawnSync,
@@ -385,7 +385,11 @@ export function showCode(
   write('\nONE-TIME CODE   |   Valid for 20 minutes')
   write(code)
   write('')
-  if (!recovery) {
+  if (existing && !recovery) {
+    write('In ChatGPT Plugins, open your existing Tauris Cloud connection.')
+    write('Disconnect and connect it again to authorize the additional tools.')
+    write('Keep the same URL. Only add a server if you never added Tauris Cloud.')
+  } else if (!recovery) {
     write('In ChatGPT Plugins, add a custom MCP server with the URL above and OAuth.')
     write('Use automatic registration. Leave client credentials blank.')
   } else {
@@ -394,6 +398,10 @@ export function showCode(
   }
   write('Check the hostname above. Paste the code into the Tauris setup code box.')
   write('Click Allow access. Never send this code in chat or screenshots.')
+  if (existing && !recovery) {
+    write('Select Refresh on the connection. Check for create_entity and')
+    write('save_research_note in the tool list. Start a new chat.')
+  }
   if (!recovery) {
     try {
       openPlugins()
@@ -537,6 +545,7 @@ async function main() {
   const { accounts, token } = await signIn()
   const account = await chooseAccount(accounts, prior?.account, selectAccount)
   const state = prior ?? initialState(account)
+  const existing = !!prior?.deployed
   if (!prior) stateFile(state)
   console.log('Setting up Tauris resources in Cloudflare account ' + account + ' ...')
   const { url, code } = await provision(state, {
@@ -547,7 +556,7 @@ async function main() {
     pair: (details) => desktop('Pair', details)
   })
   console.log('Tauris Cloud is ready. Your code is in THIS window.')
-  showCode({ url, code }, false)
+  showCode({ url, code, existing }, false)
 }
 
 if (import.meta.main ?? (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url))

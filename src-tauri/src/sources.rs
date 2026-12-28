@@ -711,7 +711,7 @@ fn public_address(ip: IpAddr) -> bool {
     }
 }
 
-fn fetch(mut url: Url) -> Result<reqwest::blocking::Response> {
+fn fetch(mut url: Url, redirects: bool) -> Result<reqwest::blocking::Response> {
     for _ in 0..=3 {
         let host = trusted_host(&url)?;
         let addresses = (host, 443)
@@ -736,6 +736,7 @@ fn fetch(mut url: Url) -> Result<reqwest::blocking::Response> {
             .send()
             .map_err(|_| anyhow::anyhow!(DOWNLOAD_ERROR))?;
         if reply.status().is_redirection() {
+            ensure!(redirects, BAD_URL);
             let location = reply
                 .headers()
                 .get(reqwest::header::LOCATION)
@@ -848,7 +849,16 @@ pub fn import_source(args: Value) -> Result<Value> {
         &crate::data_dir(),
         args,
         |input| crate::remote_call("import_source", input),
-        fetch,
+        |url| fetch(url, true),
+    )
+}
+
+pub(super) fn import_cloud_source(store: &crate::Store, args: Value, epoch: &str) -> Result<Value> {
+    import_with(
+        &store.dir,
+        args,
+        |input| crate::bridge::assistant_call(store, "import_source", &input, Some(epoch)),
+        |url| fetch(url, false),
     )
 }
 

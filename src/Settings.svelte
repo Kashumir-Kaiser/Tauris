@@ -266,10 +266,18 @@
       <section aria-labelledby="cloud-title">
         <div class="description">
           <h2 id="cloud-title"><Cloud size={16} /> Tauris Cloud</h2>
-          <p>
-            Use one ChatGPT plugin to check and update deadlines even when this computer is off. Tauris
-            applies queued changes when it reconnects. Files stay on this computer.
-          </p>
+          {#if cloud.configured && !cloud.tools}
+            <p>
+              Your pairing still uses the original seven tools. Run the updated setup below and reconnect
+              ChatGPT to add entities, research notes and live access to local content.
+            </p>
+          {:else}
+            <p>
+              With this computer off, ChatGPT can check synced deadlines and entities, and queue changes such
+              as new research notes. Tauris applies them when it reconnects. Files stay on this computer. To
+              read local content or import an attachment, leave Tauris running.
+            </p>
+          {/if}
           {#if cloud.configured}
             <div class="row login">
               <label for="cloud-sync">Cloudflare sync on this computer</label>
@@ -304,13 +312,14 @@
               </button>
             </div>
             <p id="cloud-help">
-              Pausing stops this computer from syncing. ChatGPT can still read synced deadlines and queue
-              changes until you disable the Worker in Cloudflare.
+              Pausing stops sync and live access on this computer. ChatGPT can still read synced deadlines
+              {cloud.tools ? 'and entities ' : ''}and queue changes until you disable the Worker in
+              Cloudflare.
             </p>
           {/if}
           {#if cloud.error}<p role="alert" class="error">{cloud.error}</p>{/if}
         </div>
-        <details open={!cloud.configured}>
+        <details open={!cloud.configured || !cloud.tools}>
           <summary><ChevronDown size={15} /> Connect ChatGPT to Tauris Cloud</summary>
           <ol>
             <li>
@@ -318,22 +327,33 @@
               <code>Setup Tauris Cloud.cmd</code> in the extracted project. Sign in to Cloudflare if prompted.
             </li>
             <li>
-              In ChatGPT Plugins, add a custom MCP server using the displayed HTTPS URL ending in
-              <code>/mcp</code>. Choose OAuth with automatic registration.
+              In ChatGPT Plugins, disconnect and reconnect the existing Tauris Cloud plugin for the new
+              permissions. For first setup, add a custom MCP server using the displayed HTTPS URL ending in
+              <code>/mcp</code> and choose OAuth with automatic registration.
             </li>
             <li>
-              Enter the one-time code only on the Tauris consent page. After setup, you can close the window.
-              No tunnel or terminal needs to stay open.
+              Copy the one-time code in the setup window and paste it on the Tauris consent page. Click Allow
+              access, then Refresh in ChatGPT Plugins. Start a new chat. You can close setup. No tunnel or
+              terminal needs to stay open.
             </li>
           </ol>
         </details>
         <details>
           <summary><ChevronDown size={15} /> What syncs to Cloudflare?</summary>
-          <p>
-            Tauris sends deadline titles, project names, schedules, reminders, status, priority, IDs and
-            revision numbers. Queued requests include proposed text until acknowledged. Documents, spreadsheet
-            contents, attachments and notifications stay local. See <code>docs/cloud.md</code> for details.
-          </p>
+          {#if cloud.configured && !cloud.tools}
+            <p>
+              Cloudflare stores deadline titles, project names, schedules, reminders, status, priority, IDs
+              and revision numbers. Queued requests include proposed text until acknowledged.
+            </p>
+          {:else}
+            <p>
+              Cloudflare stores deadline titles, project names, schedules, reminders, status, priority, entity
+              names, types, symbols, exchanges, aliases, IDs and revision numbers. Queued requests include
+              proposed text and new notes until acknowledged. While Tauris runs, requested content such as
+              saved notes, document text, cells and images can pass through Cloudflare to ChatGPT.
+            </p>
+          {/if}
+          <p>See <code>docs/cloud.md</code> for details.</p>
         </details>
       </section>
     {/if}

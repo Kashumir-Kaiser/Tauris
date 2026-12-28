@@ -7,6 +7,10 @@
   "workers_dev": true,
   "preview_urls": false,
   "observability": { "enabled": false },
+  "durable_objects": {
+    "bindings": [{ "name": "RELAY", "class_name": "WorkspaceRelay" }]
+  },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["WorkspaceRelay"] }],
   "ratelimits": [
     { "name": "AUTH_LIMIT", "namespace_id": "7182635", "simple": { "limit": 20, "period": 60 } }
   ],

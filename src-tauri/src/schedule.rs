@@ -323,12 +323,18 @@ fn reconcile(db: &Connection, id: &str, active: bool, times: &[i64], now: i64) -
     Ok(())
 }
 
-fn save(db: &Connection, args: &Value, create: bool) -> Result<Value> {
+fn save(db: &Connection, args: &Value, create: bool, actor: &str) -> Result<Value> {
     let input = if create {
         args.clone()
     } else {
         let id = required(args, "id")?;
         let current = get(db, id)?;
+        if actor == "assistant" {
+            ensure!(
+                current["status"] == "open" && args.get("status").is_none_or(|s| s == "completed"),
+                "MCP can edit or complete an open deadline. Only the owner can reopen it."
+            );
+        }
         ensure!(
             args["revision"] == current["revision"],
             "Revision conflict. Current revision is {}",
@@ -482,7 +488,7 @@ pub fn undo(db: &Connection, id: &str, revision: i64) -> Result<Value> {
         previous
     };
     input["revision"] = json!(revision);
-    save(db, &input, false)
+    save(db, &input, false, "user")
 }
 
 pub fn purge(db: &Connection) -> Result<usize> {
@@ -787,12 +793,12 @@ fn dispatch_at(db: &Connection, notify: &dyn Fn(&str, &str) -> bool, now: i64) -
     Ok(next.map_or(3600, |time| ((time - now + 999) / 1000).max(1)))
 }
 
-pub fn handle(db: &Connection, action: &str, args: &Value, _actor: &str) -> Result<Value> {
+pub fn handle(db: &Connection, action: &str, args: &Value, actor: &str) -> Result<Value> {
     match action {
         "list_deadlines" => list(db, args),
         "get_deadline" => get(db, required(args, "id")?),
-        "create_deadline" => save(db, args, true),
-        "update_deadline" => save(db, args, false),
+        "create_deadline" => save(db, args, true, actor),
+        "update_deadline" => save(db, args, false, actor),
         "save_project" => save_project(db, args),
         "list_reminders" => reminders(db, args),
         "schedule_work_session" => schedule_session(db, args),

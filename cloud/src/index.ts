@@ -1,12 +1,21 @@
 import { withOAuth, type AuthEnv } from './auth'
 import { mcp } from './mcp'
 import { sync } from './sync'
+import { live } from './relay'
+export { WorkspaceRelay } from './relay'
 
 export interface Bindings extends AuthEnv {
   AUTH_LIMIT: RateLimit
+  RELAY: DurableObjectNamespace
 }
 
-const oauth = withOAuth<Bindings>({ fetch: (request, env) => mcp(request, env.DB) })
+const oauth = withOAuth<Bindings>({
+  fetch(request, env, ctx) {
+    // Grants issued before the expanded consent retain only their seven tools.
+    const full = (ctx.props as { workspaceTools?: number }).workspaceTools === 1
+    return mcp(request, env.DB, full ? env.RELAY : undefined)
+  }
+})
 
 export default {
   async fetch(request, env, ctx) {
@@ -32,7 +41,11 @@ export default {
         }
       }
       const result =
-        url.pathname === '/sync' ? await sync(request, env) : await oauth.fetch(request, env, ctx)
+        url.pathname === '/sync'
+          ? await sync(request, env)
+          : url.pathname === '/live'
+            ? await live(request, env)
+            : await oauth.fetch(request, env, ctx)
       const response = new Response(result.body, result)
       response.headers.set('Cache-Control', 'no-store')
       response.headers.set('X-Content-Type-Options', 'nosniff')

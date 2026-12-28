@@ -26,7 +26,19 @@ fn receive(stream: &mut TcpStream, secret: &str, store: &Store) -> Result<Value>
     let req = decode(stream, 1024 * 1024)?;
     ensure!(req["token"] == secret, "Unauthorized");
     let action = text(&req, "action")?;
-    let mut result = store.call(action, req["args"].clone(), "assistant")?;
+    assistant_call(store, action, &req["args"], None)
+}
+
+// Both MCP transports ask the running webview for cell calculations and
+// preview rendering. Every read, including retries, rechecks its own grant.
+pub(super) fn assistant_call(
+    store: &Store,
+    action: &str,
+    args: &Value,
+    epoch: Option<&str>,
+) -> Result<Value> {
+    let call = || store.call_scoped(action, args.clone(), "assistant", epoch);
+    let mut result = call()?;
     // A client can start after a sheet was created. Ask an open app for the
     // same calculation it uses on screen, without holding either DB lock.
     if action == "read_sheet"
@@ -49,7 +61,7 @@ fn receive(stream: &mut TcpStream, secret: &str, store: &Store) -> Result<Value>
                 break;
             }
         }
-        result = store.call(action, req["args"].clone(), "assistant")?;
+        result = call()?;
     }
     if action == "read_source_image" && result["ready"] == false && !result["error"].is_string() {
         let _=store.changes.send(json!({"action":"render_source_image","id":result["id"],"page":result["page"],"image":result["image"]}));
@@ -57,7 +69,7 @@ fn receive(stream: &mut TcpStream, secret: &str, store: &Store) -> Result<Value>
         // while waiting for a response, and return a retryable result if closed.
         for delay in [80, 120, 200, 400, 700, 1000, 1500, 2000, 2000] {
             std::thread::sleep(Duration::from_millis(delay));
-            result = store.call(action, req["args"].clone(), "assistant")?;
+            result = call()?;
             if result["ready"] == true || result["error"].is_string() {
                 break;
             }
@@ -77,7 +89,7 @@ fn receive(stream: &mut TcpStream, secret: &str, store: &Store) -> Result<Value>
     };
     if let Some((kind, Value::String(id))) = target {
         let mut url = match std::env::var("TAURIS_WEB_ORIGIN") {
-            Ok(origin) => format!("{origin}/#{kind}/{id}"),
+            Ok(origin) if epoch.is_none() => format!("{origin}/#{kind}/{id}"),
             _ => format!("tauris://{kind}/{id}"),
         };
         if kind == "source" {

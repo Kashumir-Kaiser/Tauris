@@ -67,7 +67,7 @@ async function start() {
   const cookie = page.headers.get('Set-Cookie')?.split(';')[0]
   if (!handle || !cookie) throw new Error('Missing consent binding')
   const submit = (secret = bindings.OWNER_SECRET, decision = 'allow', source = origin, binding = cookie) =>
-    send('/authorize', {
+    send('/authorize?tools=1', {
       method: 'POST',
       headers: { Origin: source, Cookie: binding },
       body: new URLSearchParams({ decision, secret, handle })

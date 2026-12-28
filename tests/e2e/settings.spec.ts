@@ -52,6 +52,7 @@ test('cloud sync distinguishes local pause from remote access and reports the la
 }) => {
   let cloud: Settings['cloud_status'] = {
     configured: false,
+    tools: false,
     enabled: false,
     last_sync: null,
     error: null
@@ -79,15 +80,23 @@ test('cloud sync distinguishes local pause from remote access and reports the la
   await expect(region.getByText(/Files stay on this computer/)).toBeVisible()
   await expect(region.getByText('Setup Tauris Cloud.cmd', { exact: true })).toBeVisible()
   await expect(region.getByText(/HTTPS URL/)).toContainText('OAuth')
+  await expect(region.getByText(/disconnect and reconnect/)).toBeVisible()
+  await expect(region.getByText('Click Allow access, then Refresh')).toBeVisible()
   await expect(region.locator('input')).toHaveCount(0)
   await expect(page.getByRole('switch', { name: 'Local MCP access' })).toBeHidden()
   await expect(region.getByRole('switch')).toHaveCount(0)
   await region.locator('summary').filter({ hasText: 'What syncs' }).click()
-  await expect(region.getByText(/Queued requests include proposed text/)).toBeVisible()
+  await expect(region.getByText('Queued requests include proposed text')).toBeVisible()
+  await expect(region.getByText('can pass through Cloudflare to ChatGPT')).toContainText('entity names')
 
   cloud = { ...cloud, configured: true }
   await page.reload()
   await settings.click()
+  await expect(region.getByText('Your pairing still uses the original seven tools')).toBeVisible()
+  await expect(region.getByText('Setup Tauris Cloud.cmd', { exact: true })).toBeVisible()
+  cloud = { ...cloud, tools: true }
+  await region.getByRole('button', { name: 'Refresh sync status' }).click()
+  await expect(region.getByText('Your pairing still uses the original seven tools')).toHaveCount(0)
   const sync = region.getByRole('switch', { name: 'Cloudflare sync' })
   await expect(sync).not.toBeChecked()
   await expect(region.getByRole('status')).toHaveText('Paused on this computer')

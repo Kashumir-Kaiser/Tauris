@@ -1,6 +1,8 @@
-//! Optional outbound-only Cloudflare sync. Nothing from a local file, draft,
-//! sheet or tool response belongs in the wire format, even on errors.
+//! Outbound-only Cloudflare sync. Only selected schedule and entity columns
+//! and minimal receipts enter D1. Opted-in live requests use a separate,
+//! transient exchange: no file contents or read results enter the sync queue.
 use super::*;
+mod live;
 #[cfg(windows)]
 mod windows;
 use reqwest::{blocking::Client, redirect::Policy, Url};
@@ -8,6 +10,7 @@ use serde::Deserialize;
 use std::{env, io::Read, sync::Arc, thread, time::Duration};
 
 const MAX_BYTES: usize = 2 * 1024 * 1024;
+const MAX_ENTITIES_BYTES: usize = 1024 * 1024;
 const MAX_ROWS: usize = 5000;
 const CONFIG_ERROR: &str = "Check TAURIS_CLOUD_URL and TAURIS_CLOUD_TOKEN, then restart Tauris.";
 const NETWORK_ERROR: &str = "Could not reach the Tauris Worker. Check its URL and connection.";
@@ -20,17 +23,21 @@ const RESTORED: &str =
 #[derive(Default)]
 pub(super) struct Status {
     pub(super) configured: bool,
+    tools: bool,
     last_sync: Option<i64>,
     error: Option<&'static str>,
+    live_error: Option<&'static str>,
 }
 
 pub(super) fn status(store: &Store) -> Value {
     let s = store.cloud.lock().unwrap();
-    json!({"configured":s.configured, "enabled":s.configured && store.cloud_enabled(),
-           "last_sync":s.last_sync, "error":s.error})
+    json!({"configured":s.configured, "tools":s.tools,"enabled":s.configured && store.cloud_enabled(),
+           "last_sync":s.last_sync, "error":s.error.or(s.live_error)})
 }
 
+#[derive(Clone)]
 struct Config {
+    tools: bool,
     endpoint: Url,
     token: String,
 }
@@ -51,17 +58,22 @@ impl Config {
             return None;
         }
         endpoint.set_path("/sync");
-        Some(Self { endpoint, token })
+        Some(Self {
+            endpoint,
+            token,
+            tools: false,
+        })
     }
 
     fn send(&self, client: &Client, body: Vec<u8>) -> Result<Reply, &'static str> {
-        let reply = client
+        let mut request = client
             .post(self.endpoint.clone())
             .bearer_auth(&self.token)
-            .header("Content-Type", "application/json")
-            .body(body)
-            .send()
-            .map_err(|_| NETWORK_ERROR)?;
+            .header("Content-Type", "application/json");
+        if self.tools {
+            request = request.header("X-Tauris-Tools", "1");
+        }
+        let reply = request.body(body).send().map_err(|_| NETWORK_ERROR)?;
         match reply.status().as_u16() {
             200 => {}
             400 => {
@@ -73,6 +85,14 @@ impl Config {
             }
             413 => return Err(TOO_LARGE),
             _ => return Err(NETWORK_ERROR),
+        }
+        if self.tools
+            && !reply
+                .headers()
+                .get("X-Tauris-Tools")
+                .is_some_and(|v| v == "1")
+        {
+            return Err(BAD_REPLY);
         }
         let mut bytes = Vec::new();
         reply
@@ -112,13 +132,19 @@ pub(super) fn start(store: Arc<Store>) -> bool {
             }
         }
     } else {
-        let Some(config) = Config::new(&url.unwrap_or_default(), token.unwrap_or_default()) else {
+        let Some(mut config) = Config::new(&url.unwrap_or_default(), token.unwrap_or_default())
+        else {
             store.cloud.lock().unwrap().error = Some(CONFIG_ERROR);
             return false;
         };
+        config.tools = env::var("TAURIS_CLOUD_TOOLS").as_deref() == Ok("1");
         (config, None)
     };
-    store.cloud.lock().unwrap().configured = true;
+    {
+        let mut status = store.cloud.lock().unwrap();
+        status.configured = true;
+        status.tools = config.tools;
+    }
     let enroll = report.is_some() && env::var("TAURIS_CLOUD_ENROLL").as_deref() == Ok("1");
     let Ok(start_at_login) = prepare_access(&store, enroll) else {
         store.cloud.lock().unwrap().error = Some(RESTORED);
@@ -177,7 +203,7 @@ fn report_state(path: &Path, state: &str) -> Result<()> {
     Ok(())
 }
 
-fn run(store: &Store, config: Config, report: Option<PathBuf>) {
+fn run(store: &Arc<Store>, config: Config, report: Option<PathBuf>) {
     // The Windows setup helper waits for a response from this exact PID.
     // Failure to write this diagnostic must never interrupt workspace sync.
     let mut previous = "";
@@ -199,16 +225,24 @@ fn run(store: &Store, config: Config, report: Option<PathBuf>) {
         store.cloud.lock().unwrap().error = Some("Could not initialize HTTPS. Restart Tauris.");
         return;
     };
-    let mut session = Session::default();
+    let mut live = None;
+    let mut session = Session::new(config.tools);
     let mut retry = 15;
     loop {
         if !store.cloud_enabled() {
             report_change("paused");
-            session = Session::default();
+            session = Session::new(config.tools);
             thread::sleep(Duration::from_secs(5));
             continue;
         }
-        let result = session.exchange(store, |body| config.send(&client, body));
+        let result = session
+            .exchange(store, |body| config.send(&client, body))
+            .and_then(|()| {
+                if config.tools && live.is_none() {
+                    live = Some(live::start(store.clone(), config.clone(), client.clone())?);
+                }
+                Ok(())
+            });
         let mut status = store.cloud.lock().unwrap();
         let delay = match result {
             Ok(()) => {
@@ -235,7 +269,16 @@ fn run(store: &Store, config: Config, report: Option<PathBuf>) {
         } else {
             "failed"
         });
-        thread::sleep(Duration::from_secs(delay));
+        let delay = Duration::from_secs(delay);
+        if let Some(receiver) = &live {
+            if let Err(std::sync::mpsc::RecvTimeoutError::Disconnected) =
+                receiver.recv_timeout(delay)
+            {
+                live = None;
+            }
+        } else {
+            thread::sleep(delay);
+        }
     }
 }
 
@@ -260,6 +303,7 @@ fn bind(dir: &Path, id: &str, epoch: &str) -> Result<()> {
 
 #[derive(Default)]
 struct Session {
+    tools: bool,
     sent: Option<(i64, [u8; 32])>,
     receipts: Vec<Value>,
 }
@@ -275,6 +319,28 @@ struct Reply {
 struct Operation {
     action: String,
     args: Value,
+}
+
+// Use null on overflow to evict stale remote rows and keep the schedule
+// running. Live search is still available against the entire catalog.
+fn entities(db: &Connection) -> Result<Value> {
+    let mut stmt = db.prepare_cached(
+        "SELECT json_object('id',id,'kind',kind,'name',name,'symbol',symbol,
+        'exchange',exchange,'aliases',json(aliases),'revision',revision)
+        FROM active_entities ORDER BY id",
+    )?;
+    let mut rows = stmt.query([])?;
+    let mut out = Vec::new();
+    let mut bytes = 2;
+    while let Some(row) = rows.next()? {
+        let item = row.get_ref(0)?.as_str()?;
+        bytes += item.len() + 1;
+        if out.len() == MAX_ROWS || bytes > MAX_ENTITIES_BYTES {
+            return Ok(Value::Null);
+        }
+        out.push(serde_json::from_str(item)?);
+    }
+    Ok(Value::Array(out))
 }
 
 // Include only the schedule projection. In particular, never serialize a full
@@ -302,6 +368,13 @@ fn snapshot(db: &Connection) -> Result<Option<Vec<Value>>> {
 }
 
 impl Session {
+    fn new(tools: bool) -> Self {
+        Self {
+            tools,
+            ..Self::default()
+        }
+    }
+
     fn exchange(
         &mut self,
         store: &Store,
@@ -330,11 +403,22 @@ impl Session {
                 Some((previous, digest)) if seq == previous && self.receipts.is_empty() => digest,
                 _ => {
                     let rows = snapshot(&tx).map_err(|_| LOCAL_ERROR)?.ok_or(TOO_LARGE)?;
-                    let digest: [u8; 32] =
-                        Sha256::digest(serde_json::to_vec(&rows).map_err(|_| LOCAL_ERROR)?).into();
+                    let mut hash = Sha256::new();
+                    serde_json::to_writer(&mut hash, &rows).map_err(|_| LOCAL_ERROR)?;
+                    let catalog = if self.tools {
+                        let catalog = entities(&tx).map_err(|_| LOCAL_ERROR)?;
+                        serde_json::to_writer(&mut hash, &catalog).map_err(|_| LOCAL_ERROR)?;
+                        Some(catalog)
+                    } else {
+                        None
+                    };
+                    let digest: [u8; 32] = hash.finalize().into();
                     if self.sent.is_none_or(|(_, hash)| hash != digest) || !self.receipts.is_empty()
                     {
                         body["deadlines"] = Value::Array(rows);
+                        if let Some(catalog) = catalog {
+                            body["entities"] = catalog;
+                        }
                     }
                     digest
                 }
@@ -343,7 +427,12 @@ impl Session {
         };
         // Never hold either database lock over a network round-trip.
         let bytes = serde_json::to_vec(&body).map_err(|_| LOCAL_ERROR)?;
-        if bytes.len() > MAX_BYTES {
+        let limit = if self.tools {
+            MAX_BYTES + MAX_ENTITIES_BYTES
+        } else {
+            MAX_BYTES
+        };
+        if bytes.len() > limit {
             return Err(TOO_LARGE);
         }
         if !store.cloud_enabled() {
@@ -368,10 +457,17 @@ impl Session {
                 return Err(PAUSED);
             }
             let mut receipt = json!({"operation_id":op.args["operation_id"],"status":"conflict"});
-            match op.apply(store, &epoch) {
+            let outcome = if self.tools {
+                op.apply_tool(store, &epoch)
+            } else {
+                op.apply(store, &epoch)
+            };
+            match outcome {
                 Ok(result) => {
                     receipt["status"] = json!("applied");
-                    receipt["id"] = result["id"].clone();
+                    if valid_id(&result["id"]) {
+                        receipt["id"] = result["id"].clone();
+                    }
                 }
                 // Leave the request pending for retry on a busy, read-only or
                 // unavailable local database. Never expose raw SQLite errors.
@@ -396,7 +492,45 @@ fn valid_id(value: &Value) -> bool {
         .is_some_and(|id| uuid::Uuid::parse_str(id).is_ok_and(|u| u.to_string() == id))
 }
 
+fn catalog() -> &'static mcp::Bridge {
+    static CATALOG: std::sync::OnceLock<mcp::Bridge> = std::sync::OnceLock::new();
+    CATALOG.get_or_init(mcp::Bridge::new)
+}
+
+fn namespace(args: &mut Value) -> Result<()> {
+    ensure!(valid_id(&args["operation_id"]), "Invalid operation ID");
+    let id = text(args, "operation_id")?;
+    args["operation_id"] = json!(format!("cloud:{id}"));
+    Ok(())
+}
+
 impl Operation {
+    fn apply_tool(mut self, store: &Store, epoch: &str) -> Result<Value> {
+        let name = self.action.as_str();
+        ensure!(
+            !READ.contains(&name) && name != "import_source",
+            "Not a queued tool"
+        );
+        // Preserve defaults on older, still-pending commands during upgrade.
+        let fields = self.args.as_object_mut().context("Expected object")?;
+        if name == "create_sheet" {
+            fields.entry("cells").or_insert_with(|| json!({}));
+        }
+        if name == "propose_document_edit" {
+            fields.entry("mode").or_insert_with(|| json!("append"));
+        }
+        let (mut args, _) = catalog().prepare(name, self.args)?;
+        if name == "save_research_note"
+            && args["document_id"].is_null()
+            && args["deadline_id"].is_null()
+            && args["project_id"].is_null()
+        {
+            args["project_id"] = json!("personal");
+        }
+        namespace(&mut args)?;
+        store.call_scoped(name, args, "assistant", Some(epoch))
+    }
+
     fn apply(mut self, store: &Store, epoch: &str) -> Result<Value> {
         let a = &mut self.args;
         let id = text(a, "operation_id")?;
@@ -462,20 +596,64 @@ impl Operation {
 
 // The writer checks targets *after* receipt replay, so a lost acknowledgement
 // of an already completed deadline still resolves to the original receipt.
-pub(super) fn check_target(db: &Connection, action: &str, args: &Value) -> Result<()> {
+pub(super) fn check_target(db: &Connection, action: &str, args: &mut Value) -> Result<()> {
+    // A queue may create a parent and reference it before a desktop has
+    // assigned its UUID. Resolve only typed references, never prose or URLs.
+    fn resolve(db: &Connection, value: &mut Value) -> Result<()> {
+        if let Some(id) = value.as_str().and_then(|s| s.strip_prefix("pending:")) {
+            let id = uuid::Uuid::parse_str(id)?;
+            let target: Option<String> = db
+                .prepare_cached("SELECT response->>'id' FROM operation_receipts WHERE id=?")?
+                .query_row([format!("cloud:{id}")], |row| row.get(0))
+                .optional()?
+                .flatten();
+            *value = json!(target.context("Parent has not been applied")?);
+            ensure!(valid_id(value), "Invalid parent");
+        }
+        Ok(())
+    }
+    for field in [
+        "id",
+        "document_id",
+        "deadline_id",
+        "entity_id",
+        "from_id",
+        "to_id",
+        "file_id",
+        "issue_id",
+        "source_id",
+    ] {
+        if let Some(value) = args.get_mut(field) {
+            resolve(db, value)?;
+        }
+    }
+    if let Some(ids) = args.get_mut("entity_ids").and_then(Value::as_array_mut) {
+        for id in ids {
+            resolve(db, id)?;
+        }
+    }
+    if let Some(links) = args.get_mut("links").and_then(Value::as_array_mut) {
+        for link in links {
+            resolve(db, &mut link["id"])?;
+        }
+    }
     let id = match action {
-        "update_deadline" => text(args, "id")?,
-        "propose_document_edit" => text(args, "document_id")?,
+        "propose_document_edit" => {
+            let id = text(args, "document_id").or_else(|_| text(args, "deadline_id"))?;
+            let mut doc = db.prepare_cached(
+                "SELECT 1 FROM documents d LEFT JOIN deadlines t ON t.id=d.deadline_id
+                 WHERE d.id=? AND t.status IS NOT 'trashed'",
+            )?;
+            ensure!(doc.exists([id])?, "Invalid document");
+            return Ok(());
+        }
         "create_sheet" if args.get("deadline_id").is_some() => text(args, "deadline_id")?,
         _ => return Ok(()),
     };
     let status: String = db.query_row("SELECT status FROM deadlines WHERE id=?", [id], |row| {
         row.get(0)
     })?;
-    ensure!(
-        status != "trashed" && (action != "update_deadline" || status == "open"),
-        "Invalid target"
-    );
+    ensure!(status != "trashed", "Invalid target");
     Ok(())
 }
 
@@ -511,6 +689,129 @@ mod tests {
             })
             .unwrap();
         body
+    }
+
+    #[test]
+    fn upgraded_queue_is_typed_retryable_and_keeps_notes_and_cells_out_of_snapshots() {
+        let (_dir, store) = setup();
+        let mut session = Session::new(true);
+        let ticker = op(
+            "create_entity",
+            json!({"kind":"ticker","name":"FPT Corp","symbol":"FPT","exchange":"HOSE","aliases":["FPT Corporation"]}),
+        );
+        let pending =
+            |o: &Operation| format!("pending:{}", o.args["operation_id"].as_str().unwrap());
+        let deadline = op(
+            "create_deadline",
+            json!({"title":"Report","due_local":"2099-04-01"}),
+        );
+        let sheet = op(
+            "create_sheet",
+            json!({"title":"Private sheet","deadline_id":pending(&deadline),"cells":{"A1":{"raw":"Private cell"}}}),
+        );
+        let note = op(
+            "save_research_note",
+            json!({"deadline_id":pending(&deadline),"title":"Private note",
+            "summary":"Private prose","entity_ids":[pending(&ticker)]}),
+        );
+        let retry = Operation {
+            action: note.action.clone(),
+            args: note.args.clone(),
+        };
+        let link = op(
+            "link_items",
+            json!({"from_kind":"sheet","from_id":pending(&sheet),"to_kind":"note","to_id":pending(&note)}),
+        );
+        let tag = op(
+            "tag_entity",
+            json!({"kind":"sheet","id":pending(&sheet),"entity_id":pending(&ticker)}),
+        );
+        let update = op(
+            "update_deadline",
+            json!({"id":pending(&deadline),"revision":1,"due_local":"2099-04-02"}),
+        );
+        let first = poll(
+            &store,
+            &mut session,
+            vec![ticker, deadline, sheet, note, retry, link, tag, update],
+        );
+        assert_eq!(first["entities"], json!([]));
+        let ack = poll(&store, &mut session, vec![]);
+        assert!(
+            ack["receipts"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|row| row["status"] == "applied"),
+            "{ack}"
+        );
+        assert_eq!(ack["receipts"][3], ack["receipts"][4]);
+        assert!(ack["receipts"][5].get("id").is_none());
+        assert!(ack["receipts"][6].get("id").is_none());
+        assert!(!ack.to_string().contains("Private"));
+        assert_eq!(ack["deadlines"][0]["due_local"], "2099-04-02");
+        assert_eq!(
+            ack["entities"],
+            json!([{"id":ack["receipts"][0]["id"],"kind":"ticker","name":"FPT Corp",
+            "symbol":"FPT","exchange":"HOSE","aliases":["FPT Corporation"],"revision":1}])
+        );
+        assert!(poll(&store, &mut session, vec![]).get("entities").is_none());
+        assert!(poll(&store, &mut Session::default(), vec![])
+            .get("entities")
+            .is_none());
+    }
+
+    #[test]
+    fn upgraded_queue_rejects_admin_local_only_hidden_fields_and_bad_parents() {
+        let (_dir, store) = setup();
+        let mut session = Session::new(true);
+        let id = user(
+            &store,
+            "create_deadline",
+            json!({"title":"Report","due_local":"2099-04-01"}),
+        )["id"]
+            .clone();
+        let missing = format!("pending:{}", uuid::Uuid::new_v4());
+        poll(
+            &store,
+            &mut session,
+            vec![
+                op("set_preferences", json!({"assistant":true})),
+                op(
+                    "save_research_note",
+                    json!({"title":"test","body":"owner-only"}),
+                ),
+                op(
+                    "create_sheet",
+                    json!({"title":"test","cells":{"A1":{"raw":"test","image":{"id":"secret"}}}}),
+                ),
+                op(
+                    "save_research_note",
+                    json!({"title":"test","entity_ids":[missing]}),
+                ),
+                op(
+                    "import_source",
+                    json!({"project_id":"personal","file":{"file_id":"file","download_url":"https://bad.example/"}}),
+                ),
+                op(
+                    "update_deadline",
+                    json!({"id":id,"revision":1,"status":"open"}),
+                ),
+                op(
+                    "update_deadline",
+                    json!({"id":id,"revision":1,"status":"trashed"}),
+                ),
+                op("read_document", json!({"deadline_id":id})),
+            ],
+        );
+        assert!(session.receipts.iter().all(|r| r["status"] == "conflict"));
+        assert!(!store.assistant_enabled());
+        assert_eq!(user(&store, "list_sheets", json!({})), json!([]));
+        assert_eq!(user(&store, "search_research", json!({})), json!([]));
+        assert_eq!(
+            user(&store, "get_deadline", json!({"id":id}))["revision"],
+            1
+        );
     }
 
     #[test]
